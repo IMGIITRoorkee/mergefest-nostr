@@ -1,4 +1,4 @@
-<!-- Title: say what this PR does, e.g. "Show relative times on posts". It becomes the commit message. -->
+<!-- Title: say what this PR does, e.g. "Show relative times on posts". It becomes the commit message, so leave out issue numbers and prefixes like "feat:". -->
 
 Closes #
 
@@ -25,9 +25,10 @@ Closes #
 ## Checklist
 
 - [ ] This PR closes exactly one issue, and I'm assigned to it
-- [ ] `pytest`, `ruff check .` and `ruff format .` pass (if I changed `server/`)
-- [ ] `npm test`, `npm run lint`, `npm run typecheck` and `npm run format` pass (if I changed `web/`)
+- [ ] `pytest`, `ruff check .` and `ruff format --check .` pass (if I changed `server/`)
+- [ ] `npm test`, `npm run lint`, `npm run typecheck`, `npm run format:check` and `npm run build` pass (if I changed `web/`)
 - [ ] Added or updated tests if behaviour changed
+- [ ] I've read [CONTRIBUTING.md](https://github.com/IMGIITRoorkee/mergefest-nostr/blob/main/CONTRIBUTING.md) and filled in every section above
 - [ ] No real names, enrolment numbers or secret keys anywhere in this PR
 
 ## AI tools used
