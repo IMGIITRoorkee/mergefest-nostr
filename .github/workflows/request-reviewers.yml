@@ -1,0 +1,29 @@
+name: Request reviewers
+
+# Runs with a write token, so it must never check out or run code from the pull request.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  request:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Request the reviewers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          REVIEWERS: zeelT77
+        run: |
+          for reviewer in $REVIEWERS; do
+            [ "$reviewer" = "$AUTHOR" ] && continue
+            gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" -f "reviewers[]=$reviewer" --silent ||
+              echo "::warning::Could not request a review from $reviewer."
+          done
