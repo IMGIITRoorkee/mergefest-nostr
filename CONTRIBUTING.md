@@ -1,10 +1,13 @@
 # Contributing
 
-Chaupal is meant for students checking their phone between classes, so think about them when you build something: is it quick, is it clear, and can they trust what they see?
+Chaupal is a campus noticeboard on Nostr, meant for students checking their phone between classes.
+It is part of MergeFest 2026 by IMG, IIT Roorkee, so think about those students when you build something: is it quick, is it clear, and can they trust what they see?
 
 ## Setup
 
-You need Git, Python 3.10 or newer and Node 22.13 or newer (Node 24 is easiest). Check with `python --version` and `node --version`. On Linux and macOS the command may be `python3` instead of `python`; on Ubuntu you may also need `sudo apt install python3-venv`.
+You need Git, Python 3.10 or newer and Node 22.13 or newer (Node 24 is easiest).
+Check with `python --version` and `node --version`.
+On Linux and macOS the command may be `python3` instead of `python`; on Ubuntu you may also need `sudo apt install python3-venv`.
 
 Fork the repo on GitHub, then clone your fork:
 
@@ -27,13 +30,17 @@ python -m chaupal.seed
 uvicorn chaupal.app:create_app --factory --reload
 ```
 
-On Windows in PowerShell, activate with `.venv\Scripts\Activate.ps1` instead. If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again. In Command Prompt, use `.venv\Scripts\activate.bat`.
+On Windows in PowerShell, activate with `.venv\Scripts\Activate.ps1` instead.
+If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again.
+In Command Prompt, use `.venv\Scripts\activate.bat`.
 
-`python -m chaupal.seed` fills `chaupal.db` with made-up clubs, students and posts, and prints each one's secret key, so you can post as them from the web app's "I have a key" box. Run `python -m chaupal.seed --reset` to start again from scratch.
+`python -m chaupal.seed` fills `chaupal.db` with made-up clubs, students and posts, and prints each one's secret key, so you can post as them from the web app's "I have a key" box.
+Run `python -m chaupal.seed --reset` to start again from scratch.
 
 Check it's working: <http://127.0.0.1:8000/.well-known/nostr.json> should list six handles.
 
-Activate the venv again whenever you open a new terminal in `server/`. Your prompt shows `(.venv)` when it's active.
+Activate the venv again whenever you open a new terminal in `server/`.
+Your prompt shows `(.venv)` when it's active.
 
 The server reads a few settings from environment variables, all optional:
 
@@ -55,56 +62,60 @@ npm ci
 npm run dev
 ```
 
-Then open <http://localhost:5173>. The web app needs the server running: it talks to the relay on port 8000, and Vite passes `/api` and `/.well-known` on to it.
+Then open <http://localhost:5173>.
+The web app needs the server running: it talks to the relay on port 8000, and Vite passes `/api` and `/.well-known` on to it.
 
 To try it on your phone, connect the phone to the same Wi-Fi, run `npm run dev -- --host`, start the server with `uvicorn chaupal.app:create_app --factory --reload --host 0.0.0.0`, and open the Network address Vite prints (usually the one starting with 192.168).
 
 ### Talking to the relay by hand
 
-For server work it helps to send Nostr messages yourself. Any WebSocket client works, for example [websocat](https://github.com/vi/websocat):
+For server work it helps to send Nostr messages yourself.
+Any WebSocket client works, for example [websocat](https://github.com/vi/websocat):
 
 ```sh
 websocat ws://localhost:8000
 ["REQ", "test", {"kinds": [1], "limit": 2}]
 ```
 
-You'll get two `EVENT` messages and then `["EOSE","test"]`. You can also connect other Nostr apps to `ws://localhost:8000`.
+You'll get two `EVENT` messages and then `["EOSE","test"]`.
+You can also connect other Nostr apps to `ws://localhost:8000`.
+
+### Learning Nostr
+
+You don't need to know Nostr before starting.
+Read the "How it works" part of the [README](README.md), then [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md), which is short and covers almost everything the relay does.
+Many issues link the NIP they're about; read it before you start.
 
 ## Checks
 
-Run these before pushing. CI runs the same ones on your pull request.
+Run these before pushing.
+CI runs the same ones on your pull request.
 
 ```sh
 # in server/, with the venv active
 pytest
 ruff check .
-ruff format .
+ruff format --check .
 
 # in web/
 npm test
 npm run lint
 npm run typecheck
-npm run format
+npm run format:check
+npm run build
 ```
 
-`ruff format .` and `npm run format` fix the formatting of your files, so commit what they change.
-
-## Keys and data
-
-- **Never put a real secret key anywhere in this repo,** not in code, tests, issues or pull requests, and not even one you only used for testing. Tests make fresh keys each time they run.
-- **Only made-up people.** Seed data and tests use invented names. Never add a real person's name, enrolment number, phone number or email address.
-- **Don't commit `chaupal.db`.** It's in `.gitignore`; everyone makes their own with the seed command.
-- **Talk to other relays only on purpose.** Develop against your own local relay. Public Nostr relays are run by other people and carry content nobody here moderates.
-
-## Learning Nostr
-
-You don't need to know Nostr before starting. Read the "How it works" part of the [README](README.md), then [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md), which is short and covers almost everything the relay does. Many issues link the NIP they're about; read it before you start.
+`ruff format .` and `npm run format` fix the formatting of your files, so run them if the format check fails and commit what they change.
 
 ## Picking an issue
 
-Issues are labelled [easy](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/easy), [medium](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/medium) and [hard](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/hard). This repo is mostly medium and hard work: there are only a few easy issues, meant as a way in. If you're new to Nostr, read NIP-01 and get the relay running before asking for a medium issue.
+Issues are labelled [easy](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/easy), [medium](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/medium) and [hard](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/hard).
+This repo is mostly medium and hard work: there are only a few easy issues, meant as a way in.
+If you're new to Nostr, read NIP-01 and get the relay running before asking for a medium issue.
 
-Comment on an open issue to ask for it, and wait to be assigned before starting. If the issue asks for a proposal, post your plan as a comment first and wait for a maintainer to agree.
+Comment on an open issue to ask for it, and wait to be assigned before starting.
+If the issue asks for a proposal, post your plan as a comment first and wait for a maintainer to agree.
+Follow the MergeFest rules at <https://mergefest.channeli.in>.
 
 Each issue ends with "Done when", what has to work before it's merged, and "Attach", what to put in the pull request to show it.
 
@@ -118,10 +129,37 @@ git checkout -b relative-times
 
 ## Pull requests
 
-- One issue per pull request, from a branch in your fork. The pull request must close that issue (`Closes #12`), and you must be assigned to it.
+- One issue per pull request, from a branch in your fork.
+- The pull request must close that issue (`Closes #12`), and you must be assigned to it. CI fails without it.
 - The title says what the pull request does, e.g. "Show relative times on posts". It becomes the commit message when merged, so leave out issue numbers and prefixes like `feat:`.
 - If it isn't finished yet, open it as a draft.
 - Add or update tests when you change behaviour: `server/tests/` with pytest, `web/test/` with Vitest.
-- Changes to the web app need screenshots, before and after if you changed something that was already there, and a screen recording if anything moves or updates live. Changes to the server need the messages or API calls you sent and what came back.
+- Changes to the web app need screenshots, before and after if you changed something that was already there, and a screen recording if anything moves or updates live.
+- Changes to the server need the messages or API calls you sent and what came back.
+- Fill in every section of the pull request template.
 
-You can use AI tools, but say which ones in the pull request, and be ready to explain your code.
+## Review
+
+Every pull request needs two things before it can be merged:
+
+- **CI passes.** The `CI passed` and `Linked issue` checks must be green.
+- **A maintainer approves it.** Maintainers are listed in [`.github/CODEOWNERS`](.github/CODEOWNERS) and are asked to review automatically, along with this repo's reviewers, when you open the pull request or mark it ready.
+
+Reviewers may ask for changes. Push new commits to the same branch instead of opening a new pull request, reply to every comment, and resolve a conversation only once you've dealt with it. A new push dismisses earlier approvals, so ask for a re-review when you're done. Maintainers squash-merge, so your pull request title becomes the commit message.
+
+## Ground rules
+
+- **Never put a real secret key anywhere in this repo,** not in code, tests, issues or pull requests, and not even one you only used for testing. Tests make fresh keys each time they run.
+- **Only made-up people.** Seed data and tests use invented names. Never add a real person's name, enrolment number, phone number or email address.
+- **Don't commit `chaupal.db`.** It's in `.gitignore`; everyone makes their own with the seed command.
+- **Talk to other relays only on purpose.** Develop against your own local relay. Public Nostr relays are run by other people and carry content nobody here moderates.
+
+## Reporting bugs and security issues
+
+To report a bug, open an issue with the bug report template and say what you did, what you expected and what happened.
+
+Don't open a public issue for a security problem, such as a way to leak data or run code you shouldn't. Message a maintainer from [`.github/CODEOWNERS`](.github/CODEOWNERS) privately instead.
+
+## AI tools
+
+You can use AI tools, but say which ones in the pull request, and be ready to explain every line of your code.
