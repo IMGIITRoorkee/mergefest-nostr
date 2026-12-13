@@ -2,25 +2,32 @@
 
 Closes #
 
-## What changed
+## Summary
 
-## How it works
+<!-- Show the change, don't only describe it. Pick the smallest view that makes it clear:
+     - a diff of a file tree, call tree or component tree, with + and - lines
+     - pseudocode for new logic
+     - a Mermaid diagram for data flow
+     Here that could be a Mermaid sequence diagram of the messages between the web app and the relay, or a diff of the component tree.
+     Then a line or two on how you did it, why this way, and anything you tried that didn't work. -->
 
-<!-- In your own words: how you did it and why this way. Mention anything you tried that didn't work. -->
+## Evidence
 
-## Screenshots or output
+<!-- Proof that it works, as a before and after. Web app: screenshots, with a before and after if you changed existing UI, and a screen recording if anything moves or updates live. Server: the Nostr messages or API calls you sent and what came back. -->
 
-<!-- Web app changes: screenshots, with a before and after if you changed existing UI.
-     Server changes: the Nostr messages or API calls you sent and what came back. -->
+- **Before:**
+  **After:**
 
-## Screen recording
-
-<!-- Required if your change involves anything that moves or updates live. -->
-
-## Tested on
+Tested on:
 
 - Browser and OS (or phone):
 - Python / Node version:
+
+## Merge Danger
+
+**Door:** <!-- "two-way" if reverting the PR undoes it cleanly. "one-way" if it's hard to undo, e.g. it changes the database or event format, so existing data needs migrating. -->
+
+**Blast Radius:** <!-- One or two words for what could break if this is wrong, e.g. "none", "web app", "relay", "every client". -->
 
 ## Checklist
 

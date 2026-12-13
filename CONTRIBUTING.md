@@ -136,7 +136,7 @@ git checkout -b relative-times
 - Add or update tests when you change behaviour: `server/tests/` with pytest, `web/test/` with Vitest.
 - Changes to the web app need screenshots, before and after if you changed something that was already there, and a screen recording if anything moves or updates live.
 - Changes to the server need the messages or API calls you sent and what came back.
-- Fill in every section of the pull request template.
+- Fill in every section of the pull request template: a **Summary** that shows the change as a diff, tree or diagram, **Evidence** as a before and after, and the **Merge Danger** (can a revert undo it, and what could break).
 
 ## Review
 
