@@ -51,6 +51,7 @@ The server reads a few settings from environment variables, all optional:
 | `CHAUPAL_OPEN_JOIN` | `1` | Lets anyone join through the web app. Set to `0` to turn it off. |
 | `CHAUPAL_MAX_MESSAGE_BYTES` | `65536` | Bigger messages are refused |
 | `CHAUPAL_MAX_LIMIT` | `500` | The most events one filter can ask for |
+| `CHAUPAL_MAX_EVENTS_PER_MINUTE` | `30` | The most events one key, or one connection, can send in a minute |
 
 ### Web app
 

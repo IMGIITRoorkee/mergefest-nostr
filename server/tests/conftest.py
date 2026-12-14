@@ -1,4 +1,5 @@
 import secrets
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +19,14 @@ def app(settings):
     app = create_app(settings)
     yield app
     app.state.store.close()
+
+
+@pytest.fixture
+def clock(app):
+    """The rate limiter's clock, stopped. Move it on with clock.return_value += seconds."""
+    clock = Mock(return_value=0.0)
+    app.state.relay.rate_limiter.clock = clock
+    return clock
 
 
 @pytest.fixture

@@ -20,6 +20,7 @@ def test_relay_info(client):
     assert info["name"] == "Chaupal"
     assert 1 in info["supported_nips"]
     assert info["limitation"]["restricted_writes"] is True
+    assert info["limitation"]["max_subscriptions"] == 20
 
 
 def test_home_page_without_the_nostr_header(client):

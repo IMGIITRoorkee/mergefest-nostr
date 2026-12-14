@@ -14,6 +14,9 @@ Relay to client:
 """
 
 import json
+import time
+from collections import Counter, deque
+from collections.abc import Callable, Hashable
 
 from fastapi import WebSocket, WebSocketDisconnect
 
@@ -21,6 +24,33 @@ from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
 from .store import Store
+
+MAX_SUBSCRIPTIONS = 20
+MAX_FILTERS = 10
+
+
+class RateLimiter:
+    """Allows each key `limit` events in any 60 seconds (a sliding window)."""
+
+    def __init__(self, limit: int, clock: Callable[[], float] = time.monotonic):
+        self.limit = limit
+        self.clock = clock
+        # Everything recorded in the last minute, oldest first, and how many each key has.
+        self.recent: deque[tuple[float, Hashable]] = deque()
+        self.counts: Counter[Hashable] = Counter()
+
+    def is_full(self, key: Hashable) -> bool:
+        minute_ago = self.clock() - 60
+        while self.recent and self.recent[0][0] <= minute_ago:
+            _, expired = self.recent.popleft()
+            self.counts[expired] -= 1
+            if not self.counts[expired]:
+                del self.counts[expired]
+        return self.counts[key] >= self.limit
+
+    def record(self, key: Hashable) -> None:
+        self.recent.append((self.clock(), key))
+        self.counts[key] += 1
 
 
 class Client:
@@ -38,6 +68,8 @@ class Relay:
         self.store = store
         self.settings = settings
         self.clients: set[Client] = set()
+        # Counts events for each connection (by Client) and each author (by pubkey).
+        self.rate_limiter = RateLimiter(settings.max_events_per_minute)
 
     async def serve(self, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -85,6 +117,14 @@ class Relay:
         if not isinstance(event_id, str):
             event_id = ""
 
+        # Counted before the signature check, so invalid events use up the limit too.
+        if self.rate_limiter.is_full(client):
+            await client.send(
+                "OK", event_id, False, "rate-limited: too many events from this connection"
+            )
+            return
+        self.rate_limiter.record(client)
+
         problem = check_event(event, self.settings.max_future_seconds)
         if problem:
             await client.send("OK", event_id, False, f"invalid: {problem}")
@@ -93,9 +133,14 @@ class Relay:
         if not self.store.member(event["pubkey"]):
             await client.send("OK", event_id, False, "restricted: only members can post here")
             return
+        if self.rate_limiter.is_full(event["pubkey"]):
+            await client.send("OK", event_id, False, "rate-limited: too many events from this key")
+            return
         if not self.store.add_event(event):
             await client.send("OK", event_id, True, "duplicate: already have this event")
             return
+        # Only new events count, or anyone could use up a key's limit by resending its old ones.
+        self.rate_limiter.record(event["pubkey"])
 
         await client.send("OK", event_id, True, "")
         await self.broadcast(event)
@@ -103,6 +148,16 @@ class Relay:
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
             await client.send("NOTICE", "error: subscription id must be 1 to 64 characters")
+            return
+        if len(filters) > MAX_FILTERS:
+            await client.send(
+                "CLOSED", sub_id, f"error: at most {MAX_FILTERS} filters per subscription"
+            )
+            return
+        if sub_id not in client.subscriptions and len(client.subscriptions) >= MAX_SUBSCRIPTIONS:
+            await client.send(
+                "CLOSED", sub_id, f"error: at most {MAX_SUBSCRIPTIONS} open subscriptions"
+            )
             return
         for filter_ in filters:
             problem = check_filter(filter_)

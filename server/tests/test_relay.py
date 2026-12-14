@@ -1,6 +1,7 @@
 import json
 
-from chaupal.events import sign_event
+from chaupal.config import Settings
+from chaupal.events import public_key, sign_event
 
 
 def send(ws, *message):
@@ -9,6 +10,15 @@ def send(ws, *message):
 
 def receive(ws):
     return json.loads(ws.receive_text())
+
+
+def post(ws, secret, content):
+    """Post a note and return what the relay said about it: [accepted, message]."""
+    event = sign_event(secret, 1, content)
+    send(ws, "EVENT", event)
+    ok = receive(ws)
+    assert ok[:2] == ["OK", event["id"]]
+    return ok[2:]
 
 
 def test_member_can_post(client, member_key):
@@ -123,3 +133,90 @@ def test_message_too_big(client, settings):
     with client.websocket_connect("/") as ws:
         ws.send_text("x" * (settings.max_message_bytes + 1))
         assert receive(ws) == ["NOTICE", "error: message is too big"]
+
+
+KEY_LIMITED = [False, "rate-limited: too many events from this key"]
+CONNECTION_LIMITED = [False, "rate-limited: too many events from this connection"]
+
+
+def test_key_rate_limit_follows_the_key_across_connections(client, clock, member_key):
+    with client.websocket_connect("/") as first, client.websocket_connect("/") as second:
+        for i in range(15):
+            assert post(first, member_key, f"first {i}") == [True, ""]
+        clock.return_value += 30
+        for i in range(15):
+            assert post(second, member_key, f"second {i}") == [True, ""]
+        assert post(first, member_key, "extra") == KEY_LIMITED
+
+        clock.return_value += 29
+        assert post(first, member_key, "extra") == KEY_LIMITED
+
+        # A minute after the first 15, there's room for 15 more but not 16.
+        clock.return_value += 1
+        for i in range(15):
+            assert post(first, member_key, f"later {i}") == [True, ""]
+        assert post(second, member_key, "extra") == KEY_LIMITED
+
+
+def test_connection_rate_limit_covers_many_keys(client, clock, store, new_key):
+    secrets = [new_key() for _ in range(31)]
+    for i, secret in enumerate(secrets):
+        store.add_member(public_key(secret), f"member{i}")
+
+    with client.websocket_connect("/") as ws, client.websocket_connect("/") as other:
+        for secret in secrets[:30]:
+            assert post(ws, secret, "hello") == [True, ""]
+        assert post(ws, secrets[30], "hello") == CONNECTION_LIMITED
+        assert post(other, secrets[30], "hello") == [True, ""]
+
+        clock.return_value += 60
+        assert post(ws, secrets[30], "hello again") == [True, ""]
+
+
+def test_invalid_events_count_towards_the_connection_only(client, clock, member_key):
+    forged = sign_event(member_key, 1, "hello") | {"content": "changed"}
+    with client.websocket_connect("/") as ws, client.websocket_connect("/") as other:
+        for _ in range(30):
+            send(ws, "EVENT", forged)
+            assert receive(ws)[3].startswith("invalid:")
+        assert post(ws, member_key, "hello") == CONNECTION_LIMITED
+        assert post(other, member_key, "hello") == [True, ""]
+
+
+def test_resending_old_events_does_not_use_up_their_author_limit(client, clock, member_key, store):
+    old = sign_event(member_key, 1, "old")
+    store.add_event(old)
+    with client.websocket_connect("/") as ws, client.websocket_connect("/") as other:
+        for _ in range(30):
+            send(ws, "EVENT", old)
+            assert receive(ws)[3].startswith("duplicate:")
+        assert post(other, member_key, "new") == [True, ""]
+
+
+def test_max_events_per_minute_setting(monkeypatch):
+    monkeypatch.setenv("CHAUPAL_MAX_EVENTS_PER_MINUTE", "5")
+    assert Settings.from_env().max_events_per_minute == 5
+
+
+def test_subscription_limit(client):
+    with client.websocket_connect("/") as ws:
+        for i in range(20):
+            send(ws, "REQ", f"sub {i}", {})
+            assert receive(ws) == ["EOSE", f"sub {i}"]
+        send(ws, "REQ", "extra", {})
+        assert receive(ws) == ["CLOSED", "extra", "error: at most 20 open subscriptions"]
+
+        # Replacing an open subscription still works, and closing one makes room.
+        send(ws, "REQ", "sub 0", {"kinds": [1]})
+        assert receive(ws) == ["EOSE", "sub 0"]
+        send(ws, "CLOSE", "sub 0")
+        send(ws, "REQ", "extra", {})
+        assert receive(ws) == ["EOSE", "extra"]
+
+
+def test_filter_limit(client):
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "feed", *[{}] * 10)
+        assert receive(ws) == ["EOSE", "feed"]
+        send(ws, "REQ", "big", *[{}] * 11)
+        assert receive(ws) == ["CLOSED", "big", "error: at most 10 filters per subscription"]

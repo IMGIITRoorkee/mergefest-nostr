@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from . import __version__
 from .auth import pubkey_from_header
 from .config import Settings
-from .relay import Relay
+from .relay import MAX_SUBSCRIPTIONS, Relay
 from .store import Store
 
 
@@ -90,6 +90,7 @@ def relay_info(settings: Settings) -> dict:
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,
+            "max_subscriptions": MAX_SUBSCRIPTIONS,
             "restricted_writes": True,
         },
     }

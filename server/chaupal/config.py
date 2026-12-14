@@ -25,6 +25,8 @@ class Settings:
     max_message_bytes: int = 64 * 1024
     # The most events one filter can ask for.
     max_limit: int = 500
+    # The most events one key, or one connection, can send in a minute.
+    max_events_per_minute: int = 30
     # Events dated further than this in the future are refused.
     max_future_seconds: int = 15 * 60
 
@@ -39,6 +41,9 @@ class Settings:
                 os.environ.get("CHAUPAL_MAX_MESSAGE_BYTES", cls.max_message_bytes)
             ),
             max_limit=int(os.environ.get("CHAUPAL_MAX_LIMIT", cls.max_limit)),
+            max_events_per_minute=int(
+                os.environ.get("CHAUPAL_MAX_EVENTS_PER_MINUTE", cls.max_events_per_minute)
+            ),
             max_future_seconds=int(
                 os.environ.get("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds)
             ),
