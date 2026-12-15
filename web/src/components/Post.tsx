@@ -1,6 +1,7 @@
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { splitHashtags } from "../lib/hashtags";
 
 type Props = {
   event: Event;
@@ -34,7 +35,17 @@ export function Post({ event, profile, handle }: Props) {
             {formatTime(event.created_at)}
           </time>
         </header>
-        <p className="post-content">{event.content}</p>
+        <p className="post-content">
+          {splitHashtags(event.content).map(({ text, tag }, index) =>
+            tag ? (
+              <a key={index} className="hashtag" href={"?tag=" + encodeURIComponent(tag)}>
+                {text}
+              </a>
+            ) : (
+              text
+            ),
+          )}
+        </p>
       </div>
     </article>
   );

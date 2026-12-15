@@ -45,6 +45,7 @@ describe("Feed after a reconnect", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    window.history.replaceState(null, "", "/");
   });
 
   it("asks only for what it missed, and shows no post twice", () => {
@@ -67,6 +68,28 @@ describe("Feed after a reconnect", () => {
     send(second, [post("cricket", NOW - 50), post("lost keys", NOW - 100), quiz]);
     expect(shownPosts()).toHaveLength(4);
     expect(new Set(shownPosts())).toEqual(new Set(["cricket", "quiz", "lost keys", "movie"]));
+  });
+
+  it("keeps the tag when catching up on a hashtag page", () => {
+    window.history.replaceState(null, "", "/?tag=quiz");
+    const first = connectedRelay();
+    const { rerender } = render(feed(first));
+    expect(first.subscriptions[0].filters).toEqual([
+      { kinds: [1], "#t": ["quiz"], limit: 200 },
+      { kinds: [0] },
+    ]);
+    send(first, [post("round one", NOW - 100)]);
+
+    first.drop();
+    const second = connectedRelay();
+    rerender(feed(second));
+    // Profiles have no hashtags, so only the posts are filtered by tag.
+    expect(second.subscriptions[0].filters).toEqual([
+      { kinds: [1], "#t": ["quiz"], since: NOW - 160 },
+      { kinds: [0], since: NOW - 160 },
+    ]);
+    send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
+    expect(shownPosts()).toEqual(["round two", "round one"]);
   });
 
   it("counts posts that arrived live", () => {

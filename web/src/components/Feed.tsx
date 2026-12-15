@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { Event, Relay } from "nostr-tools";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { addPost, parseProfile, type Profile } from "../lib/posts";
 import { Post } from "./Post";
@@ -19,14 +19,54 @@ const OVERLAP_SECONDS = 60;
 // the ping in useRelay takes to notice a dead connection.
 const EOSE_TIMEOUT_MS = 60_000;
 
-/** Every post on the relay, newest first, with new ones appearing as they arrive. */
-export function Feed({ relay, handles }: Props) {
+function currentTag() {
+  return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
+}
+
+export function Feed(props: Props) {
+  const [tag, setTag] = useState(currentTag);
+
+  useEffect(() => {
+    const update = () => setTag(currentTag());
+    window.addEventListener("popstate", update);
+    return () => window.removeEventListener("popstate", update);
+  }, []);
+
+  function navigate(event: MouseEvent) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+      return;
+    const link = event.target;
+    if (!(link instanceof HTMLAnchorElement) || !link.classList.contains("hashtag")) return;
+    event.preventDefault();
+    if (link.href === window.location.href) return;
+    window.history.pushState(null, "", link.href);
+    setTag(currentTag());
+  }
+
+  return (
+    <div onClick={navigate}>
+      {tag && (
+        <div className="tag-header">
+          <h2>#{tag}</h2>
+          <a className="hashtag" href={window.location.pathname}>
+            All posts
+          </a>
+        </div>
+      )}
+      <PostList key={tag} {...props} tag={tag} />
+    </div>
+  );
+}
+
+/** Matching posts, newest first, with new ones appearing as they arrive. */
+function PostList({ relay, handles, tag }: Props & { tag: string }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
 
   // We have everything up to this time (in seconds), or 0 if the first load hasn't finished.
-  // After a reconnect, only what came later is fetched.
+  // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
+  // so changing tag starts again from 0.
   const syncedTo = useRef(0);
 
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
@@ -37,17 +77,18 @@ export function Feed({ relay, handles }: Props) {
 
     // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
     // separately so that lots of posts can't push the profiles out of the limit.
-    // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
-    const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
-    const filters =
-      syncedTo.current === 0
-        ? [{ kinds: [1], limit: 200 }, { kinds: [0] }]
-        : [
-            { kinds: [1], since },
-            { kinds: [0], since },
-          ];
+    const filter: Filter = { kinds: [1], limit: 200 };
+    const profileFilter: Filter = { kinds: [0] };
+    if (tag) filter["#t"] = [tag];
+    if (syncedTo.current > 0) {
+      // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
+      const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
+      filter.since = since;
+      profileFilter.since = since;
+      delete filter.limit;
+    }
 
-    const subscription = relay.subscribe(filters, {
+    const subscription = relay.subscribe([filter, profileFilter], {
       eoseTimeout: EOSE_TIMEOUT_MS,
       onevent(event) {
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
@@ -84,7 +125,7 @@ export function Feed({ relay, handles }: Props) {
       active = false;
       subscription.close();
     };
-  }, [relay]);
+  }, [relay, tag]);
 
   if (loading) return <p className="muted">Loading posts…</p>;
   if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
