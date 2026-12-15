@@ -1,6 +1,10 @@
 import base64
 import json
+import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Event
 
 import pytest
 
@@ -97,13 +101,21 @@ def test_join_can_be_turned_off(client, settings, new_key):
         ("quiz-club", 409),
         ("quiz.club", 409),
         ("qu1zclub", 409),
+        ("rn4ths-dept", 409),
+        ("n33m.bhawan", 409),
+        ("labs", 409),
+        ("lab6", 201),
+        ("lab9", 201),
         ("quizclub2", 201),
         ("me.era", 201),
     ],
 )
 def test_join_protects_reservations_and_official_members(client, store, new_key, handle, status):
     store.reserve_handle("physics-dept")
+    store.reserve_handle("lab5")
     store.add_member(public_key(new_key()), "quizclub", "club")
+    store.add_member(public_key(new_key()), "maths-dept", "department")
+    store.add_member(public_key(new_key()), "neem-bhawan", "bhawan")
     store.add_member(public_key(new_key()), "meera")
 
     secret = new_key()
@@ -116,3 +128,29 @@ def test_join_protects_reservations_and_official_members(client, store, new_key,
             "error": "that handle is reserved or looks too similar to a protected handle"
         }
         assert store.member(public_key(secret)) is None
+
+
+def test_join_checks_reservation_committed_by_another_connection(client, settings, store, new_key):
+    join_started = Event()
+
+    def observe_transaction(statement):
+        if statement == "BEGIN IMMEDIATE":
+            join_started.set()
+
+    store.db.set_trace_callback(observe_transaction)
+    try:
+        headers = {"Authorization": auth_header(new_key())}
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            # Keep the reservation uncommitted until signup attempts to take the write lock.
+            with closing(sqlite3.connect(settings.db_path)) as admin, admin:
+                admin.execute("INSERT INTO reserved_handles VALUES (?)", ("physics-dept",))
+                joining = executor.submit(
+                    client.post, "/api/join", json={"handle": "phys1cs.dept"}, headers=headers
+                )
+                assert join_started.wait(timeout=5)
+            assert joining.result(timeout=10).status_code == 409
+
+        accepted = client.post("/api/join", json={"handle": "physics-lab"}, headers=headers)
+        assert accepted.status_code == 201
+    finally:
+        store.db.set_trace_callback(None)
