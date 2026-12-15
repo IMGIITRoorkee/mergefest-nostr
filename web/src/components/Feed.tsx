@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { Event, Relay } from "nostr-tools";
+import { useEffect, useState, type MouseEvent } from "react";
+import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { publicKeyOf } from "../lib/keys";
 import { addPost, buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
@@ -26,8 +26,47 @@ type Props = {
   secretKey?: Uint8Array | null;
 };
 
-/** Every post on the relay, newest first, with new ones appearing as they arrive. */
-export function Feed({ relay, handles, secretKey }: Props) {
+function currentTag() {
+  return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
+}
+
+export function Feed(props: Props) {
+  const [tag, setTag] = useState(currentTag);
+
+  useEffect(() => {
+    const update = () => setTag(currentTag());
+    window.addEventListener("popstate", update);
+    return () => window.removeEventListener("popstate", update);
+  }, []);
+
+  function navigate(event: MouseEvent) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+      return;
+    const link = event.target;
+    if (!(link instanceof HTMLAnchorElement) || !link.classList.contains("hashtag")) return;
+    event.preventDefault();
+    if (link.href === window.location.href) return;
+    window.history.pushState(null, "", link.href);
+    setTag(currentTag());
+  }
+
+  return (
+    <div onClick={navigate}>
+      {tag && (
+        <div className="tag-header">
+          <h2>#{tag}</h2>
+          <a className="hashtag" href={window.location.pathname}>
+            All posts
+          </a>
+        </div>
+      )}
+      <PostList key={tag} {...props} tag={tag} />
+    </div>
+  );
+}
+
+/** Matching posts, newest first, with new ones appearing as they arrive. */
+function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
@@ -37,29 +76,31 @@ export function Feed({ relay, handles, secretKey }: Props) {
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : null;
 
   useEffect(() => {
-    const subscription = relay.subscribe(
-      [{ kinds: [POST_KIND], limit: 200 }, { kinds: [PROFILE_KIND] }],
-      {
-        onevent(event) {
-          if (event.kind === PROFILE_KIND) {
-            const profile = parseProfile(event);
-            if (!profile) return;
-            setProfiles((current) => {
-              const old = current[event.pubkey];
-              if (old && old.createdAt >= profile.createdAt) return current;
-              return { ...current, [event.pubkey]: profile };
-            });
-          } else {
-            setPosts((current) => addPost(current, event));
-          }
-        },
-        oneose() {
-          setLoading(false);
-        },
+    // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
+    // separately so that lots of posts can't push the profiles out of the limit.
+    const filter: Filter = { kinds: [POST_KIND], limit: 200 };
+    if (tag) filter["#t"] = [tag];
+    const subscription = relay.subscribe([filter, { kinds: [PROFILE_KIND] }], {
+      onevent(event) {
+        if (event.kind === PROFILE_KIND) {
+          const profile = parseProfile(event);
+          if (!profile) return;
+          // Only keep the newest profile for each key.
+          setProfiles((current) => {
+            const old = current[event.pubkey];
+            if (old && old.createdAt >= profile.createdAt) return current;
+            return { ...current, [event.pubkey]: profile };
+          });
+        } else {
+          setPosts((current) => addPost(current, event));
+        }
       },
-    );
+      oneose() {
+        setLoading(false);
+      },
+    });
     return () => subscription.close();
-  }, [relay]);
+  }, [relay, tag]);
 
   const postIdsKey = posts.map((p) => p.id).join(",");
 
@@ -69,7 +110,6 @@ export function Feed({ relay, handles, secretKey }: Props) {
     const subs: Array<{ close: () => void }> = [];
     let closed = false;
 
-    // Subscribe per post and page older batches with `until` if a post hits the relay's 500-event cap.
     function subscribePostLikes(postId: string, until?: number) {
       if (closed) return;
       const batch: Event[] = [];

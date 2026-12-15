@@ -243,3 +243,26 @@ button.like-button.liked:disabled {
   font-size: 1rem;
   line-height: 1;
 }
+
+.hashtag {
+  color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+.tag-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.tag-header h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
+.tag-header a {
+  flex-shrink: 0;
+}
