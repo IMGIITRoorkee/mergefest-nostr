@@ -50,7 +50,7 @@ export default function App() {
         ) : (
           <Join relay={relay} onReady={rememberKey} />
         )}
-        {relay && <Feed relay={relay} handles={handles} />}
+        {relay && <Feed relay={relay} handles={handles} secretKey={secretKey} />}
       </main>
     </div>
   );

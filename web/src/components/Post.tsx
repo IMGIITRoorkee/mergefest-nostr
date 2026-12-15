@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
@@ -7,10 +8,33 @@ type Props = {
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
+  likeCount?: number;
+  likedByMe?: boolean;
+  canLike?: boolean;
+  onLike?: (post: Event) => Promise<void> | void;
 };
 
-export function Post({ event, profile, handle }: Props) {
+export function Post({
+  event,
+  profile,
+  handle,
+  likeCount = 0,
+  likedByMe = false,
+  canLike = false,
+  onLike,
+}: Props) {
+  const [liking, setLiking] = useState(false);
   const name = profile?.name || handle || shortKey(event.pubkey);
+
+  async function handleLike() {
+    if (!canLike || liking || !onLike) return;
+    setLiking(true);
+    try {
+      await onLike(event);
+    } finally {
+      setLiking(false);
+    }
+  }
 
   return (
     <article className="post">
@@ -35,6 +59,21 @@ export function Post({ event, profile, handle }: Props) {
           </time>
         </header>
         <p className="post-content">{event.content}</p>
+        <footer className="post-actions">
+          <button
+            type="button"
+            className={`like-button${likedByMe ? " liked" : ""}`}
+            aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
+            aria-pressed={likedByMe}
+            disabled={!canLike || liking}
+            onClick={handleLike}
+          >
+            <span className="like-icon" aria-hidden="true">
+              {likedByMe ? "♥" : "♡"}
+            </span>
+            <span>{likeCount}</span>
+          </button>
+        </footer>
       </div>
     </article>
   );
