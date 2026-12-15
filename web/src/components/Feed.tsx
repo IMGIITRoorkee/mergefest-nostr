@@ -8,6 +8,17 @@ import { Post } from "./Post";
 const POST_KIND = 1;
 const PROFILE_KIND = 0;
 const REACTION_KIND = 7;
+const RELAY_PAGE_LIMIT = 500;
+const HIDDEN_LIKES_KEY = "chaupal:hidden-likes";
+
+function readHiddenLikes(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HIDDEN_LIKES_KEY);
+    return raw ? new Set(JSON.parse(raw)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
 
 type Props = {
   relay: Relay;
@@ -20,34 +31,24 @@ export function Feed({ relay, handles, secretKey }: Props) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
-  const [hiddenLikes, setHiddenLikes] = useState<Record<string, boolean>>({});
+  const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
   const [loading, setLoading] = useState(true);
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : null;
 
   useEffect(() => {
-    // Kind 1 is a post, kind 0 is a profile, and kind 7 is a NIP-25 reaction.
     const subscription = relay.subscribe(
-      [
-        { kinds: [POST_KIND], limit: 200 },
-        { kinds: [PROFILE_KIND] },
-        { kinds: [REACTION_KIND], limit: 1000 },
-      ],
+      [{ kinds: [POST_KIND], limit: 200 }, { kinds: [PROFILE_KIND] }],
       {
         onevent(event) {
           if (event.kind === PROFILE_KIND) {
             const profile = parseProfile(event);
             if (!profile) return;
-            // Only keep the newest profile for each key.
             setProfiles((current) => {
               const old = current[event.pubkey];
               if (old && old.createdAt >= profile.createdAt) return current;
               return { ...current, [event.pubkey]: profile };
             });
-          } else if (event.kind === REACTION_KIND) {
-            setLikesById((current) =>
-              current[event.id] ? current : { ...current, [event.id]: event },
-            );
           } else {
             setPosts((current) => addPost(current, event));
           }
@@ -60,25 +61,70 @@ export function Feed({ relay, handles, secretKey }: Props) {
     return () => subscription.close();
   }, [relay]);
 
-  async function toggleLike(post: Event) {
-    if (!secretKey || !viewerPubkey) return;
-    const allLikes = Object.values(likesById);
-    const { likedByMe } = countLikes(allLikes, post.id, viewerPubkey);
-    const isHidden = Boolean(hiddenLikes[post.id]);
+  const postIdsKey = posts.map((p) => p.id).join(",");
 
-    // If already liked on relay and visible, hide it locally until #5 (kind 5 deletion) lands.
-    if (likedByMe && !isHidden) {
-      setHiddenLikes((current) => ({ ...current, [post.id]: true }));
-      return;
+  useEffect(() => {
+    if (!postIdsKey) return;
+    const ids = postIdsKey.split(",");
+    const subs: Array<{ close: () => void }> = [];
+    let closed = false;
+
+    // Subscribe per post and page older batches with `until` if a post hits the relay's 500-event cap.
+    function subscribePostLikes(postId: string, until?: number) {
+      if (closed) return;
+      const batch: Event[] = [];
+      const filter =
+        until === undefined
+          ? { kinds: [REACTION_KIND], "#e": [postId], limit: RELAY_PAGE_LIMIT }
+          : { kinds: [REACTION_KIND], "#e": [postId], until, limit: RELAY_PAGE_LIMIT };
+
+      const sub = relay.subscribe([filter], {
+        onevent(event) {
+          if (event.kind !== REACTION_KIND) return;
+          batch.push(event);
+          setLikesById((current) =>
+            current[event.id] ? current : { ...current, [event.id]: event },
+          );
+        },
+        oneose() {
+          if (closed || batch.length < RELAY_PAGE_LIMIT) return;
+          const oldest = batch.reduce((min, e) => Math.min(min, e.created_at), Infinity);
+          if (until !== undefined) sub.close();
+          if (Number.isFinite(oldest) && (until === undefined || oldest < until)) {
+            subscribePostLikes(postId, oldest);
+          }
+        },
+      });
+      subs.push(sub);
     }
 
-    // If previously hidden, unhide without publishing a duplicate kind 7 event.
-    if (likedByMe && isHidden) {
-      setHiddenLikes((current) => {
-        const next = { ...current };
-        delete next[post.id];
-        return next;
-      });
+    for (const id of ids) {
+      subscribePostLikes(id);
+    }
+
+    return () => {
+      closed = true;
+      for (const sub of subs) sub.close();
+    };
+  }, [relay, postIdsKey]);
+
+  function setHidden(key: string, hide: boolean) {
+    setHiddenLikes((prev) => {
+      const next = new Set(prev);
+      if (hide) next.add(key);
+      else next.delete(key);
+      localStorage.setItem(HIDDEN_LIKES_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }
+
+  async function toggleLike(post: Event) {
+    if (!secretKey || !viewerPubkey) return;
+    const { likedByMe } = countLikes(Object.values(likesById), post.id, viewerPubkey);
+    const key = `${viewerPubkey}:${post.id}`;
+
+    if (likedByMe) {
+      setHidden(key, !hiddenLikes.has(key));
       return;
     }
 
@@ -98,12 +144,12 @@ export function Feed({ relay, handles, secretKey }: Props) {
     <section className="feed" aria-label="Posts">
       {posts.map((event) => {
         const raw = countLikes(allLikes, event.id, viewerPubkey);
-        const hidden = Boolean(hiddenLikes[event.id]);
+        const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
         const likedByMe = raw.likedByMe && !hidden;
         const count = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
         return (
           <Post
-            key={event.id}
+            key={`${event.id}:${viewerPubkey ?? ""}`}
             event={event}
             profile={profiles[event.pubkey]}
             handle={handles.get(event.pubkey)}

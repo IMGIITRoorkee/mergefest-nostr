@@ -72,4 +72,12 @@ describe("Post", () => {
     expect(likedButton).toHaveAttribute("aria-pressed", "true");
     expect(likedButton).not.toBeDisabled();
   });
+
+  it("shows the relay error when liking is refused", async () => {
+    const onLike = vi.fn().mockRejectedValue(new Error("blocked: members only"));
+    render(<Post event={event} likeCount={0} likedByMe={false} canLike={true} onLike={onLike} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Like (0)" }));
+    expect(await screen.findByText("blocked: members only")).toBeInTheDocument();
+  });
 });

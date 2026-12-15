@@ -24,13 +24,17 @@ export function Post({
   onLike,
 }: Props) {
   const [liking, setLiking] = useState(false);
+  const [likeError, setLikeError] = useState("");
   const name = profile?.name || handle || shortKey(event.pubkey);
 
   async function handleLike() {
     if (!canLike || liking || !onLike) return;
     setLiking(true);
+    setLikeError("");
     try {
       await onLike(event);
+    } catch (err) {
+      setLikeError(err instanceof Error ? err.message : String(err));
     } finally {
       setLiking(false);
     }
@@ -73,6 +77,7 @@ export function Post({
             </span>
             <span>{likeCount}</span>
           </button>
+          {likeError && <span className="error">{likeError}</span>}
         </footer>
       </div>
     </article>
