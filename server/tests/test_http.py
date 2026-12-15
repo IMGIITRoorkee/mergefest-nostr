@@ -2,6 +2,8 @@ import base64
 import json
 import time
 
+import pytest
+
 from chaupal.events import public_key, sign_event
 
 JOIN_URL = "http://testserver/api/join"
@@ -85,3 +87,32 @@ def test_join_can_be_turned_off(client, settings, new_key):
         "/api/join", json={"handle": "dev"}, headers={"Authorization": auth_header(new_key())}
     )
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("handle", "status"),
+    [
+        ("physics-dept", 409),
+        (" Phys1cs.Dept ", 409),
+        ("quiz-club", 409),
+        ("quiz.club", 409),
+        ("qu1zclub", 409),
+        ("quizclub2", 201),
+        ("me.era", 201),
+    ],
+)
+def test_join_protects_reservations_and_official_members(client, store, new_key, handle, status):
+    store.reserve_handle("physics-dept")
+    store.add_member(public_key(new_key()), "quizclub", "club")
+    store.add_member(public_key(new_key()), "meera")
+
+    secret = new_key()
+    response = client.post(
+        "/api/join", json={"handle": handle}, headers={"Authorization": auth_header(secret)}
+    )
+    assert response.status_code == status
+    if status == 409:
+        assert response.json() == {
+            "error": "that handle is reserved or looks too similar to a protected handle"
+        }
+        assert store.member(public_key(secret)) is None
