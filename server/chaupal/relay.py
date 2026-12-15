@@ -1,14 +1,14 @@
 """The relay: what happens to each message a client sends over the WebSocket (NIP-01).
 
 Client to relay:
-    ["EVENT", <event>]                 save this event and pass it on
+    ["EVENT", <event>]                 publish this event
     ["REQ", <sub id>, <filter>, ...]   send me matching events, then keep sending new ones
     ["CLOSE", <sub id>]                stop that subscription
 
 Relay to client:
     ["EVENT", <sub id>, <event>]       an event for one of your subscriptions
     ["EOSE", <sub id>]                 those were all the saved events; new ones follow
-    ["OK", <event id>, <true|false>, <message>]   whether your EVENT was saved
+    ["OK", <event id>, <true|false>, <message>]   whether your EVENT was accepted
     ["CLOSED", <sub id>, <message>]    the relay ended your subscription
     ["NOTICE", <message>]              something a person should read
 """
@@ -94,7 +94,10 @@ class Relay:
             await client.send("OK", event_id, False, "restricted: only members can post here")
             return
         if not self.store.add_event(event):
-            await client.send("OK", event_id, True, "duplicate: already have this event")
+            if self.store.has_event(event_id):
+                await client.send("OK", event_id, True, "duplicate: already have this event")
+            else:
+                await client.send("OK", event_id, False, "invalid: event has been superseded")
             return
 
         await client.send("OK", event_id, True, "")
