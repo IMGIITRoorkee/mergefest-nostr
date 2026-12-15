@@ -32,12 +32,54 @@ CREATE TABLE IF NOT EXISTS members (
 """
 
 
+def _replacement_key(event: dict) -> str | None:
+    kind = event["kind"]
+    if kind in (0, 3) or 10000 <= kind < 20000:
+        return ""
+    if 30000 <= kind < 40000:
+        for tag in event["tags"]:
+            if tag and tag[0] == "d":
+                return tag[1] if len(tag) > 1 else ""
+        return ""
+    return None
+
+
 class Store:
     def __init__(self, path: str):
         # The relay runs in one thread, so one connection is enough.
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        try:
+            self.db.executescript(SCHEMA)
+            self._index_replacements()
+        except Exception:
+            self.db.close()
+            raise
+
+    def _index_replacements(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+                return
+            self.db.execute("ALTER TABLE events ADD COLUMN replacement_key TEXT")
+            self.db.execute(
+                "CREATE UNIQUE INDEX events_replacement ON events (pubkey, kind, replacement_key)"
+                " WHERE replacement_key IS NOT NULL"
+            )
+            self.db.execute("DELETE FROM events WHERE kind BETWEEN 20000 AND 29999")
+            rows = self.db.execute(
+                "SELECT raw FROM events WHERE kind IN (0, 3) OR kind BETWEEN 10000 AND 39999"
+                " ORDER BY created_at DESC, id ASC"
+            ).fetchall()
+            for row in rows:
+                event = json.loads(row["raw"])
+                cursor = self.db.execute(
+                    "UPDATE OR IGNORE events SET replacement_key = ? WHERE id = ?",
+                    (_replacement_key(event), event["id"]),
+                )
+                if not cursor.rowcount:
+                    self.db.execute("DELETE FROM events WHERE id = ?", (event["id"],))
+            self.db.execute("PRAGMA user_version = 1")
 
     def close(self) -> None:
         self.db.close()
@@ -45,20 +87,30 @@ class Store:
     # ------------------------------------------------------------------ events
 
     def add_event(self, event: dict) -> bool:
-        """Save an event. Returns False if we already had it."""
-        cursor = self.db.execute(
-            "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (
-                event["id"],
-                event["pubkey"],
-                event["created_at"],
-                event["kind"],
-                json.dumps(event, ensure_ascii=False),
-            ),
-        )
-        self.db.commit()
+        """Return whether the relay should broadcast this event."""
+        if 20000 <= event["kind"] < 30000:
+            return True
+        with self.db:
+            cursor = self.db.execute(
+                """
+                INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
+                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key)
+                ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
+                DO UPDATE SET id = excluded.id, created_at = excluded.created_at, raw = excluded.raw
+                WHERE excluded.created_at > events.created_at
+                   OR (excluded.created_at = events.created_at AND excluded.id < events.id)
+                """,
+                {
+                    **event,
+                    "raw": json.dumps(event, ensure_ascii=False),
+                    "key": _replacement_key(event),
+                },
+            )
         return cursor.rowcount == 1
+
+    def has_event(self, event_id: str) -> bool:
+        row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
+        return row is not None
 
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters, newest first."""

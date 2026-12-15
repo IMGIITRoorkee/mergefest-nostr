@@ -74,6 +74,40 @@ def test_req_limit(client, member_key, store):
         assert receive(ws) == ["EOSE", "feed"]
 
 
+def test_profile_updates_ignore_late_events(client, member_key):
+    old = sign_event(member_key, 0, '{"name":"Quiz"}', created_at=1000)
+    new = sign_event(member_key, 0, '{"name":"Quiz Club"}', created_at=2000)
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "live", {"kinds": [0]})
+        assert receive(ws) == ["EOSE", "live"]
+        for event in (old, new):
+            send(ws, "EVENT", event)
+            assert receive(ws) == ["OK", event["id"], True, ""]
+            assert receive(ws) == ["EVENT", "live", event]
+
+        send(ws, "EVENT", new)
+        assert receive(ws) == ["OK", new["id"], True, "duplicate: already have this event"]
+        send(ws, "EVENT", old)
+        assert receive(ws)[:3] == ["OK", old["id"], False]
+        send(ws, "REQ", "saved", {"kinds": [0]})
+        assert receive(ws) == ["EVENT", "saved", new]
+        assert receive(ws) == ["EOSE", "saved"]
+
+
+def test_ephemeral_events_only_reach_live_subscribers(client, member_key):
+    with client.websocket_connect("/") as reader, client.websocket_connect("/") as writer:
+        send(reader, "REQ", "live", {"kinds": [20000, 29999]})
+        assert receive(reader) == ["EOSE", "live"]
+        for kind in (20000, 29999):
+            event = sign_event(member_key, kind, "typing")
+            send(writer, "EVENT", event)
+            assert receive(writer) == ["OK", event["id"], True, ""]
+            assert receive(reader) == ["EVENT", "live", event]
+
+        send(reader, "REQ", "saved", {})
+        assert receive(reader) == ["EOSE", "saved"]
+
+
 def test_new_events_reach_open_subscriptions(client, member_key):
     with client.websocket_connect("/") as reader, client.websocket_connect("/") as writer:
         send(reader, "REQ", "quiz", {"#t": ["quiz"]})
