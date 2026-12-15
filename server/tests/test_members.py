@@ -13,6 +13,12 @@ from chaupal.store import Store
 NPUB = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
 NPUB_HEX = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
 
+# Encoded independently with @scure/base from the same public NIP-19 vector.
+# The padding case sets the last unused bit and recomputes a valid Bech32 checksum.
+BAD_PADDING = NPUB[:-7] + "3eyr0ng"
+BECH32M = NPUB[:-6] + "3w8ktc"
+NOTE_ID = "note" + NPUB[4:-6] + "4c58hj"
+
 
 @pytest.fixture
 def run_members(settings):
@@ -75,6 +81,10 @@ def test_add_accepts_npub(store, run_members, npub):
         ("bad handle", "club", NPUB, "handle must be"),
         ("quizclub", "teacher", NPUB, "invalid choice"),
         ("quizclub", "club", NPUB[:-1] + "q", "checksum"),
+        ("quizclub", "club", BAD_PADDING, "padding"),
+        ("quizclub", "club", BECH32M, "checksum"),
+        ("quizclub", "club", NOTE_ID, "public key must be"),
+        ("quizclub", "club", NPUB_HEX[:-1] + "z", "public key must be"),
         ("quizclub", "club", NPUB[:4].upper() + NPUB[4:], "letter case"),
         ("quizclub", "club", NPUB[:-1], "32-byte"),
         ("quizclub", "club", NPUB[:-1] + "!", "Bech32 alphabet"),
@@ -82,11 +92,12 @@ def test_add_accepts_npub(store, run_members, npub):
         ("quizclub", "club", "1234", "public key must be"),
     ],
 )
-def test_add_fails_with_status_one_and_no_traceback(run_members, handle, role, pubkey, message):
+def test_add_fails_without_writing(store, run_members, handle, role, pubkey, message):
     result = run_members("add", handle, "--role", role, "--pubkey", pubkey)
     assert result.returncode == 1
     assert message in result.stderr
     assert "Traceback" not in result.stderr
+    assert store.members() == []
 
 
 def test_add_refuses_taken_handle_or_key(store, run_members, new_key):
