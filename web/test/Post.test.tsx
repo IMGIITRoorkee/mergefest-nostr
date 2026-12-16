@@ -159,4 +159,9 @@ describe("Post", () => {
     expect(link.textContent).toMatch(/^https:\/\/forms\.example\.com\/a+…$/);
     expect(link.textContent!.length).toBeLessThan(60);
   });
+
+  it("keeps hyphens", () => {
+    showCustom("https://my-site.com/a-b");
+    expect(hrefs()[0]).toBe("https://my-site.com/a-b");
+  });
 });

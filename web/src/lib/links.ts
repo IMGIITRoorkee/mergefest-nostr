@@ -1,4 +1,4 @@
-const pattern = /(?<![\p{L}\p{M}\p{N}_#/])https?:\/\/[^\s<>"'\p{So}\p{Sk}\p{Sc}\p{Pd}]+/gui;
+const pattern = /(?<![\p{L}\p{M}\p{N}_#/])https?:\/\/[^\s<>"'\p{So}\p{Sk}\p{Sc}]+/giu;
 const punctuation = ".,;:!?'’”…*]।॥}";
 const maxLength = 50;
 

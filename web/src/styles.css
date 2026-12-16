@@ -420,7 +420,8 @@ button.event-btn.secondary {
   color: var(--muted);
 }
 
-.hashtag, .clickableLink {
+.hashtag,
+.clickableLink {
   color: var(--accent);
   text-underline-offset: 0.15em;
 }

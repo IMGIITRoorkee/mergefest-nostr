@@ -6,7 +6,6 @@ type Props = {
 };
 
 export function TextContent({ content }: Props) {
-
   return (
     <p className="post-content">
       {splitHashtags(content).map(({ text, tag }, index) =>
@@ -17,7 +16,14 @@ export function TextContent({ content }: Props) {
         ) : (
           splitLinks(text).map((part, index1) =>
             part.href ? (
-              <a className="clickableLink" key={`${index}-${index1}`} href={part.href} title={part.href} target="_blank" rel="noopener noreferrer">
+              <a
+                className="clickableLink"
+                key={`${index}-${index1}`}
+                href={part.href}
+                title={part.href}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
                 {part.text}
               </a>
             ) : (
@@ -29,4 +35,3 @@ export function TextContent({ content }: Props) {
     </p>
   );
 }
-
