@@ -28,9 +28,17 @@ class Settings:
     # Events dated further than this in the future are refused.
     max_future_seconds: int = 15 * 60
 
+    # Comma-separated hex public keys. No admins unless explicitly configured.
+    admins: frozenset[str] = frozenset()
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            admins=frozenset(
+                key.strip().lower()
+                for key in os.getenv("CHAUPAL_ADMINS", "").split(",")
+                if key.strip()
+            ),
             db_path=os.environ.get("CHAUPAL_DB", cls.db_path),
             name=os.environ.get("CHAUPAL_NAME", cls.name),
             description=os.environ.get("CHAUPAL_DESCRIPTION", cls.description),

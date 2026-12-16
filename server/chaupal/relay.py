@@ -14,13 +14,17 @@ Relay to client:
 """
 
 import json
+import secrets
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
-from .store import Store
+from .store import REPORT_KIND, Store
+
+# Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
+FEED_PREFIX = "chaupal-feed:"
 
 
 class Client:
@@ -38,6 +42,7 @@ class Relay:
         self.store = store
         self.settings = settings
         self.clients: set[Client] = set()
+        self.visibility_version = secrets.token_hex(16)
 
     async def serve(self, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -101,7 +106,8 @@ class Relay:
             return
 
         await client.send("OK", event_id, True, "")
-        await self.broadcast(event)
+        if event["kind"] != REPORT_KIND:
+            await self.broadcast(event)
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
@@ -115,15 +121,34 @@ class Relay:
 
         # A REQ with an id that's already open replaces the old one.
         client.subscriptions[sub_id] = filters
+        if sub_id.startswith(FEED_PREFIX):
+            # A reconnect may have missed a hide or unhide while offline.
+            await client.send("VISIBILITY", sub_id, self.visibility_version)
         for event in self.store.query(filters, self.settings.max_limit):
-            await client.send("EVENT", sub_id, event)
+            # A moderator may have hidden a result while the previous send awaited I/O.
+            if event["kind"] != 1 or not self.store.is_hidden(event["id"]):
+                await client.send("EVENT", sub_id, event)
         await client.send("EOSE", sub_id)
+
+    async def visibility_changed(self) -> None:
+        """Invalidate cached feeds without sending post IDs or report details."""
+        self.visibility_version = secrets.token_hex(16)
+        for client in list(self.clients):
+            for sub_id in list(client.subscriptions):
+                if sub_id.startswith(FEED_PREFIX):
+                    try:
+                        await client.send("VISIBILITY", sub_id, self.visibility_version)
+                    except (WebSocketDisconnect, RuntimeError, OSError):
+                        # A socket closed while we were notifying the other feeds.
+                        break
 
     async def broadcast(self, event: dict) -> None:
         """Send a new event to every open subscription it matches."""
         for client in list(self.clients):
             for sub_id, filters in list(client.subscriptions.items()):
                 if matches_any(filters, event):
+                    if event["kind"] == 1 and self.store.is_hidden(event["id"]):
+                        return
                     try:
                         await client.send("EVENT", sub_id, event)
                     except Exception:

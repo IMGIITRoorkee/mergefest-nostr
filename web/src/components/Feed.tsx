@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import type { Handles } from "../lib/handles";
 import { addPost, parseProfile, type Profile } from "../lib/posts";
+import { Report } from "./Report";
 import { Post } from "./Post";
 
 type Props = {
   relay: Relay;
   handles: Handles;
+  secretKey?: Uint8Array | null;
 };
 
 const PAGE_SIZE = 200;
@@ -30,6 +32,7 @@ function subscribeToPosts(
     oneose: () => void;
     ontimeout: () => void;
     onclose?: () => void;
+    onvisibility?: (version: string) => void;
   },
 ) {
   let active = true;
@@ -39,6 +42,7 @@ function subscribeToPosts(
     if (relay.connected) handlers.ontimeout();
   }, EOSE_TIMEOUT_MS);
   const subscription = relay.subscribe(filters, {
+    label: handlers.onvisibility ? "chaupal-feed" : undefined,
     eoseTimeout: EOSE_TIMEOUT_MS + 1000,
     onevent(event) {
       if (active) handlers.onevent(event);
@@ -54,6 +58,11 @@ function subscribeToPosts(
       active = false;
     },
   });
+  if (handlers.onvisibility) {
+    subscription.oncustom = ([kind, , version]) => {
+      if (active && kind === "VISIBILITY" && version) handlers.onvisibility?.(version);
+    };
+  }
   return () => {
     active = false;
     clearTimeout(timeout);
@@ -66,6 +75,7 @@ function currentTag() {
 }
 
 export function Feed(props: Props) {
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
   const [pageSize, setPageSize] = useState<number | null>(PAGE_SIZE);
 
@@ -114,7 +124,13 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      <PostList key={tag} {...props} tag={tag} pageSize={pageSize} />
+      <PostList
+        key={revision + ":" + tag}
+        {...props}
+        tag={tag}
+        pageSize={pageSize}
+        refresh={refresh}
+      />
     </div>
   );
 }
@@ -125,7 +141,9 @@ function PostList({
   handles,
   tag,
   pageSize,
-}: Props & { tag: string; pageSize: number | null }) {
+  secretKey,
+  refresh,
+}: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
@@ -140,6 +158,7 @@ function PostList({
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
   // so changing tag starts again from 0.
   const syncedTo = useRef(0);
+  const visibility = useRef<string | null>(null);
 
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
@@ -164,6 +183,11 @@ function PostList({
     return subscribeToPosts(relay, [filter, profileFilter], {
       ontimeout() {
         setAttempt((n) => n + 1);
+      },
+      // An unchanged version keeps the normal incremental catch-up on reconnect.
+      onvisibility(version) {
+        if (visibility.current !== null && visibility.current !== version) refresh();
+        visibility.current = version;
       },
       onevent(event) {
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
@@ -199,7 +223,7 @@ function PostList({
         setLoading(false);
       },
     });
-  }, [relay, tag, attempt]);
+  }, [relay, tag, attempt, refresh]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -255,7 +279,9 @@ function PostList({
           event={event}
           profile={profiles[event.pubkey]}
           handle={handles.get(event.pubkey)}
-        />
+        >
+          {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+        </Post>
       ))}
       {until !== null && (
         <button
