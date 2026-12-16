@@ -173,3 +173,114 @@ def test_join_checks_reservation_committed_by_another_connection(client, setting
         assert accepted.status_code == 201
     finally:
         store.db.set_trace_callback(None)
+
+
+def test_admin_settings(monkeypatch, new_key):
+    from chaupal.config import Settings
+
+    first, second = public_key(new_key()), public_key(new_key())
+    monkeypatch.delenv("CHAUPAL_ADMINS", raising=False)
+    assert not Settings.from_env().admins
+    monkeypatch.setenv("CHAUPAL_ADMINS", f" {first.upper()}, ,{second}, {first}")
+    assert Settings.from_env().admins == {first, second}
+
+
+def test_admin_routes_require_signed_admin_request(client, settings, new_key, member_key):
+    admin = new_key()
+    settings.admins = {public_key(admin)}
+    for method, path in [
+        ("GET", "/api/admin/reports"),
+        ("POST", "/api/admin/posts/unknown/hide"),
+        ("POST", "/api/admin/posts/unknown/unhide"),
+    ]:
+        url = "http://testserver" + path
+        forged = sign_event(admin, 27235, "", [["u", url], ["method", method]])
+        forged["sig"] = "0" * 128
+        for token in [
+            "Nostr " + base64.b64encode(json.dumps(forged).encode()).decode(),
+            auth_header(admin, "http://other.example" + path, method),
+            "",
+            "Nostr invalid",
+            auth_header(member_key, url, method),
+            auth_header(admin, url + "/other", method),
+            auth_header(admin, url, "DELETE"),
+            auth_header(admin, url, method, int(time.time()) - 120),
+        ]:
+            response = client.request(method, path, headers={"Authorization": token})
+            assert response.status_code == 403
+
+
+def test_admin_report_summary_and_visibility(client, store, settings, new_key, member_key):
+    admin = new_key()
+    settings.admins = {public_key(admin)}
+    post = sign_event(new_key(), 1, "example")
+    store.add_event(post)
+    tags = [["e", post["id"], "spam"], ["p", post["pubkey"]]]
+    for i in range(10):
+        store.add_event(sign_event(member_key, 1984, str(i), tags))
+    store.add_event(sign_event(member_key, 1984, "", [["e", post["id"], "other"], tags[1]]))
+    store.add_event(
+        sign_event(new_key(), 1984, "", [["e", post["id"]], [*tags[1], "impersonation"]])
+    )
+    for invalid in [[], [["e"]], [tags[0], ["p", "wrong"]], [["e", "unknown", "spam"], tags[1]]]:
+        store.add_event(sign_event(new_key(), 1984, "", invalid))
+
+    def request(method, path):
+        token = auth_header(admin, "http://testserver" + path, method)
+        return client.request(method, path, headers={"Authorization": token})
+
+    def check_summary(hidden):
+        response = request("GET", "/api/admin/reports")
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == [
+            {
+                "post": post,
+                "hidden": hidden,
+                "reporter_count": 2,
+                "reasons": ["impersonation", "other", "spam"],
+            }
+        ]
+
+    check_summary(False)
+    for action in ["hide", "hide", "unhide", "unhide"]:
+        response = request("POST", f"/api/admin/posts/{post['id']}/{action}")
+        hidden = action == "hide"
+        assert response.json() == {"id": post["id"], "hidden": hidden}
+        assert store.query([{}], 10) == ([] if hidden else [post])
+        check_summary(hidden)
+    profile = sign_event(member_key, 0, "{}")
+    store.add_event(profile)
+    for target in ["unknown", profile["id"]]:
+        assert request("POST", f"/api/admin/posts/{target}/hide").status_code == 404
+
+
+def test_visibility_updates_only_reach_web_feeds(client, settings, store, member_key):
+    settings.admins = {public_key(member_key)}
+    post = sign_event(member_key, 1, "example")
+    store.add_event(post)
+
+    def subscribe(ws, sub_id):
+        ws.send_json(["REQ", sub_id, {"kinds": [1], "limit": 0}])
+        kind, target, version = ws.receive_json()
+        assert (kind, target) == ("VISIBILITY", sub_id)
+        assert ws.receive_json() == ["EOSE", sub_id]
+        return version
+
+    with client as session, session.websocket_connect("/") as ws:
+        ws.send_json(["REQ", "ordinary", {"kinds": [1], "limit": 0}])
+        assert ws.receive_json() == ["EOSE", "ordinary"]
+        version = subscribe(ws, "chaupal-feed:1")
+        for action in ("hide", "unhide"):
+            path = f"/api/admin/posts/{post['id']}/{action}"
+            token = auth_header(member_key, "http://testserver" + path)
+            assert session.post(path, headers={"Authorization": token}).status_code == 200
+            kind, target, updated = ws.receive_json()
+            assert (kind, target) == ("VISIBILITY", "chaupal-feed:1")
+            assert updated != version and post["id"] not in updated
+            version = updated
+            with session.websocket_connect("/") as other:
+                assert subscribe(other, "chaupal-feed:2") == version
+        ws.send_json(["CLOSE", "chaupal-feed:1"])
+        assert session.post(path, headers={"Authorization": token}).status_code == 200
+        ws.send_json(["REQ", "ordinary", {"limit": 0}])
+        assert ws.receive_json() == ["EOSE", "ordinary"]

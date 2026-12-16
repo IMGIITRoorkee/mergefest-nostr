@@ -21,7 +21,9 @@ HTTP_AUTH_KIND = 27235
 MAX_AGE_SECONDS = 60
 
 
-def pubkey_from_header(header: str | None, url: str, method: str) -> tuple[str | None, str]:
+def pubkey_from_header(
+    header: str | None, url: str, method: str, *, exact_url: bool = False
+) -> tuple[str | None, str]:
     """Return (pubkey, "") if the header proves a key, or (None, reason) if it doesn't."""
     if not header or not header.startswith("Nostr "):
         return None, "missing 'Authorization: Nostr ...' header"
@@ -39,9 +41,15 @@ def pubkey_from_header(header: str | None, url: str, method: str) -> tuple[str |
         return None, "the signed event is too old"
 
     tags = {tag[0]: tag[1] for tag in event["tags"] if len(tag) >= 2}
-    # Only the path is compared, because a proxy in front of the server (like the web
-    # app's dev server) can change the host part of the URL.
-    if urlparse(tags.get("u", "")).path != urlparse(url).path:
+    signed_url = tags.get("u", "")
+    # Admin requests bind the whole URL. Keep join compatible with host-rewriting proxies.
+    if not exact_url:
+        try:
+            signed_url = urlparse(signed_url).path
+            url = urlparse(url).path
+        except ValueError:
+            return None, "invalid signed URL"
+    if signed_url != url:
         return None, "the signed event is for a different URL"
     if tags.get("method", "").upper() != method.upper():
         return None, "the signed event is for a different method"

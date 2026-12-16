@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import {
   CALENDAR_KINDS,
@@ -10,6 +10,7 @@ import {
 import type { Handles } from "../lib/handles";
 import { parseProfile, type Profile } from "../lib/posts";
 import { EventCard } from "./EventCard";
+import { Report } from "./Report";
 import { Post } from "./Post";
 
 type Props = {
@@ -18,6 +19,7 @@ type Props = {
   currentPubkey?: string | null;
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
+  secretKey?: Uint8Array | null;
 };
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
@@ -35,6 +37,7 @@ function currentTag() {
 }
 
 export function Feed(props: Props) {
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
 
   useEffect(() => {
@@ -64,7 +67,7 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      <PostList key={tag} {...props} tag={tag} />
+      <PostList key={revision + ":" + tag} {...props} tag={tag} refresh={refresh} />
     </div>
   );
 }
@@ -76,8 +79,9 @@ function PostList({
   currentPubkey,
   canCreateEvents,
   onEditEvent,
+  secretKey,
   tag,
-}: Props & { tag: string }) {
+}: Props & { tag: string; refresh: () => void }) {
   const [items, setItems] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
@@ -86,6 +90,7 @@ function PostList({
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
   // so changing tag starts again from 0.
   const syncedTo = useRef(0);
+  const visibility = useRef<string | null>(null);
 
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
@@ -107,6 +112,7 @@ function PostList({
     }
 
     const subscription = relay.subscribe([filter, profileFilter], {
+      label: "chaupal-feed",
       eoseTimeout: EOSE_TIMEOUT_MS,
       onevent(event) {
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
@@ -140,11 +146,18 @@ function PostList({
         setLoading(false);
       },
     });
+    // The relay sends the current version on subscribe and after each hide or unhide.
+    // An unchanged version keeps the normal incremental catch-up on reconnect.
+    subscription.oncustom = ([kind, , version]) => {
+      if (!active || kind !== "VISIBILITY" || !version) return;
+      if (visibility.current !== null && visibility.current !== version) refresh();
+      visibility.current = version;
+    };
     return () => {
       active = false;
       subscription.close();
     };
-  }, [relay, tag]);
+  }, [relay, tag, refresh]);
 
   if (loading) return <p className="muted">Loading posts…</p>;
   if (items.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
@@ -172,7 +185,9 @@ function PostList({
             event={event}
             profile={profiles[event.pubkey]}
             handle={handles.get(event.pubkey)}
-          />
+          >
+            {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+          </Post>
         );
       })}
     </section>

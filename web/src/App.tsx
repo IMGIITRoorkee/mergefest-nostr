@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
@@ -58,31 +59,37 @@ export default function App() {
       <main>
         {error && <p className="error">{error}</p>}
         {secretKey ? (
-          relay && (
-            <Composer
-              key={editingEvent ? editingEvent.id : "new"}
-              relay={relay}
-              secretKey={secretKey}
-              connected={status === "connected"}
-              canCreateEvents={allowEvents}
-              editingEvent={editingEvent}
-              onCancelEdit={() => setEditingEvent(null)}
-            />
-          )
+          <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+            {relay && (
+              <>
+                <Composer
+                  key={editingEvent ? editingEvent.id : "new"}
+                  relay={relay}
+                  secretKey={secretKey}
+                  connected={status === "connected"}
+                  canCreateEvents={allowEvents}
+                  editingEvent={editingEvent}
+                  onCancelEdit={() => setEditingEvent(null)}
+                />
+                <Feed
+                  relay={relay}
+                  handles={handles}
+                  secretKey={secretKey}
+                  currentPubkey={pubkey}
+                  canCreateEvents={allowEvents}
+                  onEditEvent={(ev) => {
+                    setEditingEvent(ev);
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                />
+              </>
+            )}
+          </Admin>
         ) : (
-          <Join relay={relay} onReady={rememberKey} />
-        )}
-        {relay && (
-          <Feed
-            relay={relay}
-            handles={handles}
-            currentPubkey={pubkey}
-            canCreateEvents={allowEvents}
-            onEditEvent={(ev) => {
-              setEditingEvent(ev);
-              window.scrollTo({ top: 0, behavior: "smooth" });
-            }}
-          />
+          <>
+            <Join relay={relay} onReady={rememberKey} />
+            {relay && <Feed relay={relay} handles={handles} />}
+          </>
         )}
       </main>
     </div>
