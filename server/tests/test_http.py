@@ -101,6 +101,9 @@ def test_join_can_be_turned_off(client, settings, new_key):
         ("quiz-club", 409),
         ("quiz.club", 409),
         ("qu1zclub", 409),
+        ("quizciub", 409),
+        ("qulzclub", 409),
+        ("physlcs-dept", 409),
         ("rn4ths-dept", 409),
         ("n33m.bhawan", 409),
         ("labs", 409),
@@ -128,6 +131,22 @@ def test_join_protects_reservations_and_official_members(client, store, new_key,
             "error": "that handle is reserved or looks too similar to a protected handle"
         }
         assert store.member(public_key(secret)) is None
+
+
+@pytest.mark.parametrize(("reserve_long_form", "status"), [(False, 201), (True, 409)])
+def test_department_alias_needs_its_own_reservation(
+    client, store, new_key, reserve_long_form, status
+):
+    store.add_member(public_key(new_key()), "maths-dept", "department")
+    if reserve_long_form:
+        store.reserve_handle("maths-department")
+
+    response = client.post(
+        "/api/join",
+        json={"handle": "maths-department"},
+        headers={"Authorization": auth_header(new_key())},
+    )
+    assert response.status_code == status
 
 
 def test_join_checks_reservation_committed_by_another_connection(client, settings, store, new_key):
