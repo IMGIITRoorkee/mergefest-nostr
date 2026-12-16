@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { Event, Relay } from "nostr-tools";
+import { useEffect, useState, type MouseEvent } from "react";
+import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { addPost, parseProfile, type Profile } from "../lib/posts";
 import { Post } from "./Post";
@@ -9,8 +9,47 @@ type Props = {
   handles: Handles;
 };
 
-/** Every post on the relay, newest first, with new ones appearing as they arrive. */
-export function Feed({ relay, handles }: Props) {
+function currentTag() {
+  return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
+}
+
+export function Feed(props: Props) {
+  const [tag, setTag] = useState(currentTag);
+
+  useEffect(() => {
+    const update = () => setTag(currentTag());
+    window.addEventListener("popstate", update);
+    return () => window.removeEventListener("popstate", update);
+  }, []);
+
+  function navigate(event: MouseEvent) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+      return;
+    const link = event.target;
+    if (!(link instanceof HTMLAnchorElement) || !link.classList.contains("hashtag")) return;
+    event.preventDefault();
+    if (link.href === window.location.href) return;
+    window.history.pushState(null, "", link.href);
+    setTag(currentTag());
+  }
+
+  return (
+    <div onClick={navigate}>
+      {tag && (
+        <div className="tag-header">
+          <h2>#{tag}</h2>
+          <a className="hashtag" href={window.location.pathname}>
+            All posts
+          </a>
+        </div>
+      )}
+      <PostList key={tag} {...props} tag={tag} />
+    </div>
+  );
+}
+
+/** Matching posts, newest first, with new ones appearing as they arrive. */
+function PostList({ relay, handles, tag }: Props & { tag: string }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
@@ -18,7 +57,9 @@ export function Feed({ relay, handles }: Props) {
   useEffect(() => {
     // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
     // separately so that lots of posts can't push the profiles out of the limit.
-    const subscription = relay.subscribe([{ kinds: [1], limit: 200 }, { kinds: [0] }], {
+    const filter: Filter = { kinds: [1], limit: 200 };
+    if (tag) filter["#t"] = [tag];
+    const subscription = relay.subscribe([filter, { kinds: [0] }], {
       onevent(event) {
         if (event.kind === 0) {
           const profile = parseProfile(event);
@@ -38,7 +79,7 @@ export function Feed({ relay, handles }: Props) {
       },
     });
     return () => subscription.close();
-  }, [relay]);
+  }, [relay, tag]);
 
   if (loading) return <p className="muted">Loading posts…</p>;
   if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;

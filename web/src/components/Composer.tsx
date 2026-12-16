@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { finalizeEvent, type Relay } from "nostr-tools";
+import { hashtagTags } from "../lib/hashtags";
 
 type Props = {
   relay: Relay;
@@ -20,7 +21,7 @@ export function Composer({ relay, secretKey }: Props) {
     setError("");
     try {
       const event = finalizeEvent(
-        { kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content },
+        { kind: 1, created_at: Math.floor(Date.now() / 1000), tags: hashtagTags(content), content },
         secretKey,
       );
       // Waits for the relay's OK, and throws with its reason if the post was refused.
