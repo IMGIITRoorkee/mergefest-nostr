@@ -1,0 +1,22 @@
+{
+  "test_ordering_newest_first_and_lowest_id_tiebreak": {
+    "issue": "https://github.com/IMGIITRoorkee/mergefest-nostr/issues/75",
+    "reason": "Chaupal orders by created_at DESC without breaking equal-timestamp ties by lowest lexical id (NIP-01 L151)"
+  },
+  "test_replaceable_kind_keeps_latest": {
+    "issue": "https://github.com/IMGIITRoorkee/mergefest-nostr/issues/76",
+    "reason": "Chaupal stores and returns all versions of replaceable events instead of keeping only the latest (NIP-01 L97, L103)"
+  },
+  "test_replaceable_kind_tie_breaks_lowest_id": {
+    "issue": "https://github.com/IMGIITRoorkee/mergefest-nostr/issues/76",
+    "reason": "Chaupal does not break equal-timestamp replaceable event ties by lowest id (NIP-01 L97, L101, L103)"
+  },
+  "test_ephemeral_kind_broadcast_not_stored": {
+    "issue": "https://github.com/IMGIITRoorkee/mergefest-nostr/issues/78",
+    "reason": "Chaupal persists ephemeral events (kind 20000-29999) in SQLite instead of discarding after broadcast (NIP-01 L98)"
+  },
+  "test_addressable_kind_keeps_latest_per_d_tag": {
+    "issue": "https://github.com/IMGIITRoorkee/mergefest-nostr/issues/79",
+    "reason": "Chaupal does not replace older addressable events (kind 30000-39999) sharing (kind, pubkey, d) (NIP-01 L99)"
+  }
+}
