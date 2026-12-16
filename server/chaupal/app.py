@@ -72,7 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"error": 'send a JSON body like {"handle": "meera"}'}, 400)
 
         try:
-            store.add_member(pubkey, handle.strip().lower())
+            store.add_member(pubkey, handle.strip().lower(), check_protected=True)
         except ValueError as error:
             return JSONResponse({"error": str(error)}, 409)
         return JSONResponse(store.member(pubkey), 201)
