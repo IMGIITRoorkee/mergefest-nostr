@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { Event, Relay } from "nostr-tools";
 import { Feed } from "../src/components/Feed";
 import { FakeRelay } from "./fakeRelay";
@@ -28,7 +28,7 @@ function connectedRelay() {
 
 /** Send these posts as the relay would, then EOSE unless told not to. */
 function send(relay: FakeRelay, posts: Event[], { eose = true } = {}) {
-  const [subscription] = relay.subscriptions;
+  const subscription = relay.subscriptions.at(-1)!;
   act(() => {
     posts.forEach((p) => subscription.onevent(p));
     if (eose) subscription.oneose();
@@ -38,6 +38,97 @@ function send(relay: FakeRelay, posts: Event[], { eose = true } = {}) {
 const shownPosts = () =>
   [...document.querySelectorAll(".post-content")].map((element) => element.textContent);
 const sinceAskedFor = (relay: FakeRelay) => relay.subscriptions[0].filters.map((f) => f.since);
+
+describe("Loading older posts", () => {
+  const posts = Array.from({ length: 200 }, (_, i) => post(`Post ${i}`, NOW - i));
+  const oldest = posts[199].created_at;
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("doesn't count profiles towards a full page", () => {
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, [...posts.slice(0, 199), { ...post("{}", NOW), kind: 0 }]);
+    expect(screen.queryByText("Load older posts")).not.toBeInTheDocument();
+  });
+
+  it("loads all ties and continues past them without skipping or repeating a post", () => {
+    window.history.replaceState(null, "", "/?tag=quiz");
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, posts);
+    const button = screen.getByText("Load older posts");
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(relay.subscriptions[1].filters).toEqual([
+      { kinds: [1], "#t": ["quiz"], since: oldest, until: oldest },
+      { kinds: [1], "#t": ["quiz"], until: oldest - 1, limit: 200 },
+    ]);
+    const ties = Array.from({ length: 201 }, (_, i) => post(`Tie ${i}`, oldest));
+    const older = posts.map((p) => post(`Older ${p.content}`, p.created_at - 200));
+    send(relay, [posts[199], ...ties, ...older]);
+    expect(relay.subscriptions[1].closed).toBe(true);
+    expect(relay.subscriptions[0].closed).toBe(false);
+
+    fireEvent.click(button);
+    expect(relay.subscriptions[2].filters[0].until).toBe(oldest - 200);
+    const last = post("Last", oldest - 201);
+    send(relay, [older[199], last]);
+    expect(shownPosts()).toEqual([...posts, ...ties, ...older, last].map((p) => p.content));
+    expect(screen.queryByText("Load older posts")).not.toBeInTheDocument();
+  });
+
+  it("loads near the bottom only once and stops when only the boundary post comes back", () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    let intersect: () => void;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe = observe;
+        disconnect = disconnect;
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          intersect = () => callback([{ isIntersecting: true }]);
+        }
+      },
+    );
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, posts);
+    expect(observe).toHaveBeenCalledWith(screen.getByText("Load older posts"));
+    act(() => {
+      intersect();
+      intersect();
+    });
+    expect(relay.subscriptions).toHaveLength(2);
+    expect(disconnect).toHaveBeenCalled();
+    send(relay, [posts[199]]);
+    expect(shownPosts()).toHaveLength(200);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("retries an interrupted page without losing live posts or advancing the cursor", () => {
+    const first = connectedRelay();
+    const { rerender } = render(feed(first));
+    send(first, posts);
+    fireEvent.click(screen.getByText("Load older posts"));
+    send(first, [post("partial", oldest - 20)], { eose: false });
+    first.drop();
+    const second = connectedRelay();
+    rerender(feed(second));
+    expect(first.subscriptions[1].closed).toBe(true);
+    expect(second.subscriptions[1].filters).toEqual(first.subscriptions[1].filters);
+    act(() => {
+      first.subscriptions[1].oneose();
+      second.subscriptions[0].onevent(post("Live", NOW + 1));
+    });
+    send(second, [post("Old", oldest - 1)]);
+    expect(shownPosts()).toEqual(["Live", ...posts.map((p) => p.content), "Old"]);
+  });
+});
 
 describe("Feed after a reconnect", () => {
   beforeEach(() => {
