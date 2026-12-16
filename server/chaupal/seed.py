@@ -12,10 +12,13 @@ import json
 import os
 import secrets
 import time
+from datetime import date, datetime, timedelta, timezone
 
 from .config import Settings
 from .events import sign_event
 from .store import Store
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # handle, role, display name, about
 MEMBERS = [
@@ -59,6 +62,48 @@ POSTS = [
 ]
 
 
+def sample_events() -> list[tuple[str, int, str, list[list[str]]]]:
+    """Build made-up NIP-52 events (kinds 31922 and 31923) relative to today in IST."""
+    today_ist = datetime.now(IST).date()
+    days_until_friday = (4 - today_ist.weekday()) % 7 or 7
+    friday = today_ist + timedelta(days=days_until_friday)
+    quiz_start = int(datetime(friday.year, friday.month, friday.day, 18, 0, tzinfo=IST).timestamp())
+    quiz_end = quiz_start + 90 * 60
+
+    fest_start: date = today_ist + timedelta(days=10)
+    fest_end_exclusive: date = fest_start + timedelta(days=2)
+
+    return [
+        (
+            "quizclub",
+            31923,
+            "Teams of two, no registration required. Doors close at 6:05 pm.",
+            [
+                ["d", "general-quiz-friday"],
+                ["title", "General Quiz"],
+                ["start", str(quiz_start)],
+                ["end", str(quiz_end)],
+                ["start_tzid", "Asia/Kolkata"],
+                ["location", "LHC"],
+                ["t", "quiz"],
+            ],
+        ),
+        (
+            "neem-bhawan",
+            31922,
+            "Inter-bhawan cultural and sports weekend at Neem Bhawan.",
+            [
+                ["d", "neem-utsav"],
+                ["title", "Neem Utsav"],
+                ["start", fest_start.isoformat()],
+                ["end", fest_end_exclusive.isoformat()],
+                ["location", "Neem Bhawan Lawns"],
+                ["t", "fest"],
+            ],
+        ),
+    ]
+
+
 def seed(store: Store) -> dict[str, str]:
     """Add the sample data. Returns each handle's secret key (hex)."""
     keys = {}
@@ -72,6 +117,10 @@ def seed(store: Store) -> dict[str, str]:
 
     for handle, minutes_ago, text, tags in POSTS:
         store.add_event(sign_event(keys[handle], 1, text, tags, now - minutes_ago * 60))
+
+    for idx, (handle, kind, text, tags) in enumerate(sample_events()):
+        store.add_event(sign_event(keys[handle], kind, text, tags, now - (idx + 1) * 60))
+
     return keys
 
 
@@ -96,7 +145,11 @@ def main() -> None:
     keys = seed(store)
     store.close()
 
-    print(f"Added {len(MEMBERS)} members and {len(POSTS)} posts to {settings.db_path}.")
+    events = sample_events()
+    print(
+        f"Added {len(MEMBERS)} members, {len(POSTS)} posts and {len(events)} events "
+        f"to {settings.db_path}."
+    )
     print("To post as one of them, paste their key into the web app's 'I have a key' box:")
     for handle, secret in keys.items():
         print(f"  {handle:<12} {secret}")

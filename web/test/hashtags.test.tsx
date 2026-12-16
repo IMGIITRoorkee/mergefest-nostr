@@ -79,7 +79,10 @@ describe("tag feed", () => {
     window.history.replaceState(null, "", "/?tag=Quiz");
     const { subscribe } = renderFeed();
     const [filters, handlers] = subscribe.mock.calls[0];
-    expect(filters).toEqual([{ kinds: [1], limit: 200, "#t": ["quiz"] }, { kinds: [0] }]);
+    expect(filters).toEqual([
+      { kinds: [1, 31922, 31923], limit: 200, "#t": ["quiz"] },
+      { kinds: [0] },
+    ]);
     expect(screen.getByRole("heading", { name: "#quiz" })).toBeInTheDocument();
     act(() => handlers.oneose?.());
     expect(screen.getByText(/No posts yet/)).toBeInTheDocument();
@@ -110,7 +113,7 @@ describe("tag feed", () => {
 
     window.history.back();
     await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(3));
-    expect(subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1], limit: 200 });
+    expect(subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
     expect(close).toHaveBeenCalledTimes(2);
   });
 });

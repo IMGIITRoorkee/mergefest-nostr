@@ -75,7 +75,7 @@ describe("Feed after a reconnect", () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
     expect(first.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], limit: 200 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], limit: 200 },
       { kinds: [0] },
     ]);
     send(first, [post("round one", NOW - 100)]);
@@ -85,7 +85,7 @@ describe("Feed after a reconnect", () => {
     rerender(feed(second));
     // Profiles have no hashtags, so only the posts are filtered by tag.
     expect(second.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], since: NOW - 160 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
