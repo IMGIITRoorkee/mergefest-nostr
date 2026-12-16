@@ -81,6 +81,7 @@ function PostList({
   onEditEvent,
   secretKey,
   tag,
+  refresh,
 }: Props & { tag: string; refresh: () => void }) {
   const [items, setItems] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
