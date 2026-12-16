@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Composer } from "./components/Composer";
+import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import { useHandles } from "./lib/handles";
@@ -20,8 +21,8 @@ export default function App() {
     return key ? storedKeySigner(key) : null;
   });
   const [pubkey, setPubkey] = useState<string | null>(null);
-  const { relay, error } = useRelay(RELAY_URL);
-  const { handles, reload } = useHandles();
+  const { relay, status, error } = useRelay(RELAY_URL);
+  const { handles, reload } = useHandles(relay);
 
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
 
@@ -101,7 +102,10 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <h1>Chaupal</h1>
+        <div className="brand">
+          <h1>Chaupal</h1>
+          <ConnectionStatus status={status} />
+        </div>
         {pubkey && (
           <div className="me">
             <span>{myHandle ? `@${myHandle}` : shortKey(pubkey)}</span>
@@ -115,7 +119,7 @@ export default function App() {
       <main>
         {error && <p className="error">{error}</p>}
         {signer ? (
-          relay && <Composer relay={relay} signer={signer} />
+          relay && <Composer relay={relay} signer={signer} connected={status === "connected"} />
         ) : (
           <Join relay={relay} onReady={rememberSigner} />
         )}

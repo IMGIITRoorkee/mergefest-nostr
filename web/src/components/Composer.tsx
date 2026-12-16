@@ -6,9 +6,12 @@ import type { Signer } from "../lib/signer";
 type Props = {
   relay: Relay;
   signer: Signer;
+  /** Whether the relay is connected. Without it you can write, but not post. */
+  connected: boolean;
 };
 
-export function Composer({ relay, signer }: Props) {
+export function Composer({ relay, signer, connected }: Props) {
+  upstream / main;
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -16,7 +19,7 @@ export function Composer({ relay, signer }: Props) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     const content = text.trim();
-    if (!content) return;
+    if (!content || !connected) return;
 
     setSending(true);
     setError("");
@@ -46,9 +49,14 @@ export function Composer({ relay, signer }: Props) {
         aria-label="New post"
         rows={3}
       />
+      {!connected && (
+        <p className="composer-offline">
+          You're offline. You can post again once you're reconnected.
+        </p>
+      )}
       <div className="composer-footer">
         {error && <p className="error">{error}</p>}
-        <button type="submit" disabled={sending || !text.trim()}>
+        <button type="submit" disabled={sending || !connected || !text.trim()}>
           {sending ? "Posting…" : "Post"}
         </button>
       </div>

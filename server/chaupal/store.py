@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 from .filters import matches
+from .handles import lookalike
 
 ROLES = ("student", "club", "bhawan", "department")
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
@@ -29,7 +30,16 @@ CREATE TABLE IF NOT EXISTS members (
     role TEXT NOT NULL,
     joined_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS reserved_handles (
+    handle TEXT PRIMARY KEY NOT NULL
+);
 """
+
+
+def check_handle(handle: str) -> None:
+    if not HANDLE.fullmatch(handle):
+        raise ValueError("handle must be 3 to 30 characters: a-z, 0-9, '.', '_' or '-'")
 
 
 def _replacement_key(event: dict) -> str | None:
@@ -154,21 +164,54 @@ class Store:
 
     # ----------------------------------------------------------------- members
 
-    def add_member(self, pubkey: str, handle: str, role: str = "student") -> None:
+    def add_member(
+        self, pubkey: str, handle: str, role: str = "student", *, check_protected: bool = False
+    ) -> None:
         """Raises ValueError if the handle or role is wrong, or the handle or key is taken."""
-        if not HANDLE.match(handle):
-            raise ValueError("handle must be 3 to 30 characters: a-z, 0-9, '.', '_' or '-'")
+        check_handle(handle)
         if role not in ROLES:
             raise ValueError(f"role must be one of: {', '.join(ROLES)}")
-        if self.member_by_handle(handle):
-            raise ValueError("that handle is taken")
-        if self.member(pubkey):
-            raise ValueError("that key is already a member")
-        self.db.execute(
-            "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
-            (pubkey, handle, role, int(time.time())),
+        with self.db:
+            # Take the write lock before reading names so a concurrent add or reserve
+            # command cannot change the result between the check and the insert.
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.member_by_handle(handle):
+                raise ValueError("that handle is taken")
+            if self.member(pubkey):
+                raise ValueError("that key is already a member")
+            if check_protected:
+                self._check_protected_handle(handle)
+            self.db.execute(
+                "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
+                (pubkey, handle, role, int(time.time())),
+            )
+
+    def _check_protected_handle(self, handle: str) -> None:
+        rows = self.db.execute(
+            "SELECT handle FROM reserved_handles UNION "
+            "SELECT handle FROM members WHERE role IN ('club', 'bhawan', 'department')"
         )
-        self.db.commit()
+        if any(lookalike(handle, row["handle"]) for row in rows):
+            raise ValueError("that handle is reserved or looks too similar to a protected handle")
+
+    def remove_member(self, handle: str) -> None:
+        check_handle(handle)
+        with self.db:
+            cursor = self.db.execute("DELETE FROM members WHERE handle = ?", (handle,))
+            if cursor.rowcount == 0:
+                raise ValueError("no member has that handle")
+
+    def reserve_handle(self, handle: str) -> None:
+        check_handle(handle)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO reserved_handles (handle) VALUES (?) ON CONFLICT (handle) DO NOTHING",
+                (handle,),
+            )
+
+    def reserved_handles(self) -> list[str]:
+        rows = self.db.execute("SELECT handle FROM reserved_handles ORDER BY handle")
+        return [row["handle"] for row in rows]
 
     def member(self, pubkey: str) -> dict | None:
         row = self.db.execute("SELECT * FROM members WHERE pubkey = ?", (pubkey,)).fetchone()

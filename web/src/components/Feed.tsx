@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { addPost, parseProfile, type Profile } from "../lib/posts";
@@ -8,6 +8,16 @@ type Props = {
   relay: Relay;
   handles: Handles;
 };
+
+// Ask again for this much of what we already have. It covers posts made in the same second as
+// the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
+// fine, because addPost skips the ones it has.
+const OVERLAP_SECONDS = 60;
+
+// nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
+// is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
+// the ping in useRelay takes to notice a dead connection.
+const EOSE_TIMEOUT_MS = 60_000;
 
 function currentTag() {
   return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
@@ -54,13 +64,39 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
 
+  // We have everything up to this time (in seconds), or 0 if the first load hasn't finished.
+  // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
+  // so changing tag starts again from 0.
+  const syncedTo = useRef(0);
+
+  // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
+    let active = true;
+    let caughtUp = false;
+    let newest = syncedTo.current;
+
     // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
     // separately so that lots of posts can't push the profiles out of the limit.
     const filter: Filter = { kinds: [1], limit: 200 };
+    const profileFilter: Filter = { kinds: [0] };
     if (tag) filter["#t"] = [tag];
-    const subscription = relay.subscribe([filter, { kinds: [0] }], {
+    if (syncedTo.current > 0) {
+      // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
+      const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
+      filter.since = since;
+      profileFilter.since = since;
+      delete filter.limit;
+    }
+
+    const subscription = relay.subscribe([filter, profileFilter], {
+      eoseTimeout: EOSE_TIMEOUT_MS,
       onevent(event) {
+        // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
+        // would skip everything posted between now and then, so never go past the present.
+        const now = Math.floor(Date.now() / 1000);
+        newest = Math.max(newest, Math.min(event.created_at, now));
+        if (caughtUp) syncedTo.current = newest;
+
         if (event.kind === 0) {
           const profile = parseProfile(event);
           if (!profile) return;
@@ -75,10 +111,20 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
         }
       },
       oneose() {
+        // The timeout above can still fire after the connection or this subscription is gone.
+        if (!active || !relay.connected) return;
+        // EOSE means all the saved posts have been sent. They come newest first, so if we
+        // moved syncedTo before this and the connection dropped, we'd never ask for the
+        // older ones.
+        caughtUp = true;
+        syncedTo.current = newest;
         setLoading(false);
       },
     });
-    return () => subscription.close();
+    return () => {
+      active = false;
+      subscription.close();
+    };
   }, [relay, tag]);
 
   if (loading) return <p className="muted">Loading posts…</p>;
