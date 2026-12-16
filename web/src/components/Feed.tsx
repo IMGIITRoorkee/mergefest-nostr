@@ -65,6 +65,7 @@ export function Feed(props: Props) {
 
 /** Matching posts, newest first, with new ones appearing as they arrive. */
 function PostList({ relay, handles, tag, secretKey, connected }: Props & { tag: string }) {
+  const [collapsed, setCollapsed] = useState(new Set<string>());
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
@@ -132,91 +133,79 @@ function PostList({ relay, handles, tag, secretKey, connected }: Props & { tag: 
     };
   }, [relay, tag]);
 
+  function toggleThread(id: string) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   if (loading) return <p className="muted">Loading posts…</p>;
   if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
 
   return (
     <section className="feed" aria-label="Posts">
-      {groupThreads(posts).map((rows) => (
-        <Thread
-          key={rows[0].event.id}
-          rows={rows}
-          profiles={profiles}
-          handles={handles}
-          relay={relay}
-          secretKey={secretKey}
-          connected={connected}
-        />
-      ))}
-    </section>
-  );
-}
-
-function Thread({
-  rows,
-  profiles,
-  handles,
-  relay,
-  secretKey,
-  connected,
-}: Props & {
-  rows: ReturnType<typeof groupThreads>[number];
-  profiles: Record<string, Profile>;
-}) {
-  const [expanded, setExpanded] = useState(true);
-
-  const count = rows.length - 1;
-  return (
-    <div className="thread">
-      {rows.map(({ event, depth, parent, missing }) => {
-        const author =
-          parent &&
-          (profiles[parent.pubkey]?.name || handles.get(parent.pubkey) || shortKey(parent.pubkey));
-        return (
-          <div
-            key={event.id}
-            hidden={depth > 0 && !expanded}
-            className={depth ? "thread-reply" : undefined}
-            style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
-          >
-            <Post
-              event={event}
-              profile={profiles[event.pubkey]}
-              handle={handles.get(event.pubkey)}
-              context={
-                missing
-                  ? "In reply to a post outside this feed"
-                  : author
-                    ? "↳ Replying to " + author
-                    : undefined
-              }
+      {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
+      {groupThreads(posts).flatMap((rows) => {
+        const rootId = rows[0].event.id;
+        const expanded = !collapsed.has(rootId);
+        const count = rows.length - 1;
+        return rows.map(({ event, depth, parent, missing }) => {
+          const author =
+            parent &&
+            (profiles[parent.pubkey]?.name ||
+              handles.get(parent.pubkey) ||
+              shortKey(parent.pubkey));
+          return (
+            <div
+              key={event.id}
+              hidden={depth > 0 && !expanded}
+              className={depth ? "thread-reply" : undefined}
+              style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
             >
-              <div className="reply-actions">
-                {secretKey && (
-                  <Reply
-                    relay={relay}
-                    connected={connected ?? relay.connected}
-                    secretKey={secretKey}
-                    event={event}
-                    expand={() => setExpanded(true)}
-                  />
-                )}
-                {depth === 0 && count > 0 && (
-                  <button
-                    type="button"
-                    className="link"
-                    aria-expanded={expanded}
-                    onClick={() => setExpanded(!expanded)}
-                  >
-                    {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
-                  </button>
-                )}
-              </div>
-            </Post>
-          </div>
-        );
+              <Post
+                event={event}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                context={
+                  missing
+                    ? "In reply to a post outside this feed"
+                    : author
+                      ? "↳ Replying to " + author
+                      : undefined
+                }
+              >
+                <div className="reply-actions">
+                  {secretKey && (
+                    <Reply
+                      relay={relay}
+                      connected={connected ?? relay.connected}
+                      secretKey={secretKey}
+                      event={event}
+                      expand={() => {
+                        if (!expanded) toggleThread(rootId);
+                      }}
+                    />
+                  )}
+                  {depth === 0 && count > 0 && (
+                    <button
+                      type="button"
+                      className="link"
+                      aria-expanded={expanded}
+                      onClick={() => toggleThread(rootId)}
+                    >
+                      {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+                    </button>
+                  )}
+                </div>
+              </Post>
+            </div>
+          );
+        });
       })}
-    </div>
+    </section>
   );
 }
 

@@ -192,3 +192,35 @@ it("publishes tagged replies, groups live echoes once and keeps separate drafts"
   fireEvent.click(screen.getAllByText("Cancel")[1]);
   expect(screen.getByLabelText("New reply")).toHaveValue("Draft");
 });
+
+it("keeps the reply composer and draft when a missing parent arrives", async () => {
+  const relay = connectedRelay();
+  render(
+    <Feed
+      relay={relay as unknown as Relay}
+      handles={new Map()}
+      secretKey={newSecretKey()}
+      connected
+    />,
+  );
+  const parent = { ...post("Topic", NOW), id: "1".repeat(64) };
+  const child = {
+    ...post("Question", NOW + 1),
+    id: "2".repeat(64),
+    tags: [["e", parent.id, "", "root"]],
+  };
+  send(relay, [child]);
+  fireEvent.click(screen.getByText("Reply"));
+  const box = screen.getByLabelText("New reply");
+  box.focus();
+  fireEvent.change(box, { target: { value: "My answer" } });
+
+  send(relay, [parent], { eose: false });
+  expect(shownPosts()).toEqual(["Topic", "Question"]);
+  expect(screen.getByLabelText("New reply")).toHaveFocus();
+  expect(screen.getByLabelText("New reply")).toHaveValue("My answer");
+  await act(async () => {
+    fireEvent.click(screen.getByText("Send reply"));
+  });
+  expect(relay.published[0].tags).toContainEqual(["e", child.id, "", "reply", child.pubkey]);
+});

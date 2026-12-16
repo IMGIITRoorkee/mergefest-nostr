@@ -199,7 +199,7 @@ label input {
   border-bottom: 1px solid var(--border);
 }
 
-.thread:last-child > div:last-child .post {
+.feed > div:last-child .post {
   border-bottom: none;
 }
 
