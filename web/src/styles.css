@@ -9,6 +9,9 @@
   --accent-text: #ffffff;
   --tick: #1a7f4b;
   --error: #b42318;
+  --connected: #1a7f4b;
+  --connecting: #e09b00;
+  --disconnected: #b42318;
 
   font-family:
     system-ui,
@@ -46,6 +49,40 @@ body {
   margin: 0;
   font-size: 1.5rem;
   color: var(--accent);
+}
+
+.brand {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.status-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+.status-dot.connected {
+  background: var(--connected);
+}
+
+.status-dot.connecting {
+  background: var(--connecting);
+}
+
+.status-dot.disconnected {
+  background: var(--disconnected);
+}
+
+/* Read out by screen readers, but not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .me {
@@ -130,6 +167,11 @@ label input {
 
 .join button.link {
   margin-left: 8px;
+}
+
+.composer-offline {
+  margin: 8px 0 0;
+  color: var(--muted);
 }
 
 .composer-footer {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { publicKeyOf } from "../lib/keys";
@@ -25,6 +25,16 @@ type Props = {
   handles: Handles;
   secretKey?: Uint8Array | null;
 };
+
+// Ask again for this much of what we already have. It covers posts made in the same second as
+// the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
+// fine, because addPost skips the ones it has.
+const OVERLAP_SECONDS = 60;
+
+// nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
+// is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
+// the ping in useRelay takes to notice a dead connection.
+const EOSE_TIMEOUT_MS = 60_000;
 
 function currentTag() {
   return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
@@ -75,13 +85,45 @@ function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : null;
 
+  // We have everything up to this time (in seconds), or 0 if the first load hasn't finished.
+  // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
+  // so changing tag starts again from 0.
+  const syncedTo = useRef(0);
+
+  // Track which post IDs already have an active reaction subscription on this relay so
+  // arriving posts only subscribe for new IDs without reopening existing subscriptions.
+  const subscribedLikeIds = useRef<Set<string>>(new Set());
+  const likeSubs = useRef<Array<{ close: () => void }>>([]);
+  const likesClosed = useRef(false);
+
+  // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
+    let active = true;
+    let caughtUp = false;
+    let newest = syncedTo.current;
+
     // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
     // separately so that lots of posts can't push the profiles out of the limit.
     const filter: Filter = { kinds: [POST_KIND], limit: 200 };
+    const profileFilter: Filter = { kinds: [PROFILE_KIND] };
     if (tag) filter["#t"] = [tag];
-    const subscription = relay.subscribe([filter, { kinds: [PROFILE_KIND] }], {
+    if (syncedTo.current > 0) {
+      // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
+      const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
+      filter.since = since;
+      profileFilter.since = since;
+      delete filter.limit;
+    }
+
+    const subscription = relay.subscribe([filter, profileFilter], {
+      eoseTimeout: EOSE_TIMEOUT_MS,
       onevent(event) {
+        // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
+        // would skip everything posted between now and then, so never go past the present.
+        const now = Math.floor(Date.now() / 1000);
+        newest = Math.max(newest, Math.min(event.created_at, now));
+        if (caughtUp) syncedTo.current = newest;
+
         if (event.kind === PROFILE_KIND) {
           const profile = parseProfile(event);
           if (!profile) return;
@@ -96,29 +138,49 @@ function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
         }
       },
       oneose() {
+        // The timeout above can still fire after the connection or this subscription is gone.
+        if (!active || !relay.connected) return;
+        // EOSE means all the saved posts have been sent. They come newest first, so if we
+        // moved syncedTo before this and the connection dropped, we'd never ask for the
+        // older ones.
+        caughtUp = true;
+        syncedTo.current = newest;
         setLoading(false);
       },
     });
-    return () => subscription.close();
+    return () => {
+      active = false;
+      subscription.close();
+    };
   }, [relay, tag]);
 
-  const postIdsKey = posts.map((p) => p.id).join(",");
+  useEffect(() => {
+    likesClosed.current = false;
+    subscribedLikeIds.current = new Set();
+    likeSubs.current = [];
+    return () => {
+      likesClosed.current = true;
+      for (const sub of likeSubs.current) sub.close();
+      likeSubs.current = [];
+      subscribedLikeIds.current = new Set();
+    };
+  }, [relay]);
 
   useEffect(() => {
-    if (!postIdsKey) return;
-    const ids = postIdsKey.split(",");
-    const subs: Array<{ close: () => void }> = [];
-    let closed = false;
+    const newIds = posts.map((p) => p.id).filter((id) => !subscribedLikeIds.current.has(id));
+    if (newIds.length === 0) return;
+    for (const id of newIds) subscribedLikeIds.current.add(id);
 
-    function subscribePostLikes(postId: string, until?: number) {
-      if (closed) return;
+    function subscribeLikesBatch(ids: string[], until?: number) {
+      if (likesClosed.current) return;
       const batch: Event[] = [];
-      const filter =
+      const filter: Filter =
         until === undefined
-          ? { kinds: [REACTION_KIND], "#e": [postId], limit: RELAY_PAGE_LIMIT }
-          : { kinds: [REACTION_KIND], "#e": [postId], until, limit: RELAY_PAGE_LIMIT };
+          ? { kinds: [REACTION_KIND], "#e": ids, limit: RELAY_PAGE_LIMIT }
+          : { kinds: [REACTION_KIND], "#e": ids, until, limit: RELAY_PAGE_LIMIT };
 
       const sub = relay.subscribe([filter], {
+        eoseTimeout: EOSE_TIMEOUT_MS,
         onevent(event) {
           if (event.kind !== REACTION_KIND) return;
           batch.push(event);
@@ -127,26 +189,19 @@ function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
           );
         },
         oneose() {
-          if (closed || batch.length < RELAY_PAGE_LIMIT) return;
+          if (likesClosed.current || batch.length < RELAY_PAGE_LIMIT) return;
           const oldest = batch.reduce((min, e) => Math.min(min, e.created_at), Infinity);
           if (until !== undefined) sub.close();
-          if (Number.isFinite(oldest) && (until === undefined || oldest < until)) {
-            subscribePostLikes(postId, oldest);
-          }
+          if (!Number.isFinite(oldest)) return;
+          const nextUntil = until !== undefined && oldest >= until ? oldest - 1 : oldest;
+          subscribeLikesBatch(ids, nextUntil);
         },
       });
-      subs.push(sub);
+      likeSubs.current.push(sub);
     }
 
-    for (const id of ids) {
-      subscribePostLikes(id);
-    }
-
-    return () => {
-      closed = true;
-      for (const sub of subs) sub.close();
-    };
-  }, [relay, postIdsKey]);
+    subscribeLikesBatch(newIds);
+  }, [relay, posts]);
 
   function setHidden(key: string, hide: boolean) {
     setHiddenLikes((prev) => {

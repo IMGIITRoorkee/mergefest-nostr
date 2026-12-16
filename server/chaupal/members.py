@@ -1,0 +1,99 @@
+"""Manage relay members and reserved names in the SQLite file set by CHAUPAL_DB."""
+
+import argparse
+import sqlite3
+import sys
+from contextlib import closing
+
+from .config import Settings
+from .events import HEX_64
+from .store import ROLES, Store
+
+_BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32_GENERATORS = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+
+
+def _public_key(value: str) -> str:
+    if not value.isascii():
+        raise ValueError("public key must contain only ASCII characters")
+    key = value.lower()
+    if HEX_64.fullmatch(key):
+        return key
+    if not key.startswith("npub1"):
+        raise ValueError("public key must be an npub or 64 hex characters")
+    if value != key and value != value.upper():
+        raise ValueError("npub must use one letter case")
+    # NIP-19 encodes 32 bytes as 52 five-bit words with four zero padding bits.
+    # An npub has six additional Bech32 checksum words.
+    if len(key) != 63:
+        raise ValueError("npub must encode a 32-byte public key")
+    try:
+        words = [_BECH32_ALPHABET.index(char) for char in key[5:]]
+    except ValueError:
+        raise ValueError("npub contains a character outside the Bech32 alphabet") from None
+
+    prefix = "npub"
+    values = [ord(char) >> 5 for char in prefix] + [0]
+    values += [ord(char) & 31 for char in prefix] + words
+    checksum = 1
+    for word in values:
+        top = checksum >> 25
+        checksum = ((checksum & 0x1FFFFFF) << 5) ^ word
+        for bit, generator in enumerate(_BECH32_GENERATORS):
+            if (top >> bit) & 1:
+                checksum ^= generator
+    if checksum != 1:
+        raise ValueError("npub has an invalid Bech32 checksum")
+
+    payload = 0
+    for word in words[:-6]:
+        payload = (payload << 5) | word
+    if payload & 0xF:
+        raise ValueError("npub has invalid padding")
+    return (payload >> 4).to_bytes(32, "big").hex()
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
+def main() -> int:
+    parser = _ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add", help="register a member")
+    add.add_argument("handle")
+    add.add_argument("--role", choices=ROLES, required=True)
+    add.add_argument("--pubkey", required=True, help="npub or 64 hex characters")
+    commands.add_parser("remove", help="remove a member").add_argument("handle")
+    commands.add_parser("reserve", help="protect a handle from signup").add_argument("handle")
+    commands.add_parser("list", help="show members and reservations")
+    args = parser.parse_args()
+
+    try:
+        with closing(Store(Settings.from_env().db_path)) as store:
+            if args.command == "add":
+                store.add_member(_public_key(args.pubkey), args.handle, args.role)
+                print(f"Added {args.handle} ({args.role}).")
+            elif args.command == "remove":
+                store.remove_member(args.handle)
+                print(f"Removed {args.handle}.")
+            elif args.command == "reserve":
+                store.reserve_handle(args.handle)
+                print(f"Reserved {args.handle}.")
+            else:
+                print("Members (handle, role, pubkey):")
+                for member in store.members():
+                    print(f"  {member['handle']}\t{member['role']}\t{member['pubkey']}")
+                print("Reserved handles:")
+                for handle in store.reserved_handles():
+                    print(f"  {handle}")
+    except (ValueError, sqlite3.Error) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

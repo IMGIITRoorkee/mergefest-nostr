@@ -30,7 +30,7 @@ describe("hashtags", () => {
   it("publishes the tags with the original post text", async () => {
     const relay = new Relay("ws://localhost:8000");
     const publish = vi.spyOn(relay, "publish").mockResolvedValue("");
-    render(<Composer relay={relay} secretKey={newSecretKey()} />);
+    render(<Composer relay={relay} secretKey={newSecretKey()} connected />);
     const content = "Quiz on Friday #Quiz #LHC";
     fireEvent.change(screen.getByLabelText("New post"), { target: { value: content } });
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
@@ -51,6 +51,8 @@ describe("hashtags", () => {
 function renderFeed() {
   const close = vi.fn();
   const relay = new Relay("ws://localhost:8000");
+  // The feed ignores EOSE from a relay that isn't connected.
+  vi.spyOn(relay, "connected", "get").mockReturnValue(true);
   const subscribe = vi
     .spyOn(relay, "subscribe")
     .mockImplementation((filters, params) =>
