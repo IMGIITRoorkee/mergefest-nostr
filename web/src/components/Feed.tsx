@@ -2,11 +2,16 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { addPost, parseProfile, type Profile } from "../lib/posts";
+import { groupThreads } from "../lib/threads";
+import { shortKey } from "../lib/keys";
+import { Composer } from "./Composer";
 import { Post } from "./Post";
 
 type Props = {
   relay: Relay;
   handles: Handles;
+  secretKey?: Uint8Array | null;
+  connected?: boolean;
 };
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
@@ -59,7 +64,7 @@ export function Feed(props: Props) {
 }
 
 /** Matching posts, newest first, with new ones appearing as they arrive. */
-function PostList({ relay, handles, tag }: Props & { tag: string }) {
+function PostList({ relay, handles, tag, secretKey, connected }: Props & { tag: string }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
@@ -132,14 +137,106 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
 
   return (
     <section className="feed" aria-label="Posts">
-      {posts.map((event) => (
-        <Post
-          key={event.id}
-          event={event}
-          profile={profiles[event.pubkey]}
-          handle={handles.get(event.pubkey)}
+      {groupThreads(posts).map((rows) => (
+        <Thread
+          key={rows[0].event.id}
+          rows={rows}
+          profiles={profiles}
+          handles={handles}
+          relay={relay}
+          secretKey={secretKey}
+          connected={connected}
         />
       ))}
     </section>
+  );
+}
+
+function Thread({
+  rows,
+  profiles,
+  handles,
+  relay,
+  secretKey,
+  connected,
+}: Props & {
+  rows: ReturnType<typeof groupThreads>[number];
+  profiles: Record<string, Profile>;
+}) {
+  const [expanded, setExpanded] = useState(true);
+
+  const count = rows.length - 1;
+  return (
+    <div className="thread">
+      {rows.map(({ event, depth, parent, missing }) => {
+        const author =
+          parent &&
+          (profiles[parent.pubkey]?.name || handles.get(parent.pubkey) || shortKey(parent.pubkey));
+        return (
+          <div
+            key={event.id}
+            hidden={depth > 0 && !expanded}
+            className={depth ? "thread-reply" : undefined}
+            style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
+          >
+            <Post
+              event={event}
+              profile={profiles[event.pubkey]}
+              handle={handles.get(event.pubkey)}
+              context={
+                missing
+                  ? "In reply to a post outside this feed"
+                  : author
+                    ? "↳ Replying to " + author
+                    : undefined
+              }
+            >
+              <div className="reply-actions">
+                {secretKey && (
+                  <Reply
+                    relay={relay}
+                    connected={connected ?? relay.connected}
+                    secretKey={secretKey}
+                    event={event}
+                    expand={() => setExpanded(true)}
+                  />
+                )}
+                {depth === 0 && count > 0 && (
+                  <button
+                    type="button"
+                    className="link"
+                    aria-expanded={expanded}
+                    onClick={() => setExpanded(!expanded)}
+                  >
+                    {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+                  </button>
+                )}
+              </div>
+            </Post>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Reply({
+  event,
+  expand,
+  ...props
+}: React.ComponentProps<typeof Composer> & { event: Event; expand: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (open) return <Composer {...props} reply={{ parent: event, close: () => setOpen(false) }} />;
+  return (
+    <button
+      type="button"
+      className="link"
+      onClick={() => {
+        expand();
+        setOpen(true);
+      }}
+    >
+      Reply
+    </button>
   );
 }
