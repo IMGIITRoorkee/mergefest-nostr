@@ -50,19 +50,21 @@ export function Admin({ secretKey, handles, children }: Props) {
     }
   }
 
-  if (!allowed) return children;
+  // Keep the feed and composer mounted while the admin check finishes.
   if (!open)
     return (
       <>
-        <button
-          className="link"
-          onClick={() => {
-            setOpen(true);
-            void update();
-          }}
-        >
-          Review reports
-        </button>
+        {allowed && (
+          <button
+            className="link"
+            onClick={() => {
+              setOpen(true);
+              void update();
+            }}
+          >
+            Review reports
+          </button>
+        )}
         {children}
       </>
     );

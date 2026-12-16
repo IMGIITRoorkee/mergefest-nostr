@@ -60,6 +60,7 @@ it("removes old results and resubscribes on a visibility change", () => {
     },
   );
   const relay = new Relay("ws://localhost:8000");
+  vi.spyOn(relay, "connected", "get").mockReturnValue(true);
   const subscribe = vi
     .spyOn(relay, "subscribe")
     .mockImplementation((filters, params) => relay.prepareSubscription(filters, params));

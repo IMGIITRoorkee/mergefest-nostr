@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
+import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import { useHandles } from "./lib/handles";
@@ -9,8 +10,8 @@ import { RELAY_URL, useRelay } from "./lib/relay";
 
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
-  const { relay, error } = useRelay(RELAY_URL);
-  const { handles, reload } = useHandles();
+  const { relay, status, error } = useRelay(RELAY_URL);
+  const { handles, reload } = useHandles(relay);
 
   const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
@@ -33,7 +34,10 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <h1>Chaupal</h1>
+        <div className="brand">
+          <h1>Chaupal</h1>
+          <ConnectionStatus status={status} />
+        </div>
         {pubkey && (
           <div className="me">
             <span>{myHandle ? `@${myHandle}` : shortKey(pubkey)}</span>
@@ -50,7 +54,7 @@ export default function App() {
           <Admin key={pubkey} secretKey={secretKey} handles={handles}>
             {relay && (
               <>
-                <Composer relay={relay} secretKey={secretKey} />
+                <Composer relay={relay} secretKey={secretKey} connected={status === "connected"} />
                 <Feed secretKey={secretKey} relay={relay} handles={handles} />
               </>
             )}
