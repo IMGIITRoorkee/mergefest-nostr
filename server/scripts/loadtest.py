@@ -6,6 +6,8 @@ default, and every connection is one, so raise that first:
     ulimit -n 4096
     python scripts/loadtest.py                        # 1000 clients
     python scripts/loadtest.py --slow 5               # and 5 that hardly read
+    python scripts/loadtest.py --burst 300            # 300 people post at the same moment
+    python scripts/loadtest.py --clients 200 --burst 5 --burst-posts 200   # or 5, 200 times each
     python scripts/loadtest.py --profile relay.prof   # and show where the relay's time goes
 
 It starts its own relay on a free port, with a new database in a temporary folder that is
@@ -15,6 +17,7 @@ What it does:
     1. Makes members with fresh keys, and saves some posts for clients to load.
     2. Connects the clients. 70% ask for all posts, 20% for some authors, 10% for a hashtag.
     3. Publishes new posts, and times each one until the last client that should get it has it.
+       They are sent one after another, or with --burst all at once, without waiting for the OKs.
 
 Compare runs on the same computer only, with nothing heavy running. Times with --profile are
 much slower than normal: use them for what takes the largest share, not for how long it takes.
@@ -22,6 +25,7 @@ much slower than normal: use them for what takes the largest share, not for how 
 
 import argparse
 import asyncio
+import contextlib
 import functools
 import json
 import math
@@ -179,6 +183,7 @@ class LoadTest:
         self.open_filters: list[dict] = []
         self.sockets: list = []
         self.finished = False
+        self.last_delivery = 0.0
 
     async def run(self) -> Results:
         filters = make_filters(self.options.clients, self.members, self.rng)
@@ -199,7 +204,7 @@ class LoadTest:
         print(f"{len(self.open_filters)} clients are connected. Posting...", file=sys.stderr)
 
         await asyncio.sleep(1)
-        await self.publish_all()
+        await (self.publish_burst() if self.options.burst else self.publish_all())
 
         self.finished = True
         for task in slow:
@@ -225,13 +230,16 @@ class LoadTest:
         self.open_filters.append(filter_)
         ready.set_result(True)
 
-        async for text in ws:
-            now = time.perf_counter()
-            post = self.posts.get(parse(text)[1])
-            if post:
-                post.delays.append(now - post.sent_at)
-                if len(post.delays) >= post.expected:
-                    post.reached_all.set()
+        # The loop ends quietly after a normal close, and raises if the relay dropped us.
+        with contextlib.suppress(ConnectionClosed):
+            async for text in ws:
+                now = time.perf_counter()
+                post = self.posts.get(parse(text)[1])
+                if post:
+                    post.delays.append(now - post.sent_at)
+                    self.last_delivery = now
+                    if len(post.delays) >= post.expected:
+                        post.reached_all.set()
         if not self.finished:
             self.results.dropped += 1
             self.open_filters.remove(filter_)
@@ -305,6 +313,61 @@ class LoadTest:
                 pass
             except ConnectionClosed:
                 self.results.rejected.append("the poster was disconnected")
+
+    async def publish_burst(self) -> None:
+        """Publish from many connections at once, each as fast as it can."""
+        sockets = [
+            await connect(self.url, compression=self.compression, ping_interval=None)
+            for _ in range(self.options.burst)
+        ]
+        self.sockets += sockets
+        # Sign everything first, so that signing doesn't slow the burst down.
+        batches = [
+            [make_post(self.rng.choice(self.members), self.rng) for _ in range(posts)]
+            for posts in [self.options.burst_posts] * len(sockets)
+        ]
+        # The messages too, so that they arrive as close together as possible.
+        texts = {event["id"]: json.dumps(["EVENT", event]) for batch in batches for event in batch}
+        for event in (event for batch in batches for event in batch):
+            expected = sum(matches(filter_, event) for filter_ in self.open_filters)
+            post = self.posts[event["id"]] = Post(expected, math.inf)
+            self.results.posts.append(post)
+
+        started, cpu_started = time.perf_counter(), time.process_time()
+        self.last_delivery = started
+        await asyncio.gather(
+            *(
+                self.post_batch(ws, {event["id"]: texts[event["id"]] for event in batch})
+                for ws, batch in zip(sockets, batches, strict=True)
+            )
+        )
+        # Readers that were dropped never get the rest, so stop once nothing arrives any more.
+        while not all(len(post.delays) >= post.expected for post in self.results.posts):
+            if time.perf_counter() - self.last_delivery > self.options.timeout:
+                break
+            await asyncio.sleep(0.05)
+        self.results.posting_seconds = self.last_delivery - started
+        self.results.tester_busy = (time.process_time() - cpu_started) / (
+            time.perf_counter() - started
+        )
+
+    async def post_batch(self, ws, texts: dict[str, str]) -> None:
+        async def read_replies() -> None:
+            for _ in texts:
+                reply = json.loads(await ws.recv())
+                if reply[0] != "OK" or reply[2] is not True:
+                    self.results.rejected.append(str(reply))
+
+        replies = asyncio.create_task(read_replies())
+        try:
+            for event_id, text in texts.items():
+                self.posts[event_id].sent_at = time.perf_counter()
+                await ws.send(text)
+            await replies
+        except ConnectionClosed:
+            self.results.rejected.append("a poster was disconnected")
+        finally:
+            replies.cancel()
 
 
 # ------------------------------------------------------------------ the report
@@ -380,6 +443,8 @@ def parse_options() -> argparse.Namespace:
     add("--slow-loads", type=int, default=10, help="how often a slow client loads the feed")
     add("--posts", type=int, default=20, help="how many posts to publish")
     add("--posts-at-once", type=int, default=1, help="how many posts may be on their way at once")
+    add("--burst", type=int, default=0, help="post from this many connections at once instead")
+    add("--burst-posts", type=int, default=1, help="how many posts each of those sends")
     add("--members", type=int, default=50, help="how many members there are")
     add("--saved-posts", type=int, default=500, help="posts in the database at the start")
     add("--connect-at-once", type=int, default=100, help="how many clients connect together")
@@ -387,7 +452,7 @@ def parse_options() -> argparse.Namespace:
     add("--no-compression", action="store_true", help="don't compress messages, as browsers do")
     add("--profile", metavar="FILE", help="run the relay under cProfile and save the result")
     options = parser.parse_args()
-    for name in ("clients", "posts", "posts_at_once", "members", "connect_at_once"):
+    for name in ("clients", "posts", "posts_at_once", "burst_posts", "members", "connect_at_once"):
         if getattr(options, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be at least 1")
     return options
@@ -421,7 +486,7 @@ async def measure(options: argparse.Namespace, members: list[str], folder: Path)
 
 def main() -> None:
     options = parse_options()
-    check_open_files(options.clients + options.slow + options.posts + 50)
+    check_open_files(options.clients + options.slow + max(options.posts, options.burst) + 50)
     members = [secrets.token_hex(32) for _ in range(options.members)]
     with tempfile.TemporaryDirectory(prefix="chaupal-loadtest-") as name:
         folder = Path(name)

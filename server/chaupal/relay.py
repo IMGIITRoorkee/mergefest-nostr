@@ -15,16 +15,21 @@ Relay to client:
 
 import asyncio
 import json
+import secrets
 import time
 from collections.abc import Callable
 from contextlib import suppress
 
 from fastapi import WebSocket
 
+from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
-from .store import Store
+from .store import REPORT_KIND, Store
+
+# Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
+FEED_PREFIX = "chaupal-feed:"
 
 # A client is dropped if sending it one message takes longer than this. It's also how often that is
 # checked, so it can take up to twice as long.
@@ -149,6 +154,9 @@ class Relay:
         self.store = store
         self.settings = settings
         self.clients: set[Client] = set()
+        self.visibility_version = secrets.token_hex(16)
+        # Held while an EVENT is handled, so that a burst of them is taken one at a time.
+        self.posting = asyncio.Lock()
 
     async def serve(self, websocket: WebSocket) -> None:
         """Look after one connection until it ends. Its two tasks never outlive this call."""
@@ -222,7 +230,11 @@ class Relay:
 
         kind = message[0]
         if kind == "EVENT" and len(message) == 2:
-            self.on_event(client, message[1])
+            async with self.posting:
+                self.on_event(client, message[1])
+                # Let the writers send it before the next one is taken. Without this, a burst
+                # fills every queue before any writer has a turn, and healthy clients are dropped.
+                await asyncio.sleep(0)
         elif kind == "REQ" and len(message) >= 3:
             await self.on_req(client, message[1], message[2:])
         elif kind == "CLOSE" and len(message) == 2:
@@ -240,8 +252,21 @@ class Relay:
             client.answer("OK", event_id, False, f"invalid: {problem}")
             return
         # Anyone can read, but only members can post.
-        if not self.store.member(event["pubkey"]):
+        member = self.store.member(event["pubkey"])
+        if not member:
             client.answer("OK", event_id, False, "restricted: only members can post here")
+            return
+        if event["kind"] in CALENDAR_KINDS and member["role"] not in (
+            "club",
+            "bhawan",
+            "department",
+        ):
+            client.answer(
+                "OK",
+                event_id,
+                False,
+                "restricted: only clubs, bhawans, and departments can post calendar events",
+            )
             return
         if not self.store.add_event(event):
             if self.store.has_event(event_id):
@@ -253,7 +278,8 @@ class Relay:
         # Nothing here may await between saving the event and broadcasting it. A REQ handled in
         # between would find the event saved, and then get it a second time as a live one.
         client.answer("OK", event_id, True, "")
-        self.broadcast(event)
+        if event["kind"] != REPORT_KIND:
+            self.broadcast(event)
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
@@ -270,17 +296,37 @@ class Relay:
         # neither.
         client.subscriptions[sub_id] = filters
         client.start_load(sub_id)
+        if sub_id.startswith(FEED_PREFIX):
+            # A reconnect may have missed a hide or unhide while offline.
+            client.answer("VISIBILITY", sub_id, self.visibility_version)
         for event in self.store.query(filters, self.settings.max_limit):
             await client.room.wait()
-            client.answer("EVENT", sub_id, event)
+            # A moderator may have hidden a result while this waited for room.
+            if event["kind"] != 1 or not self.store.is_hidden(event["id"]):
+                client.answer("EVENT", sub_id, event)
         await client.room.wait()
         client.finish_load(sub_id)
+
+    def visibility_changed(self) -> None:
+        """Invalidate cached feeds without sending post IDs or report details."""
+        self.visibility_version = secrets.token_hex(16)
+        for client in self.clients:
+            for sub_id in client.subscriptions:
+                if sub_id.startswith(FEED_PREFIX):
+                    message = ("VISIBILITY", sub_id, self.visibility_version)
+                    if sub_id == client.loading_sub:
+                        # The post that was hidden may be held back, and this has to follow it.
+                        client.held.append(to_json(message))
+                    else:
+                        client.answer(*message)
 
     def broadcast(self, event: dict) -> None:
         """Queue a new event for every open subscription it matches.
 
         This isn't async on purpose: it can't wait for any client, so none can hold up the rest.
         """
+        if event["kind"] == 1 and self.store.is_hidden(event["id"]):
+            return
         event_json = to_json(event)
         for client in list(self.clients):
             for sub_id, filters in client.subscriptions.items():

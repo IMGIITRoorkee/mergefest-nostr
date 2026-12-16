@@ -277,3 +277,56 @@ def test_event_becomes_json_once_per_broadcast(relay, member_key, monkeypatch):
         assert made.count(event) == 1
 
     asyncio.run(run())
+
+
+def test_burst_of_posts_drops_no_healthy_reader(relay, member_key):
+    posts = make_posts(member_key, 300, created_at=1000)
+
+    async def run():
+        readers, posters = [FakeSocket() for _ in range(5)], [FakeSocket() for _ in posts]
+        async with connected(relay, *readers, *posters):
+            for reader in readers:
+                reader.say("REQ", "feed", {})
+            await until(lambda: all(reader.got == [["EOSE", "feed"]] for reader in readers))
+
+            # All at the same moment, and 30 times what a queue may hold.
+            for poster, event in zip(posters, posts, strict=True):
+                poster.say("EVENT", event)
+            await until(lambda: all(len(poster.got) == 1 for poster in posters))
+            await until(lambda: all(len(r.got) == 301 or r.closed_with for r in readers))
+            assert len(relay.clients) == 305
+        for reader in readers:
+            assert reader.closed_with is None
+            assert reader.got[1:] == [["EVENT", "feed", event] for event in posts]
+        assert [p.got for p in posters] == [[["OK", event["id"], True, ""]] for event in posts]
+
+    asyncio.run(run())
+
+
+def test_post_hidden_while_a_feed_loads(relay, store, member_key):
+    saved = make_posts(member_key, 50, created_at=1000)
+    for event in saved:
+        store.add_event(event)
+    new = sign_event(member_key, 1, "hello", created_at=5000)
+    feed = "chaupal-feed:1"
+
+    async def run():
+        reader, poster = FakeSocket(delay=0.001), FakeSocket()
+        async with connected(relay, reader, poster):
+            reader.say("REQ", feed, {"kinds": [1]})
+            await until(lambda: len(reader.got) >= 5)
+            poster.say("EVENT", new)
+            await until(lambda: poster.got)
+            for event in (saved[0], new):
+                assert store.set_hidden(event["id"], True)
+                relay.visibility_changed()
+            await until(lambda: reader.got[-1] == ["VISIBILITY", feed, relay.visibility_version])
+
+        # The oldest saved post wasn't queued yet, so it never goes out. The new one was already
+        # waiting for the EOSE, so the feed has to hear about the change after it.
+        assert ["EVENT", feed, saved[0]] not in reader.got
+        eose = reader.got.index(["EOSE", feed])
+        assert reader.got[eose + 1] == ["EVENT", feed, new]
+        assert [m[0] for m in reader.got[eose + 2 :]] == ["VISIBILITY", "VISIBILITY"]
+
+    asyncio.run(run())
