@@ -12,7 +12,10 @@ vi.mock("nostr-tools", async (importOriginal) => ({
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.stubGlobal("fetch", async () => Response.json({ names: {} }));
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.endsWith("/api/admin/reports")) return new Response(null, { status: 403 });
+    return Response.json({ names: {} });
+  });
   FakeRelay.all = [];
 });
 afterEach(() => {
@@ -29,6 +32,7 @@ it("keeps the posts and the draft through a drop, then adds what was missed", as
   saveSecretKey(newSecretKey());
   render(<App />);
   await act(async () => FakeRelay.latest.succeed());
+  expect(screen.queryByText("Review reports")).not.toBeInTheDocument();
   const quiz = post("Quiz on Friday");
   act(() => {
     FakeRelay.latest.subscriptions[0].onevent(quiz);

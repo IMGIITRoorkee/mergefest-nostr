@@ -254,48 +254,33 @@ def test_admin_report_summary_and_visibility(client, store, settings, new_key, m
         assert request("POST", f"/api/admin/posts/{target}/hide").status_code == 404
 
 
-def test_open_feed_gets_only_refresh_signals(app, settings, store, member_key):
-    import asyncio
-
-    import httpx
-
+def test_visibility_updates_only_reach_web_feeds(client, settings, store, member_key):
     settings.admins = {public_key(member_key)}
     post = sign_event(member_key, 1, "example")
     store.add_event(post)
 
-    async def exercise():
-        messages = asyncio.Queue()
-        disconnected = asyncio.Event()
+    def subscribe(ws, sub_id):
+        ws.send_json(["REQ", sub_id, {"kinds": [1], "limit": 0}])
+        kind, target, version = ws.receive_json()
+        assert (kind, target) == ("VISIBILITY", sub_id)
+        assert ws.receive_json() == ["EOSE", sub_id]
+        return version
 
-        async def receive():
-            await disconnected.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(message):
-            if message["type"] == "http.response.body":
-                await messages.put(message["body"])
-
-        # Read the SSE stream directly since TestClient buffers until a response ends.
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/api/visibility",
-            "headers": [],
-            "query_string": b"",
-            "scheme": "http",
-        }
-        stream = asyncio.create_task(app(scope, receive, send))
-        try:
-            assert await asyncio.wait_for(messages.get(), 2) == b"data: refresh\n\n"
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
-                for action in ("hide", "unhide"):
-                    url = f"http://testserver/api/admin/posts/{post['id']}/{action}"
-                    token = auth_header(member_key, url)
-                    response = await client.post(url, headers={"Authorization": token})
-                    assert response.status_code == 200
-                    assert await asyncio.wait_for(messages.get(), 2) == b"data: refresh\n\n"
-        finally:
-            disconnected.set()
-            await asyncio.wait_for(stream, 2)
-
-    asyncio.run(exercise())
+    with client as session, session.websocket_connect("/") as ws:
+        ws.send_json(["REQ", "ordinary", {"kinds": [1], "limit": 0}])
+        assert ws.receive_json() == ["EOSE", "ordinary"]
+        version = subscribe(ws, "chaupal-feed:1")
+        for action in ("hide", "unhide"):
+            path = f"/api/admin/posts/{post['id']}/{action}"
+            token = auth_header(member_key, "http://testserver" + path)
+            assert session.post(path, headers={"Authorization": token}).status_code == 200
+            kind, target, updated = ws.receive_json()
+            assert (kind, target) == ("VISIBILITY", "chaupal-feed:1")
+            assert updated != version and post["id"] not in updated
+            version = updated
+            with session.websocket_connect("/") as other:
+                assert subscribe(other, "chaupal-feed:2") == version
+        ws.send_json(["CLOSE", "chaupal-feed:1"])
+        assert session.post(path, headers={"Authorization": token}).status_code == 200
+        ws.send_json(["REQ", "ordinary", {"limit": 0}])
+        assert ws.receive_json() == ["EOSE", "ordinary"]

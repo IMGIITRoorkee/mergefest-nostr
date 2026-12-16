@@ -47,34 +47,36 @@ it("lets a reporter retry after rejection and maps Abuse to profanity", async ()
   await screen.findByText("Report sent to admins");
 });
 
-it("removes old results and resubscribes on a visibility change", () => {
-  let refresh: () => void;
-  const close = vi.fn();
-  vi.stubGlobal(
-    "EventSource",
-    class {
-      set onmessage(fn: () => void) {
-        refresh = fn;
-      }
-      close = close;
-    },
-  );
+function connectedRelay() {
   const relay = new Relay("ws://localhost:8000");
   vi.spyOn(relay, "connected", "get").mockReturnValue(true);
   const subscribe = vi
     .spyOn(relay, "subscribe")
     .mockImplementation((filters, params) => relay.prepareSubscription(filters, params));
-  const { unmount } = render(<Feed relay={relay} handles={new Map()} />);
+  return { relay, subscribe };
+}
+
+it.each(["live", "after reconnect"])("refreshes posts when visibility changes %s", (when) => {
+  const first = connectedRelay();
+  const handles = new Map<string, string>();
+  const { rerender } = render(<Feed relay={first.relay} handles={handles} />);
+  const sub = first.subscribe.mock.results[0].value;
+  expect(sub.id).toBe("chaupal-feed:1");
   act(() => {
-    subscribe.mock.calls[0][1].onevent?.(post);
-    subscribe.mock.calls[0][1].oneose?.();
+    sub.oncustom(["VISIBILITY", sub.id, "initial"]);
+    first.subscribe.mock.calls[0][1].onevent?.(post);
+    first.subscribe.mock.calls[0][1].oneose?.();
   });
   expect(screen.getByText("Example")).toBeInTheDocument();
-  act(() => refresh());
+
+  const current = when === "live" ? first : connectedRelay();
+  rerender(<Feed relay={current.relay} handles={handles} />);
+  const active = current.subscribe.mock.results[0].value;
+  act(() => active.oncustom(["VISIBILITY", active.id, "changed"]));
+  expect(active.closed).toBe(true);
   expect(screen.queryByText("Example")).toBeNull();
-  expect(subscribe).toHaveBeenCalledTimes(2);
-  unmount();
-  expect(close).toHaveBeenCalled();
+  expect(current.subscribe).toHaveBeenCalledTimes(2);
+  expect(current.subscribe.mock.calls[1][0][0]).toEqual({ kinds: [1], limit: 200 });
 });
 
 it("loads the admin queue and signs the hide request for the selected post", async () => {
