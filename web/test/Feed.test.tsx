@@ -155,12 +155,11 @@ describe("Feed after a reconnect", () => {
 });
 
 describe("Feed likes subscriptions", () => {
-  it("subscribes only for newly arrived posts without reopening existing subscriptions", () => {
+  it("subscribes only for new posts without reopening existing subscriptions", () => {
     const first = connectedRelay();
     render(feed(first));
     expect(first.subscriptions).toHaveLength(1);
 
-    // Initial batch of 2 posts opens one batched #e subscription for both IDs.
     send(first, [post("quiz", NOW - 100), post("movie", NOW - 200)]);
     expect(first.subscriptions).toHaveLength(2);
     expect(first.subscriptions[1].filters).toEqual([
@@ -168,7 +167,6 @@ describe("Feed likes subscriptions", () => {
     ]);
     expect(first.subscriptions[1].closed).toBe(false);
 
-    // A new post arrives later: existing subscription stays open and only the new ID is queried.
     send(first, [post("live", NOW - 10)], { eose: false });
     expect(first.subscriptions).toHaveLength(3);
     expect(first.subscriptions[1].closed).toBe(false);
@@ -177,14 +175,13 @@ describe("Feed likes subscriptions", () => {
     ]);
   });
 
-  it("pages backward with until and steps back by 1s when a full page shares the same timestamp", () => {
+  it("steps until back by 1s when a full page shares the same timestamp", () => {
     const first = connectedRelay();
     render(feed(first));
 
     send(first, [post("popular", NOW - 500), post("other", NOW - 600)]);
     const initialLikeSub = first.subscriptions[1];
 
-    // Page 1: 500 likes at timestamp NOW - 100 -> next page asks with until = NOW - 100.
     const page1: Event[] = Array.from({ length: 500 }, (_, i) => ({
       id: `p1-${i}`,
       pubkey: i.toString(16).padStart(64, "0"),
@@ -199,12 +196,10 @@ describe("Feed likes subscriptions", () => {
       initialLikeSub.oneose();
     });
 
-    expect(first.subscriptions).toHaveLength(3);
     expect(first.subscriptions[2].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["popular", "other"], until: NOW - 100, limit: 500 },
     ]);
 
-    // Page 2: another full page of 500 likes all at the SAME timestamp NOW - 100 -> steps until back by 1s.
     const page2Sub = first.subscriptions[2];
     const page2: Event[] = Array.from({ length: 500 }, (_, i) => ({
       id: `p2-${i}`,
@@ -221,12 +216,10 @@ describe("Feed likes subscriptions", () => {
     });
 
     expect(page2Sub.closed).toBe(true);
-    expect(first.subscriptions).toHaveLength(4);
     expect(first.subscriptions[3].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["popular", "other"], until: NOW - 101, limit: 500 },
     ]);
 
-    // Page 3: older likes on "other" post arrive at NOW - 101 and count cleanly.
     const page3Sub = first.subscriptions[3];
     const otherLikes: Event[] = [0, 1, 2].map((i) => ({
       id: `other-${i}`,

@@ -254,26 +254,26 @@ function PostList({
 
   return (
     <section className="feed" aria-label="Posts">
-        {posts.map((event) => {
-          const raw = countLikes(allLikes, event.id, viewerPubkey);
-          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-          const likedByMe = raw.likedByMe && !hidden;
-          const count = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
-          return (
-            <Post
-              key={`${event.id}:${viewerPubkey ?? ""}`}
-              event={event}
-              profile={profiles[event.pubkey]}
-              handle={handles.get(event.pubkey)}
-              likeCount={count}
-              likedByMe={likedByMe}
-              canLike={Boolean(secretKey)}
-              onLike={toggleLike}
-            >
-              {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
-            </Post>
-          );
-        })}
+      {posts.map((event) => {
+        const raw = countLikes(allLikes, event.id, viewerPubkey);
+        const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
+        const likedByMe = raw.likedByMe && !hidden;
+        const count = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+        return (
+          <Post
+            key={`${event.id}:${viewerPubkey ?? ""}`}
+            event={event}
+            profile={profiles[event.pubkey]}
+            handle={handles.get(event.pubkey)}
+            likeCount={count}
+            likedByMe={likedByMe}
+            canLike={Boolean(secretKey)}
+            onLike={toggleLike}
+          >
+            {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+          </Post>
+        );
+      })}
     </section>
   );
 }

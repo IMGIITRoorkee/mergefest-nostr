@@ -76,23 +76,23 @@ export function Post({
             ),
           )}
         </p>
-      <footer className="post-actions">
-        <button
-          type="button"
-          className={`like-button${likedByMe ? " liked" : ""}`}
-          aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
-          aria-pressed={likedByMe}
-          disabled={!canLike || liking}
-          onClick={handleLike}
-        >
-          <span className="like-icon" aria-hidden="true">
-            {likedByMe ? "♥" : "♡"}
-          </span>
-          <span>{likeCount}</span>
-        </button>
-        {likeError && <span className="error">{likeError}</span>}
-      </footer>
-      {children}
+        <footer className="post-actions">
+          <button
+            type="button"
+            className={`like-button${likedByMe ? " liked" : ""}`}
+            aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
+            aria-pressed={likedByMe}
+            disabled={!canLike || liking}
+            onClick={handleLike}
+          >
+            <span className="like-icon" aria-hidden="true">
+              {likedByMe ? "♥" : "♡"}
+            </span>
+            <span>{likeCount}</span>
+          </button>
+          {likeError && <span className="error">{likeError}</span>}
+        </footer>
+        {children}
       </div>
     </article>
   );

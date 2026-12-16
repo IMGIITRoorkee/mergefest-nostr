@@ -65,7 +65,6 @@ export default function App() {
             {relay && <Feed relay={relay} handles={handles} />}
           </>
         )}
-
       </main>
     </div>
   );
