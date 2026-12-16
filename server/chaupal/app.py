@@ -5,12 +5,15 @@ Run it with:
     uvicorn chaupal.app:create_app --factory --reload
 """
 
+import json
+
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from . import __version__
 from .auth import pubkey_from_header
+from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .relay import Relay
 from .store import Store
@@ -51,6 +54,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             member = store.member_by_handle(name.lower())
             members = [member] if member else []
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
+
+    @app.get("/api/members")
+    async def members_list():
+        return {
+            "members": [
+                {"pubkey": m["pubkey"], "handle": m["handle"], "role": m["role"]}
+                for m in store.members()
+            ]
+        }
+
+    @app.get("/calendar/{handle}.ics")
+    async def calendar_feed(handle: str):
+        member = store.member_by_handle(handle.strip().lower())
+        if not member:
+            return PlainTextResponse("Member not found.\n", status_code=404)
+
+        display_name = member["handle"]
+        profiles = store.query([{"authors": [member["pubkey"]], "kinds": [0], "limit": 1}], 1)
+        if profiles:
+            try:
+                profile_data = json.loads(profiles[0]["content"])
+                if isinstance(profile_data, dict) and isinstance(profile_data.get("name"), str):
+                    display_name = profile_data["name"].strip() or display_name
+            except ValueError:
+                pass
+
+        events = store.query(
+            [{"authors": [member["pubkey"]], "kinds": list(CALENDAR_KINDS)}],
+            settings.max_limit,
+        )
+        ics = build_ics(events, calendar_name=f"{display_name} ({settings.name})")
+        return Response(
+            content=ics,
+            media_type="text/calendar; charset=utf-8",
+            headers={"Content-Disposition": f'inline; filename="{member["handle"]}.ics"'},
+        )
 
     @app.post("/api/join")
     async def join(request: Request):
@@ -114,7 +153,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 98],
+        "supported_nips": [1, 5, 11, 52, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,

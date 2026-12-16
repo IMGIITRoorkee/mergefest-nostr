@@ -151,7 +151,8 @@ label {
   font-weight: 600;
 }
 
-label input {
+label input,
+label textarea {
   margin-top: 4px;
   font-weight: normal;
 }
@@ -184,6 +185,44 @@ label input {
 
 .join button.link {
   margin-left: 8px;
+}
+
+.composer-tabs,
+.event-kind-toggle {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+button.tab {
+  padding: 5px 14px;
+  font-size: 0.9rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+button.tab.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.event-form-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.event-form-header .event-kind-toggle {
+  margin-bottom: 0;
+}
+
+.event-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0 12px;
 }
 
 .composer-offline {
@@ -301,6 +340,14 @@ button.like-button.liked:disabled {
 .like-icon {
   font-size: 1rem;
   line-height: 1;
+}
+
+.event-card {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
 }
 
 .hashtag {

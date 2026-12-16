@@ -18,6 +18,7 @@ import secrets
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
@@ -94,9 +95,22 @@ class Relay:
         if problem:
             await client.send("OK", event_id, False, f"invalid: {problem}")
             return
-        # Anyone can read, but only members can post.
-        if not self.store.member(event["pubkey"]):
+            # Anyone can read, but only members can post.
+        member = self.store.member(event["pubkey"])
+        if not member:
             await client.send("OK", event_id, False, "restricted: only members can post here")
+            return
+        if event["kind"] in CALENDAR_KINDS and member["role"] not in (
+            "club",
+            "bhawan",
+            "department",
+        ):
+            await client.send(
+                "OK",
+                event_id,
+                False,
+                "restricted: only clubs, bhawans, and departments can post calendar events",
+            )
             return
         if not self.store.add_event(event):
             if self.store.has_event(event_id):

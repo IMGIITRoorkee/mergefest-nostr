@@ -4,22 +4,29 @@ import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
-import { useHandles } from "./lib/handles";
+import type { CalendarEvent } from "./lib/events";
+import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
 
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
+  const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [roleVersion, setRoleVersion] = useState(0);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
+  const roles = useRoles(relay, roleVersion);
 
   const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
+  const myRole = pubkey ? roles.get(pubkey) : undefined;
+  const allowEvents = canHostEvents(myRole);
 
   function rememberKey(key: Uint8Array) {
     saveSecretKey(key);
     setSecretKey(key);
     reload();
+    setRoleVersion((v) => v + 1);
   }
 
   function logOut() {
@@ -29,6 +36,7 @@ export default function App() {
     if (!sure) return;
     forgetSecretKey();
     setSecretKey(null);
+    setEditingEvent(null);
   }
 
   return (
@@ -54,8 +62,26 @@ export default function App() {
           <Admin key={pubkey} secretKey={secretKey} handles={handles}>
             {relay && (
               <>
-                <Composer relay={relay} secretKey={secretKey} connected={status === "connected"} />
-                <Feed secretKey={secretKey} relay={relay} handles={handles} />
+                <Composer
+                  key={editingEvent ? editingEvent.id : "new"}
+                  relay={relay}
+                  secretKey={secretKey}
+                  connected={status === "connected"}
+                  canCreateEvents={allowEvents}
+                  editingEvent={editingEvent}
+                  onCancelEdit={() => setEditingEvent(null)}
+                />
+                <Feed
+                  relay={relay}
+                  handles={handles}
+                  secretKey={secretKey}
+                  currentPubkey={pubkey}
+                  canCreateEvents={allowEvents}
+                  onEditEvent={(ev) => {
+                    setEditingEvent(ev);
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                />
               </>
             )}
           </Admin>

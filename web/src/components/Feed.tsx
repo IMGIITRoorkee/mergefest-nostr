@@ -1,8 +1,16 @@
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
+import {
+  CALENDAR_KINDS,
+  isCalendarKind,
+  parseCalendarEvent,
+  upsertFeedItem,
+  type CalendarEvent,
+} from "../lib/events";
 import type { Handles } from "../lib/handles";
 import { publicKeyOf } from "../lib/keys";
-import { addPost, buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
 
@@ -24,6 +32,9 @@ function readHiddenLikes(): Set<string> {
 type Props = {
   relay: Relay;
   handles: Handles;
+  currentPubkey?: string | null;
+  canCreateEvents?: boolean;
+  onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
 };
 
@@ -77,15 +88,18 @@ export function Feed(props: Props) {
   );
 }
 
-/** Matching posts, newest first, with new ones appearing as they arrive. */
+/** Matching posts and campus events, newest first, with new ones appearing as they arrive. */
 function PostList({
   relay,
   handles,
-  tag,
+  currentPubkey,
+  canCreateEvents,
+  onEditEvent,
   secretKey,
+  tag,
   refresh,
 }: Props & { tag: string; refresh: () => void }) {
-  const [posts, setPosts] = useState<Event[]>([]);
+  const [items, setItems] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
   const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
@@ -111,9 +125,9 @@ function PostList({
     let caughtUp = false;
     let newest = syncedTo.current;
 
-    // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
-    // separately so that lots of posts can't push the profiles out of the limit.
-    const filter: Filter = { kinds: [POST_KIND], limit: 200 };
+    // Kind 1 is a post, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
+    // Profiles are asked for separately so lots of posts can't push them out of the limit.
+    const filter: Filter = { kinds: [POST_KIND, ...CALENDAR_KINDS], limit: 200 };
     const profileFilter: Filter = { kinds: [PROFILE_KIND] };
     if (tag) filter["#t"] = [tag];
     if (syncedTo.current > 0) {
@@ -137,14 +151,15 @@ function PostList({
         if (event.kind === PROFILE_KIND) {
           const profile = parseProfile(event);
           if (!profile) return;
-          // Only keep the newest profile for each key.
           setProfiles((current) => {
             const old = current[event.pubkey];
             if (old && old.createdAt >= profile.createdAt) return current;
             return { ...current, [event.pubkey]: profile };
           });
         } else {
-          setPosts((current) => addPost(current, event));
+          // Skip calendar events whose start/end tags are missing, broken, or out of range.
+          if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
+          setItems((current) => upsertFeedItem(current, event));
         }
       },
       oneose() {
@@ -184,7 +199,10 @@ function PostList({
   }, [relay]);
 
   useEffect(() => {
-    const newIds = posts.map((p) => p.id).filter((id) => !subscribedLikeIds.current.has(id));
+    const newIds = items
+      .filter((item) => item.kind === POST_KIND)
+      .map((p) => p.id)
+      .filter((id) => !subscribedLikeIds.current.has(id));
     if (newIds.length === 0) return;
     for (const id of newIds) subscribedLikeIds.current.add(id);
 
@@ -218,7 +236,7 @@ function PostList({
     }
 
     subscribeLikesBatch(newIds);
-  }, [relay, posts]);
+  }, [relay, items]);
 
   function setHidden(key: string, hide: boolean) {
     setHiddenLikes((prev) => {
@@ -248,13 +266,27 @@ function PostList({
   }
 
   if (loading) return <p className="muted">Loading posts…</p>;
-  if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
+  if (items.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
 
   const allLikes = Object.values(likesById);
 
   return (
     <section className="feed" aria-label="Posts">
-      {posts.map((event) => {
+      {items.map((event) => {
+        const calendarEvent = parseCalendarEvent(event);
+        if (calendarEvent) {
+          const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
+          return (
+            <EventCard
+              key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
+              event={calendarEvent}
+              profile={profiles[event.pubkey]}
+              handle={handles.get(event.pubkey)}
+              canEdit={canEdit}
+              onEdit={onEditEvent}
+            />
+          );
+        }
         const raw = countLikes(allLikes, event.id, viewerPubkey);
         const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
         const likedByMe = raw.likedByMe && !hidden;

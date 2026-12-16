@@ -159,6 +159,37 @@ def test_message_too_big(client, settings):
         assert receive(ws) == ["NOTICE", "error: message is too big"]
 
 
+def test_student_cannot_post_calendar_event(client, member_key):
+    event = sign_event(
+        member_key,
+        31923,
+        "Unofficial meetup",
+        [["d", "meetup-1"], ["title", "Unofficial Meetup"], ["start", "1776600000"]],
+    )
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", event)
+        assert receive(ws) == [
+            "OK",
+            event["id"],
+            False,
+            "restricted: only clubs, bhawans, and departments can post calendar events",
+        ]
+
+
+def test_club_can_post_calendar_event(client, store, new_key):
+    club_key = new_key()
+    event = sign_event(
+        club_key,
+        31923,
+        "Weekly quiz",
+        [["d", "quiz-1"], ["title", "Weekly Quiz"], ["start", "1776600000"]],
+    )
+    store.add_member(event["pubkey"], "quizclub", role="club")
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", event)
+        assert receive(ws) == ["OK", event["id"], True, ""]
+
+
 def test_reports_are_stored_but_never_delivered(client, member_key, store, new_key):
     post = sign_event(new_key(), 1, "example", created_at=1)
     store.add_event(post)
