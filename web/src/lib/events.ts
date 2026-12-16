@@ -3,6 +3,9 @@ import type { Event } from "nostr-tools";
 export const CALENDAR_KINDS = [31922, 31923] as const;
 export type CalendarKind = (typeof CALENDAR_KINDS)[number];
 
+/** 9999-12-31T23:59:59Z — upper bound so RFC 5545 4-digit years and Date formatters never overflow. */
+export const MAX_UNIX_SECONDS = 253402300799;
+
 export type CalendarEvent = {
   id: string;
   pubkey: string;
@@ -16,6 +19,8 @@ export type CalendarEvent = {
   end?: string;
   location?: string;
   description: string;
+  /** Original raw event tags so editing can preserve tags not shown in the form. */
+  rawTags: string[][];
 };
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -41,6 +46,8 @@ export function isValidIsoDate(raw?: string): raw is string {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
+  // Keep year <= 9998 so +1 day for exclusive end dates never overflows 4-digit years.
+  if (year < 1 || year > 9998) return false;
   const dt = new Date(Date.UTC(year, month - 1, day));
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
@@ -48,19 +55,21 @@ export function isValidIsoDate(raw?: string): raw is string {
 function isValidUnixSeconds(raw?: string): raw is string {
   if (!raw || !DIGITS.test(raw)) return false;
   const value = Number(raw);
-  return Number.isSafeInteger(value) && value > 0;
+  return Number.isSafeInteger(value) && value > 0 && value <= MAX_UNIX_SECONDS;
 }
 
-/** Parse a NIP-52 event (kind 31922 or 31923). Returns null when `start` is missing or broken. */
+/** Parse a NIP-52 event (kind 31922 or 31923). Returns null when `start` or `end` is broken or out of range. */
 export function parseCalendarEvent(event: Event): CalendarEvent | null {
   if (!isCalendarKind(event.kind)) return null;
 
   const startRaw = tagValue(event, "start")?.trim();
   const endRaw = tagValue(event, "end")?.trim();
+  const rawTags = event.tags.map((tag) => [...tag]);
 
   if (event.kind === 31922) {
     if (!isValidIsoDate(startRaw)) return null;
-    const end = isValidIsoDate(endRaw) && endRaw > startRaw ? endRaw : undefined;
+    if (endRaw !== undefined && endRaw !== "" && !isValidIsoDate(endRaw)) return null;
+    const end = endRaw && endRaw > startRaw ? endRaw : undefined;
     return {
       id: event.id,
       pubkey: event.pubkey,
@@ -72,11 +81,13 @@ export function parseCalendarEvent(event: Event): CalendarEvent | null {
       end,
       location: tagValue(event, "location")?.trim() || undefined,
       description: event.content.trim(),
+      rawTags,
     };
   }
 
   if (!isValidUnixSeconds(startRaw)) return null;
-  const end = isValidUnixSeconds(endRaw) && Number(endRaw) > Number(startRaw) ? endRaw : undefined;
+  if (endRaw !== undefined && endRaw !== "" && !isValidUnixSeconds(endRaw)) return null;
+  const end = endRaw && Number(endRaw) > Number(startRaw) ? endRaw : undefined;
 
   return {
     id: event.id,
@@ -89,6 +100,7 @@ export function parseCalendarEvent(event: Event): CalendarEvent | null {
     end,
     location: tagValue(event, "location")?.trim() || undefined,
     description: event.content.trim(),
+    rawTags,
   };
 }
 
@@ -164,7 +176,7 @@ export function formatEventSchedule(cal: CalendarEvent): { dateLabel: string; ti
       const inclusiveEnd = addDaysToIsoDate(cal.end, -1);
       if (inclusiveEnd > cal.start) {
         const endLabel = IST_DATE_FORMATTER.format(isoDateToUtcNoon(inclusiveEnd));
-        return { dateLabel: `${startLabel} – ${endLabel}`, timeLabel: "Whole day" };
+        return { dateLabel: `${startLabel} \u2013 ${endLabel}`, timeLabel: "Whole day" };
       }
     }
     return { dateLabel: startLabel, timeLabel: "Whole day" };
@@ -172,13 +184,21 @@ export function formatEventSchedule(cal: CalendarEvent): { dateLabel: string; ti
 
   const startMs = Number(cal.start) * 1000;
   const startDt = new Date(startMs);
-  const dateLabel = IST_DATE_FORMATTER.format(startDt);
+  const startDateLabel = IST_DATE_FORMATTER.format(startDt);
   const startTime = IST_TIME_FORMATTER.format(startDt);
   if (cal.end) {
-    const endTime = IST_TIME_FORMATTER.format(new Date(Number(cal.end) * 1000));
-    return { dateLabel, timeLabel: `${startTime} – ${endTime}` };
+    const endDt = new Date(Number(cal.end) * 1000);
+    const endDateLabel = IST_DATE_FORMATTER.format(endDt);
+    const endTime = IST_TIME_FORMATTER.format(endDt);
+    if (endDateLabel !== startDateLabel) {
+      return {
+        dateLabel: `${startDateLabel} \u2013 ${endDateLabel}`,
+        timeLabel: `${startTime} \u2013 ${endTime}`,
+      };
+    }
+    return { dateLabel: startDateLabel, timeLabel: `${startTime} \u2013 ${endTime}` };
   }
-  return { dateLabel, timeLabel: startTime };
+  return { dateLabel: startDateLabel, timeLabel: startTime };
 }
 
 /** Convert IST date ("YYYY-MM-DD") and time ("HH:MM") into unix timestamp seconds. */

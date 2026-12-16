@@ -92,40 +92,80 @@ def test_editing_event_updates_feed_without_duplicate(client, store, new_key):
     assert "Quiz v1" not in unfolded
 
 
-def test_broken_or_missing_start_is_skipped(client, store, new_key):
+def test_broken_or_out_of_range_start_or_end_is_skipped(client, store, new_key):
     secret = new_key()
     pubkey = public_key(secret)
     store.add_member(pubkey, "astroclub", "club")
 
-    missing_start = sign_event(
-        secret,
-        31922,
-        "No start tag",
-        [["d", "bad-1"], ["title", "Broken Event 1"]],
-        created_at=1765000100,
-    )
-    bad_date = sign_event(
-        secret,
-        31922,
-        "Invalid date",
-        [["d", "bad-2"], ["title", "Broken Event 2"], ["start", "not-a-date"]],
-        created_at=1765000101,
-    )
-    bad_ts = sign_event(
-        secret,
-        31923,
-        "Invalid timestamp",
-        [["d", "bad-3"], ["title", "Broken Event 3"], ["start", "abc"]],
-        created_at=1765000102,
-    )
+    broken_events = [
+        sign_event(
+            secret,
+            31922,
+            "No start tag",
+            [["d", "bad-1"], ["title", "Broken Event 1"]],
+            created_at=1765000100,
+        ),
+        sign_event(
+            secret,
+            31922,
+            "Invalid date",
+            [["d", "bad-2"], ["title", "Broken Event 2"], ["start", "not-a-date"]],
+            created_at=1765000101,
+        ),
+        sign_event(
+            secret,
+            31923,
+            "Invalid timestamp",
+            [["d", "bad-3"], ["title", "Broken Event 3"], ["start", "abc"]],
+            created_at=1765000102,
+        ),
+        sign_event(
+            secret,
+            31923,
+            "Out of range start timestamp",
+            [["d", "bad-4"], ["title", "Broken Event 4"], ["start", "999999999999"]],
+            created_at=1765000103,
+        ),
+        sign_event(
+            secret,
+            31922,
+            "Out of range whole-day start",
+            [["d", "bad-5"], ["title", "Broken Event 5"], ["start", "9999-12-31"]],
+            created_at=1765000104,
+        ),
+        sign_event(
+            secret,
+            31923,
+            "Out of range end timestamp",
+            [
+                ["d", "bad-6"],
+                ["title", "Broken Event 6"],
+                ["start", "1765000000"],
+                ["end", "999999999999"],
+            ],
+            created_at=1765000105,
+        ),
+        sign_event(
+            secret,
+            31922,
+            "Out of range end date",
+            [
+                ["d", "bad-7"],
+                ["title", "Broken Event 7"],
+                ["start", "2026-12-25"],
+                ["end", "9999-12-31"],
+            ],
+            created_at=1765000106,
+        ),
+    ]
     valid = sign_event(
         secret,
         31922,
         "Valid event",
         [["d", "good-1"], ["title", "Stargazing Night"], ["start", "2026-12-25"]],
-        created_at=1765000103,
+        created_at=1765000107,
     )
-    for ev in (missing_start, bad_date, bad_ts, valid):
+    for ev in [*broken_events, valid]:
         store.add_event(ev)
 
     response = client.get("/calendar/astroclub.ics")
@@ -137,7 +177,14 @@ def test_broken_or_missing_start_is_skipped(client, store, new_key):
 
 
 def test_escaping_and_75_byte_folding_for_hindi_title():
-    hindi_title = "वार्षिक सांस्कृतिक महोत्सव एवं प्रश्नोत्तरी प्रतियोगिता — भारतीय प्रौद्योगिकी संस्थान रुड़की"
+    hindi_title = (
+        "\u0935\u093e\u0930\u094d\u0937\u093f\u0915 \u0938\u093e\u0902\u0938\u094d\u0915\u0943"
+        "\u0924\u093f\u0915 \u092e\u0939\u094b\u0924\u094d\u0938\u0935 \u090f\u0935\u0902 "
+        "\u092a\u094d\u0930\u0936\u094d\u0928\u094b\u0924\u094d\u0924\u0930\u0940 \u092a\u094d"
+        "\u0930\u0924\u093f\u092f\u094b\u0917\u093f\u0924\u093e \u2014 \u092d\u093e\u0930\u0924"
+        "\u0940\u092f \u092a\u094d\u0930\u094c\u0926\u094d\u092f\u094b\u0917\u093f\u0915\u0940 "
+        "\u0938\u0902\u0938\u094d\u0925\u093e\u0928 \u0930\u0941\u0921\u093c\u0915\u0940"
+    )
     ics = build_ics(
         [
             {
@@ -150,7 +197,7 @@ def test_escaping_and_75_byte_folding_for_hindi_title():
                 "sig": "0" * 128,
             }
         ],
-        calendar_name="चौपाल कैलेंडर",
+        calendar_name="\u091a\u094c\u092a\u093e\u0932 \u0915\u0948\u0932\u0947\u0902\u0921\u0930",
     )
 
     for raw_line in ics.split("\r\n"):
@@ -160,7 +207,7 @@ def test_escaping_and_75_byte_folding_for_hindi_title():
     assert f"SUMMARY:{hindi_title}" in unfolded
     assert "DESCRIPTION:Line 1\\, with comma\\; and backslash \\\\ and\\nLine 2" in unfolded
     assert escape_text("a,b;c\\d\ne") == "a\\,b\\;c\\\\d\\ne"
-    assert fold_line("अ" * 40).encode("utf-8").decode("utf-8")
+    assert fold_line("\u0905" * 40).encode("utf-8").decode("utf-8")
 
 
 def test_calendar_unknown_member_returns_404(client):

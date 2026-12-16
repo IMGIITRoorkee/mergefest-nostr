@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
-import type { Event } from "nostr-tools";
+import userEvent from "@testing-library/user-event";
+import type { Event, Relay } from "nostr-tools";
+import { Composer } from "../src/components/Composer";
 import { EventCard } from "../src/components/EventCard";
 import {
   buildSingleEventIcs,
@@ -9,6 +11,8 @@ import {
   parseCalendarEvent,
   upsertFeedItem,
 } from "../src/lib/events";
+import { newSecretKey } from "../src/lib/keys";
+import { FakeRelay } from "./fakeRelay";
 
 function makeEvent(overrides: Partial<Event>): Event {
   return {
@@ -62,7 +66,7 @@ describe("NIP-52 calendar events", () => {
     expect(wholeDaySchedule.timeLabel).toBe("Whole day");
   });
 
-  it("skips events with missing or broken start tags", () => {
+  it("skips events with missing, broken, or out-of-range start or end tags", () => {
     expect(
       parseCalendarEvent(
         makeEvent({
@@ -98,6 +102,128 @@ describe("NIP-52 calendar events", () => {
         }),
       ),
     ).toBeNull();
+    expect(
+      parseCalendarEvent(
+        makeEvent({
+          kind: 31923,
+          tags: [
+            ["d", "x"],
+            ["title", "Out of range start ts"],
+            ["start", "999999999999"],
+          ],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseCalendarEvent(
+        makeEvent({
+          kind: 31922,
+          tags: [
+            ["d", "x"],
+            ["title", "Out of range start date"],
+            ["start", "9999-12-31"],
+          ],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseCalendarEvent(
+        makeEvent({
+          kind: 31923,
+          tags: [
+            ["d", "x"],
+            ["title", "Out of range end ts"],
+            ["start", "1766061000"],
+            ["end", "999999999999"],
+          ],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseCalendarEvent(
+        makeEvent({
+          kind: 31922,
+          tags: [
+            ["d", "x"],
+            ["title", "Out of range end date"],
+            ["start", "2026-12-20"],
+            ["end", "9999-12-31"],
+          ],
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("preserves hidden tags and multi-day durations (>24h) when editing an event", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    const secretKey = newSecretKey();
+    const startTs = istDateTimeToUnix("2026-12-18", "10:00");
+    // 36 hours later: 2026-12-19 22:00 IST
+    const endTs = istDateTimeToUnix("2026-12-19", "22:00");
+
+    const parsed = parseCalendarEvent(
+      makeEvent({
+        kind: 31923,
+        tags: [
+          ["d", "seeded-quiz"],
+          ["title", "General Quiz"],
+          ["start", String(startTs)],
+          ["end", String(endTs)],
+          ["location", "LHC"],
+          ["t", "quiz"],
+        ],
+        content: "Annual quiz competition.",
+      }),
+    )!;
+
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={secretKey}
+        connected={true}
+        canCreateEvents={true}
+        editingEvent={parsed}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(relay.published).toHaveLength(1);
+    const saved = relay.published[0];
+    expect(saved.tags).toContainEqual(["t", "quiz"]);
+    expect(saved.tags).toContainEqual(["start", String(startTs)]);
+    expect(saved.tags).toContainEqual(["end", String(endTs)]);
+  });
+
+  it("disables event publishing while offline", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    const secretKey = newSecretKey();
+
+    const { rerender } = render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={secretKey}
+        connected={true}
+        canCreateEvents={true}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Event" }));
+    await user.type(screen.getByLabelText("Title"), "Hackathon");
+
+    rerender(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={secretKey}
+        connected={false}
+        canCreateEvents={true}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Publish event" })).toBeDisabled();
+    expect(screen.getByText(/You're offline/)).toBeInTheDocument();
   });
 
   it("replaces an edited event instead of adding a second copy", () => {
@@ -129,7 +255,7 @@ describe("NIP-52 calendar events", () => {
 
   it("escapes text and folds lines at 75 UTF-8 bytes for Hindi titles", () => {
     const hindiTitle =
-      "à¤µà¤¾à¤°à¥à¤·à¤¿à¤• à¤¸à¤¾à¤‚à¤¸à¥à¤•à¥ƒà¤¤à¤¿à¤• à¤®à¤¹à¥‹à¤¤à¥à¤¸à¤µ à¤à¤µà¤‚ à¤ªà¥à¤°à¤¶à¥à¤¨à¥‹à¤¤à¥à¤¤à¤°à¥€ à¤ªà¥à¤°à¤¤à¤¿à¤¯à¥‹à¤—à¤¿à¤¤à¤¾ â€” à¤­à¤¾à¤°à¤¤à¥€à¤¯ à¤ªà¥à¤°à¥Œà¤¦à¥à¤¯à¥‹à¤—à¤¿à¤•à¥€ à¤¸à¤‚à¤¸à¥à¤¥à¤¾à¤¨ à¤°à¥à¤¡à¤¼à¤•à¥€";
+      "\u0935\u093e\u0930\u094d\u0937\u093f\u0915 \u0938\u093e\u0902\u0938\u094d\u0915\u0943\u0924\u093f\u0915 \u092e\u0939\u094b\u0924\u094d\u0938\u0935 \u090f\u0935\u0902 \u092a\u094d\u0930\u0936\u094d\u0928\u094b\u0924\u094d\u0924\u0930\u0940 \u092a\u094d\u0930\u0924\u093f\u092f\u094b\u0917\u093f\u0924\u093e \u2014 \u092d\u093e\u0930\u0924\u0940\u092f \u092a\u094d\u0930\u094c\u0926\u094d\u092f\u094b\u0917\u093f\u0915\u0940 \u0938\u0902\u0938\u094d\u0925\u093e\u0928 \u0930\u0941\u0921\u093c\u0915\u0940";
     const parsed = parseCalendarEvent(
       makeEvent({
         kind: 31922,

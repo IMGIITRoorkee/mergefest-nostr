@@ -3,6 +3,9 @@
 from datetime import date, datetime, timedelta, timezone
 
 CALENDAR_KINDS = (31922, 31923)
+# 9999-12-31T23:59:59Z — upper bound so RFC 5545 4-digit years
+# and datetime.fromtimestamp never overflow.
+MAX_UNIX_TIMESTAMP = 253402300799
 
 
 def build_ics(events: list[dict], calendar_name: str = "Chaupal") -> str:
@@ -77,9 +80,13 @@ def _parse_iso_date(raw: str | None) -> date | None:
     if not raw or len(raw) != 10:
         return None
     try:
-        return date.fromisoformat(raw)
+        parsed = date.fromisoformat(raw)
     except ValueError:
         return None
+    # Keep year <= 9998 so +1 day for exclusive DTEND never overflows date.max (9999-12-31).
+    if parsed.year < 1 or parsed.year > 9998:
+        return None
+    return parsed
 
 
 def _parse_unix_timestamp(raw: str | None) -> int | None:
@@ -89,7 +96,11 @@ def _parse_unix_timestamp(raw: str | None) -> int | None:
         value = int(raw)
     except ValueError:
         return None
-    if value <= 0:
+    if value <= 0 or value > MAX_UNIX_TIMESTAMP:
+        return None
+    try:
+        datetime.fromtimestamp(value, tz=timezone.utc)
+    except (ValueError, OverflowError, OSError):
         return None
     return value
 
@@ -116,13 +127,19 @@ def _event_to_vevent(event: dict) -> list[str] | None:
     uid = f"{kind}-{pubkey}-{d_tag}@chaupal"
 
     created_at = event.get("created_at")
-    dtstamp = _format_utc(created_at if isinstance(created_at, int) and created_at > 0 else 0)
+    dtstamp = _format_utc(
+        created_at if isinstance(created_at, int) and 0 < created_at <= MAX_UNIX_TIMESTAMP else 0
+    )
 
     if kind == 31922:
         start_date = _parse_iso_date(start_raw)
         if start_date is None:
             return None
-        end_date = _parse_iso_date(end_raw)
+        end_date: date | None = None
+        if end_raw is not None and end_raw.strip() != "":
+            end_date = _parse_iso_date(end_raw.strip())
+            if end_date is None:
+                return None
         # RFC 5545 DTEND;VALUE=DATE is non-inclusive, so whole-day events end at least +1 day.
         if end_date is None or end_date <= start_date:
             end_date = start_date + timedelta(days=1)
@@ -132,9 +149,15 @@ def _event_to_vevent(event: dict) -> list[str] | None:
         start_ts = _parse_unix_timestamp(start_raw)
         if start_ts is None:
             return None
-        end_ts = _parse_unix_timestamp(end_raw)
+        end_ts: int | None = None
+        if end_raw is not None and end_raw.strip() != "":
+            end_ts = _parse_unix_timestamp(end_raw.strip())
+            if end_ts is None:
+                return None
         if end_ts is None or end_ts <= start_ts:
             end_ts = start_ts + 3600
+            if end_ts > MAX_UNIX_TIMESTAMP:
+                return None
         dtstart_line = f"DTSTART:{_format_utc(start_ts)}"
         dtend_line = f"DTEND:{_format_utc(end_ts)}"
 

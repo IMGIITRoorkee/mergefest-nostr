@@ -13,10 +13,23 @@ import { hashtagTags } from "../lib/hashtags";
 type Props = {
   relay: Relay;
   secretKey: Uint8Array;
+  /** Whether the relay is connected. Without it you can write, but not post. */
+  connected: boolean;
   canCreateEvents?: boolean;
   editingEvent?: CalendarEvent | null;
   onCancelEdit?: () => void;
 };
+
+const MANAGED_EVENT_TAGS = new Set([
+  "d",
+  "title",
+  "name",
+  "start",
+  "start_tzid",
+  "end",
+  "location",
+  "t",
+]);
 
 function initialEventFields(editingEvent: CalendarEvent | null) {
   if (!editingEvent) {
@@ -47,14 +60,15 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
     };
   }
   const startIst = unixToIstInputs(Number(editingEvent.start));
+  const endIst = editingEvent.end ? unixToIstInputs(Number(editingEvent.end)) : null;
   return {
     mode: "event" as const,
     eventKind: 31923 as CalendarKind,
     title: editingEvent.title,
     startDate: startIst.date,
-    endDate: "",
+    endDate: endIst && endIst.date !== startIst.date ? endIst.date : "",
     startTime: startIst.time,
-    endTime: editingEvent.end ? unixToIstInputs(Number(editingEvent.end)).time : "",
+    endTime: endIst ? endIst.time : "",
     location: editingEvent.location ?? "",
     description: editingEvent.description,
   };
@@ -63,6 +77,7 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 export function Composer({
   relay,
   secretKey,
+  connected,
   canCreateEvents = false,
   editingEvent = null,
   onCancelEdit,
@@ -97,7 +112,7 @@ export function Composer({
   async function submitPost(e: FormEvent) {
     e.preventDefault();
     const content = text.trim();
-    if (!content) return;
+    if (!content || !connected) return;
 
     setSending(true);
     setError("");
@@ -118,7 +133,7 @@ export function Composer({
   async function submitEvent(e: FormEvent) {
     e.preventDefault();
     const cleanTitle = title.trim();
-    if (!cleanTitle || !startDate) return;
+    if (!cleanTitle || !startDate || !connected) return;
 
     setSending(true);
     setError("");
@@ -144,9 +159,17 @@ export function Composer({
         const startTs = istDateTimeToUnix(startDate, startTime);
         tags.push(["start", String(startTs)]);
         tags.push(["start_tzid", "Asia/Kolkata"]);
-        if (endTime) {
-          let endTs = istDateTimeToUnix(startDate, endTime);
-          if (endTs <= startTs) endTs += 24 * 60 * 60;
+        if (endTime || endDate) {
+          const effectiveEndDate = endDate || startDate;
+          const effectiveEndTime = endTime || startTime;
+          let endTs = istDateTimeToUnix(effectiveEndDate, effectiveEndTime);
+          if (!endDate && endTs <= startTs) {
+            endTs += 24 * 60 * 60;
+          } else if (endTs <= startTs) {
+            setError("End date and time must be after start.");
+            setSending(false);
+            return;
+          }
           tags.push(["end", String(endTs)]);
         }
       }
@@ -154,8 +177,28 @@ export function Composer({
       if (location.trim()) {
         tags.push(["location", location.trim()]);
       }
+
+      // Preserve any existing tags that the edit form doesn't manage directly (such as seeded #quiz tags).
+      const seenHashtags = new Set<string>();
+      if (editingEvent) {
+        for (const existingTag of editingEvent.rawTags) {
+          if (!Array.isArray(existingTag) || existingTag.length === 0) continue;
+          if (!MANAGED_EVENT_TAGS.has(existingTag[0])) {
+            tags.push([...existingTag]);
+          } else if (existingTag[0] === "t" && typeof existingTag[1] === "string") {
+            const normalized = existingTag[1].toLowerCase();
+            if (!seenHashtags.has(normalized)) {
+              seenHashtags.add(normalized);
+              tags.push(["t", normalized]);
+            }
+          }
+        }
+      }
       for (const tag of hashtagTags(`${cleanTitle}\n${description}`)) {
-        tags.push(tag);
+        if (!seenHashtags.has(tag[1])) {
+          seenHashtags.add(tag[1]);
+          tags.push(tag);
+        }
       }
 
       const event = finalizeEvent(
@@ -182,6 +225,7 @@ export function Composer({
   }
 
   const showEventForm = Boolean(editingEvent) || (canCreateEvents && mode === "event");
+  const isWholeDay = editingEvent ? editingEvent.kind === 31922 : eventKind === 31922;
 
   return (
     <section className="composer">
@@ -213,9 +257,14 @@ export function Composer({
             aria-label="New post"
             rows={3}
           />
+          {!connected && (
+            <p className="composer-offline">
+              You're offline. You can post again once you're reconnected.
+            </p>
+          )}
           <div className="composer-footer">
             {error && <p className="error">{error}</p>}
-            <button type="submit" disabled={sending || !text.trim()}>
+            <button type="submit" disabled={sending || !connected || !text.trim()}>
               {sending ? "Posting…" : "Post"}
             </button>
           </div>
@@ -230,6 +279,7 @@ export function Composer({
                   type="button"
                   className={eventKind === 31923 ? "tab active" : "tab"}
                   onClick={() => setEventKind(31923)}
+                  disabled={!connected}
                 >
                   Set time
                 </button>
@@ -237,6 +287,7 @@ export function Composer({
                   type="button"
                   className={eventKind === 31922 ? "tab active" : "tab"}
                   onClick={() => setEventKind(31922)}
+                  disabled={!connected}
                 >
                   Whole day
                 </button>
@@ -250,6 +301,7 @@ export function Composer({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="General Quiz"
+              disabled={!connected}
               required
             />
           </label>
@@ -261,11 +313,12 @@ export function Composer({
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
+                disabled={!connected}
                 required
               />
             </label>
 
-            {(editingEvent ? editingEvent.kind === 31922 : eventKind === 31922) ? (
+            {isWholeDay ? (
               <label>
                 End date (optional)
                 <input
@@ -273,6 +326,7 @@ export function Composer({
                   value={endDate}
                   min={startDate || undefined}
                   onChange={(e) => setEndDate(e.target.value)}
+                  disabled={!connected}
                 />
               </label>
             ) : (
@@ -283,12 +337,28 @@ export function Composer({
                     type="time"
                     value={startTime}
                     onChange={(e) => setStartTime(e.target.value)}
+                    disabled={!connected}
                     required
                   />
                 </label>
                 <label>
+                  End date (optional)
+                  <input
+                    type="date"
+                    value={endDate}
+                    min={startDate || undefined}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    disabled={!connected}
+                  />
+                </label>
+                <label>
                   End time (optional)
-                  <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
+                  <input
+                    type="time"
+                    value={endTime}
+                    onChange={(e) => setEndTime(e.target.value)}
+                    disabled={!connected}
+                  />
                 </label>
               </>
             )}
@@ -299,6 +369,7 @@ export function Composer({
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 placeholder="LHC"
+                disabled={!connected}
               />
             </label>
           </div>
@@ -310,8 +381,15 @@ export function Composer({
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Teams of two, no registration."
               rows={2}
+              disabled={!connected}
             />
           </label>
+
+          {!connected && (
+            <p className="composer-offline">
+              You're offline. You can publish events again once you're reconnected.
+            </p>
+          )}
 
           <div className="composer-footer">
             {error && <p className="error">{error}</p>}
@@ -327,7 +405,7 @@ export function Composer({
                 Cancel
               </button>
             )}
-            <button type="submit" disabled={sending || !title.trim() || !startDate}>
+            <button type="submit" disabled={sending || !connected || !title.trim() || !startDate}>
               {sending ? "Saving…" : editingEvent ? "Save changes" : "Publish event"}
             </button>
           </div>

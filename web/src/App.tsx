@@ -1,17 +1,20 @@
 import { useState } from "react";
 import { Composer } from "./components/Composer";
+import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import type { CalendarEvent } from "./lib/events";
-import { canHostEvents, useHandles } from "./lib/handles";
+import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
 
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
-  const { relay, error } = useRelay(RELAY_URL);
-  const { handles, roles, reload } = useHandles();
+  const [roleVersion, setRoleVersion] = useState(0);
+  const { relay, status, error } = useRelay(RELAY_URL);
+  const { handles, reload } = useHandles(relay);
+  const roles = useRoles(relay, roleVersion);
 
   const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
@@ -22,6 +25,7 @@ export default function App() {
     saveSecretKey(key);
     setSecretKey(key);
     reload();
+    setRoleVersion((v) => v + 1);
   }
 
   function logOut() {
@@ -37,7 +41,10 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <h1>Chaupal</h1>
+        <div className="brand">
+          <h1>Chaupal</h1>
+          <ConnectionStatus status={status} />
+        </div>
         {pubkey && (
           <div className="me">
             <span>{myHandle ? `@${myHandle}` : shortKey(pubkey)}</span>
@@ -56,6 +63,7 @@ export default function App() {
               key={editingEvent ? editingEvent.id : "new"}
               relay={relay}
               secretKey={secretKey}
+              connected={status === "connected"}
               canCreateEvents={allowEvents}
               editingEvent={editingEvent}
               onCancelEdit={() => setEditingEvent(null)}

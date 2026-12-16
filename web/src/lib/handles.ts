@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { Relay } from "nostr-tools";
 
 /** Public key -> handle, for everyone who is a member of this relay. */
 export type Handles = Map<string, string>;
@@ -19,53 +20,68 @@ export async function fetchHandles(): Promise<Handles> {
   const response = await fetch("/.well-known/nostr.json");
   if (!response.ok) throw new Error(`nostr.json returned ${response.status}`);
   const body: { names?: Record<string, string> } = await response.json();
+  // Without this, a broken answer would look like a relay with no members.
+  if (!body?.names) throw new Error("nostr.json has no names");
   const handles: Handles = new Map();
-  for (const [handle, pubkey] of Object.entries(body.names ?? {})) {
+  for (const [handle, pubkey] of Object.entries(body.names)) {
     handles.set(pubkey, handle);
   }
   return handles;
 }
 
-export async function fetchMemberDirectory(): Promise<{ handles: Handles; roles: Roles }> {
-  const handles = await fetchHandles();
+export async function fetchRoles(): Promise<Roles> {
+  const response = await fetch("/api/members");
+  if (!response.ok) throw new Error(`members returned ${response.status}`);
+  const body: { members?: Array<{ pubkey: string; handle: string; role: MemberRole }> } =
+    await response.json();
+  if (!Array.isArray(body?.members)) throw new Error("members has no list");
   const roles: Roles = new Map();
-  try {
-    const response = await fetch("/api/members");
-    if (response.ok) {
-      const body: { members?: Array<{ pubkey: string; handle: string; role: MemberRole }> } =
-        await response.json();
-      for (const member of body.members ?? []) {
-        handles.set(member.pubkey, member.handle);
-        roles.set(member.pubkey, member.role);
-      }
-    }
-  } catch {
-    // Fall back to handles from nostr.json when /api/members is unavailable.
+  for (const member of body.members) {
+    roles.set(member.pubkey, member.role);
   }
-  return { handles, roles };
+  return roles;
 }
 
-export function useHandles(): { handles: Handles; roles: Roles; reload: () => void } {
+/**
+ * Everyone's handles, fetched when the page loads and again each time `relay` changes, which
+ * is after every connection. If the page loaded while the server was down, the first fetch
+ * failed, so without the second everyone would stay an npub until a reload.
+ */
+export function useHandles(relay: Relay | null): { handles: Handles; reload: () => void } {
   const [handles, setHandles] = useState<Handles>(new Map());
-  const [roles, setRoles] = useState<Roles>(new Map());
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    fetchMemberDirectory()
-      .then((directory) => {
-        if (!cancelled) {
-          setHandles(directory.handles);
-          setRoles(directory.roles);
-        }
+    fetchHandles()
+      .then((fresh) => {
+        if (!cancelled) setHandles(fresh);
       })
-      // Without the list, posts just show without ticks.
+      // Keep the last list we got. If there isn't one yet, posts just show without ticks.
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [version]);
+  }, [version, relay]);
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
-  return { handles, roles, reload };
+  return { handles, reload };
+}
+
+export function useRoles(relay: Relay | null, version = 0): Roles {
+  const [roles, setRoles] = useState<Roles>(new Map());
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchRoles()
+      .then((fresh) => {
+        if (!cancelled) setRoles(fresh);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [version, relay]);
+
+  return roles;
 }
