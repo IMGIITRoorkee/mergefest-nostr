@@ -319,7 +319,7 @@ def test_post_hidden_while_a_feed_loads(relay, store, member_key):
             await until(lambda: poster.got)
             for event in (saved[0], new):
                 assert store.set_hidden(event["id"], True)
-                relay.visibility_changed()
+                relay.wake()  # as the admin API does; the feed carries the new version
             await until(lambda: reader.got[-1] == ["VISIBILITY", feed, relay.visibility_version])
 
         # The oldest saved post wasn't queued yet, so it never goes out. The new one was already

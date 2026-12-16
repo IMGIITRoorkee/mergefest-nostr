@@ -11,11 +11,24 @@ Relay to client:
     ["OK", <event id>, <true|false>, <message>]   whether your EVENT was accepted
     ["CLOSED", <sub id>, <message>]    the relay ended your subscription
     ["NOTICE", <message>]              something a person should read
+
+Several processes
+
+The relay can run as several processes on one database (`uvicorn --workers 4`), and a
+client sees the same thing whichever one it's connected to. New events don't go straight
+out to subscribers. They go in the database's `feed` table (see store.py), and each process
+has a task, read_feed(), that sends new feed rows to its own clients. A process hears about
+its own events at once, and about other processes' events within FEED_POLL_SECONDS.
+
+A REQ reads the saved events and the newest feed row at the same moment (Store.snapshot), so
+each event reaches a subscription once: as a saved event if it was in the feed by then, and
+as a live one after that.
 """
 
 import asyncio
 import json
-import secrets
+import logging
+import math
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -26,7 +39,7 @@ from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
-from .store import REPORT_KIND, Store
+from .store import Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
 FEED_PREFIX = "chaupal-feed:"
@@ -36,6 +49,11 @@ FEED_PREFIX = "chaupal-feed:"
 STUCK_SECONDS = 30
 # How long a client that is being dropped gets to take the NOTICE, and then the close.
 GOODBYE_SECONDS = 1
+# How often each process looks for new feed rows from the others, and deletes old ones.
+FEED_POLL_SECONDS = 0.05
+FEED_PRUNE_SECONDS = 10
+
+log = logging.getLogger(__name__)
 
 
 def to_json(value: object) -> str:
@@ -60,6 +78,9 @@ class Client:
         self.max_queue = max_queue
         # Subscription id -> the filters it asked for.
         self.subscriptions: dict[str, list[dict]] = {}
+        # Subscription id -> the newest feed row its saved events already include.
+        self.since: dict[str, int] = {}
+        self.loop = asyncio.get_running_loop()
 
         # Each message, and what to call once it is sent.
         self.queue: asyncio.Queue[tuple[str, Callable[[], None] | None]] = asyncio.Queue()
@@ -154,9 +175,12 @@ class Relay:
         self.store = store
         self.settings = settings
         self.clients: set[Client] = set()
-        self.visibility_version = secrets.token_hex(16)
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
+        # One feed reader per event loop, and the event that wakes it early. A server has one
+        # loop per process; tests can have more.
+        self.readers: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+        self.wakers: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
 
     async def serve(self, websocket: WebSocket) -> None:
         """Look after one connection until it ends. Its two tasks never outlive this call."""
@@ -166,6 +190,9 @@ class Relay:
         client.writer = asyncio.create_task(client.write())
         tasks = (reader, client.writer)
         self.clients.add(client)
+        if client.loop not in self.readers:
+            self.wakers[client.loop] = asyncio.Event()
+            self.readers[client.loop] = asyncio.create_task(self.read_feed(client.loop))
         try:
             # The reader ends when the client disconnects, the writer when it can't be sent to
             # any more or drop() stopped it.
@@ -180,6 +207,14 @@ class Relay:
             for task in tasks:
                 task.cancel()
             await asyncio.wait(tasks)
+            if not any(other.loop is client.loop for other in self.clients):
+                # Nobody left to send to. The next client starts a new reader.
+                # Two clients can get here together, so only the first stops it.
+                feed_reader = self.readers.pop(client.loop, None)
+                self.wakers.pop(client.loop, None)
+                if feed_reader:
+                    feed_reader.cancel()
+                    await asyncio.wait([feed_reader])
 
         if client.drop_reason:
             await self.say_goodbye(client)
@@ -275,11 +310,10 @@ class Relay:
                 client.answer("OK", event_id, False, "invalid: event has been superseded")
             return
 
-        # Nothing here may await between saving the event and broadcasting it. A REQ handled in
-        # between would find the event saved, and then get it a second time as a live one.
+        # The OK is queued before the feed reader can queue the event, so it comes first.
+        # add_event() put the event in the feed, unless it's a report: those are never sent.
         client.answer("OK", event_id, True, "")
-        if event["kind"] != REPORT_KIND:
-            self.broadcast(event)
+        self.wake()
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
@@ -291,15 +325,18 @@ class Relay:
                 client.answer("CLOSED", sub_id, f"invalid: {problem}")
                 return
 
-        # A REQ with an id that's already open replaces the old one. Nothing may await between
-        # subscribing and the query, so that each event is either saved or live, never both or
-        # neither.
+        # A REQ with an id that's already open replaces the old one. Feed rows up to `since`
+        # are in the saved events, so the reader only sends this subscription newer ones.
+        # Nothing may await between the snapshot and subscribing, or the reader could pass
+        # rows this subscription should get.
+        since, version, events = self.store.snapshot(filters, self.settings.max_limit)
         client.subscriptions[sub_id] = filters
+        client.since[sub_id] = since
         client.start_load(sub_id)
         if sub_id.startswith(FEED_PREFIX):
             # A reconnect may have missed a hide or unhide while offline.
-            client.answer("VISIBILITY", sub_id, self.visibility_version)
-        for event in self.store.query(filters, self.settings.max_limit):
+            client.answer("VISIBILITY", sub_id, version)
+        for event in events:
             await client.room.wait()
             # A moderator may have hidden a result while this waited for room.
             if event["kind"] != 1 or not self.store.is_hidden(event["id"]):
@@ -307,30 +344,89 @@ class Relay:
         await client.room.wait()
         client.finish_load(sub_id)
 
-    def visibility_changed(self) -> None:
-        """Invalidate cached feeds without sending post IDs or report details."""
-        self.visibility_version = secrets.token_hex(16)
+    def wake(self) -> None:
+        """Tell this process's feed reader there's something new, instead of waiting for it."""
+        waker = self.wakers.get(asyncio.get_running_loop())
+        if waker:
+            waker.set()
+
+    async def read_feed(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Send new feed rows to this loop's clients, in order, until they've all gone."""
+        seen = self.store.latest_seq()
+        pruned_at = time.monotonic()
+        waker = self.wakers[loop]
+        while True:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(waker.wait(), FEED_POLL_SECONDS)
+            waker.clear()
+            try:
+                if self.store.pruned_upto() > seen:
+                    # Rows this process hadn't sent yet are gone. Its clients would miss those
+                    # events, so they reconnect and load them as saved events instead.
+                    log.warning("fell behind the feed; disconnecting this process's clients")
+                    for client in [c for c in self.clients if c.loop is loop]:
+                        self.drop(client, "error: the relay fell behind, reconnect to catch up")
+                    seen = self.store.latest_seq()
+                    continue
+                for seq, event, visibility in self.store.feed_since(seen):
+                    seen = seq
+                    if event is not None:
+                        self.broadcast(event, seq, loop)
+                    else:
+                        self.visibility_changed(visibility, seq, loop)
+                    # Let the writers send it before the next one, so a burst doesn't fill
+                    # every queue at once and drop healthy clients.
+                    await asyncio.sleep(0)
+                if time.monotonic() - pruned_at > FEED_PRUNE_SECONDS:
+                    pruned_at = time.monotonic()
+                    self.store.prune_feed()
+            except Exception:
+                # Most likely the database was busy for too long. Try again next time,
+                # from the same place, so nothing is skipped.
+                log.exception("couldn't read the feed")
+
+    @property
+    def visibility_version(self) -> str:
+        return self.store.visibility_version()
+
+    def visibility_changed(
+        self, version: str | None = None, seq: float = math.inf, loop=None
+    ) -> None:
+        """Invalidate cached feeds without sending post IDs or report details.
+
+        read_feed() calls this for each new version in the feed, with its row. Called with no
+        arguments, it sends the current version to every feed on this loop.
+        """
+        version = version or self.visibility_version
+        loop = loop or asyncio.get_running_loop()
         for client in self.clients:
+            if client.loop is not loop:
+                continue
             for sub_id in client.subscriptions:
-                if sub_id.startswith(FEED_PREFIX):
-                    message = ("VISIBILITY", sub_id, self.visibility_version)
+                if sub_id.startswith(FEED_PREFIX) and seq > client.since[sub_id]:
+                    message = ("VISIBILITY", sub_id, version)
                     if sub_id == client.loading_sub:
                         # The post that was hidden may be held back, and this has to follow it.
                         client.held.append(to_json(message))
                     else:
                         client.answer(*message)
 
-    def broadcast(self, event: dict) -> None:
-        """Queue a new event for every open subscription it matches.
+    def broadcast(self, event: dict, seq: float = math.inf, loop=None) -> None:
+        """Queue a new event for every open subscription on this loop that it matches, and
+        that doesn't have it already as a saved event. read_feed() passes the event's feed
+        row; without one, the event counts as newer than every subscription.
 
         This isn't async on purpose: it can't wait for any client, so none can hold up the rest.
         """
         if event["kind"] == 1 and self.store.is_hidden(event["id"]):
             return
         event_json = to_json(event)
+        loop = loop or asyncio.get_running_loop()
         for client in list(self.clients):
+            if client.loop is not loop:
+                continue
             for sub_id, filters in client.subscriptions.items():
-                if matches_any(filters, event):
+                if seq > client.since[sub_id] and matches_any(filters, event):
                     if not client.live(sub_id, f'["EVENT", {to_json(sub_id)}, {event_json}]'):
                         self.drop(client, "error: you read too slowly, so you were disconnected")
                         break
