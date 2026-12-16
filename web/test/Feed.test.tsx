@@ -76,7 +76,7 @@ describe("Feed after a reconnect", () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
     expect(first.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], limit: 200 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], limit: 200 },
       { kinds: [0] },
     ]);
     send(first, [post("round one", NOW - 100)]);
@@ -86,7 +86,7 @@ describe("Feed after a reconnect", () => {
     rerender(feed(second));
     // Profiles have no hashtags, so only the posts are filtered by tag.
     expect(second.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], since: NOW - 160 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
@@ -223,4 +223,33 @@ it("keeps the reply composer and draft when a missing parent arrives", async () 
     fireEvent.click(screen.getByText("Send reply"));
   });
   expect(relay.published[0].tags).toContainEqual(["e", child.id, "", "reply", child.pubkey]);
+});
+
+it("keeps calendar cards separate and reporting available on threaded notes", () => {
+  const relay = connectedRelay();
+  render(
+    <Feed
+      relay={relay as unknown as Relay}
+      handles={new Map()}
+      secretKey={newSecretKey()}
+      connected
+    />,
+  );
+  const root = { ...post("Topic", NOW), id: "1".repeat(64) };
+  const calendar = {
+    ...post("Details", NOW + 1),
+    kind: 31922,
+    tags: [
+      ["d", "fest"],
+      ["title", "Campus fest"],
+      ["start", "2026-12-20"],
+    ],
+  };
+  const reply = { ...post("Answer", NOW + 2), tags: [["e", root.id, "", "root"]] };
+  send(relay, [reply, calendar, root]);
+  expect(screen.getAllByText("Report")).toHaveLength(2);
+  expect(screen.getAllByText("Reply")).toHaveLength(2);
+  fireEvent.click(screen.getByText("Hide 1 reply"));
+  expect(screen.getByText("Answer")).not.toBeVisible();
+  expect(screen.getByText("Campus fest")).toBeVisible();
 });

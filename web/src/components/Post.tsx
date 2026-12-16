@@ -5,11 +5,11 @@ import { splitHashtags } from "../lib/hashtags";
 
 type Props = {
   event: Event;
+  children?: React.ReactNode;
+  context?: string;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
-  children?: React.ReactNode;
-  context?: string;
 };
 
 export function Post({ event, profile, handle, children, context }: Props) {
