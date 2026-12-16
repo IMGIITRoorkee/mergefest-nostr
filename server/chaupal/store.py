@@ -4,7 +4,9 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 
+from .events import parse_expiration
 from .filters import matches
 from .handles import lookalike
 
@@ -60,7 +62,8 @@ def _replacement_key(event: dict) -> str | None:
 
 
 class Store:
-    def __init__(self, path: str):
+    def __init__(self, path: str, now: Callable[[], float] = time.time):
+        self.now = now or time.time
         # The relay runs in one thread, so one connection is enough.
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -162,6 +165,9 @@ class Store:
             if len(results) >= limit:
                 break
             event = json.loads(row["raw"])
+            exp, exp_problem = parse_expiration(event)
+            if exp_problem is None and exp is not None and exp <= self.now():
+                continue
             if matches(filter_, event):
                 results.append(event)
         return results

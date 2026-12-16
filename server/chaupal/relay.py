@@ -15,11 +15,13 @@ Relay to client:
 
 import json
 import secrets
+import time
+from collections.abc import Callable
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .config import Settings
-from .events import check_event
+from .events import check_event, parse_expiration
 from .filters import check_filter, matches_any
 from .store import REPORT_KIND, Store
 
@@ -38,9 +40,10 @@ class Client:
 
 
 class Relay:
-    def __init__(self, store: Store, settings: Settings):
+    def __init__(self, store: Store, settings: Settings, now: Callable[[], float] = time.time):
         self.store = store
         self.settings = settings
+        self.now = now or time.time
         self.clients: set[Client] = set()
         self.visibility_version = secrets.token_hex(16)
 
@@ -93,6 +96,13 @@ class Relay:
         problem = check_event(event, self.settings.max_future_seconds)
         if problem:
             await client.send("OK", event_id, False, f"invalid: {problem}")
+            return
+        exp, exp_problem = parse_expiration(event)
+        if exp_problem:
+            await client.send("OK", event_id, False, f"invalid: {exp_problem}")
+            return
+        if exp is not None and exp <= self.now():
+            await client.send("OK", event_id, False, "invalid: event has expired")
             return
         # Anyone can read, but only members can post.
         if not self.store.member(event["pubkey"]):
