@@ -189,6 +189,7 @@ def test_club_can_post_calendar_event(client, store, new_key):
         send(ws, "EVENT", event)
         assert receive(ws) == ["OK", event["id"], True, ""]
 
+
 def test_reports_are_stored_but_never_delivered(client, member_key, store, new_key):
     post = sign_event(new_key(), 1, "example", created_at=1)
     store.add_event(post)
