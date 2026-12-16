@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
+import { fetchRelayInformation } from "nostr-tools/nip11";
 import type { Handles } from "../lib/handles";
 import { addPost, parseProfile, type Profile } from "../lib/posts";
 import { Post } from "./Post";
@@ -21,12 +22,70 @@ const OVERLAP_SECONDS = 60;
 // the ping in useRelay takes to notice a dead connection.
 const EOSE_TIMEOUT_MS = 60_000;
 
+function subscribeToPosts(
+  relay: Relay,
+  filters: Filter[],
+  handlers: {
+    onevent: (event: Event) => void;
+    oneose: () => void;
+    ontimeout: () => void;
+    onclose?: () => void;
+  },
+) {
+  let active = true;
+  // Expire the request before nostr-tools synthesizes EOSE for a partial page.
+  const timeout = setTimeout(() => {
+    active = false;
+    if (relay.connected) handlers.ontimeout();
+  }, EOSE_TIMEOUT_MS);
+  const subscription = relay.subscribe(filters, {
+    eoseTimeout: EOSE_TIMEOUT_MS + 1000,
+    onevent(event) {
+      if (active) handlers.onevent(event);
+    },
+    oneose() {
+      if (!active || !relay.connected) return;
+      clearTimeout(timeout);
+      handlers.oneose();
+    },
+    onclose() {
+      clearTimeout(timeout);
+      if (active && relay.connected) handlers.onclose?.();
+      active = false;
+    },
+  });
+  return () => {
+    active = false;
+    clearTimeout(timeout);
+    subscription.close();
+  };
+}
+
 function currentTag() {
   return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
 }
 
 export function Feed(props: Props) {
   const [tag, setTag] = useState(currentTag);
+  const [pageSize, setPageSize] = useState<number | null>(PAGE_SIZE);
+
+  useEffect(() => {
+    let active = true;
+    fetchRelayInformation(props.relay.url)
+      .then(({ limitation }) => {
+        if (!active) return;
+        const limit = limitation?.max_limit;
+        setPageSize(
+          limit && Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, PAGE_SIZE) : null,
+        );
+      })
+      .catch(() => {
+        if (active) setPageSize(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [props.relay]);
 
   useEffect(() => {
     const update = () => setTag(currentTag());
@@ -55,17 +114,25 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      <PostList key={tag} {...props} tag={tag} />
+      <PostList key={tag} {...props} tag={tag} pageSize={pageSize} />
     </div>
   );
 }
 
 /** Matching posts, newest first, with new ones appearing as they arrive. */
-function PostList({ relay, handles, tag }: Props & { tag: string }) {
+function PostList({
+  relay,
+  handles,
+  tag,
+  pageSize,
+}: Props & { tag: string; pageSize: number | null }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
-  const [until, setUntil] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [cursor, setCursor] = useState<{ oldest: number; count: number } | null>(null);
+  // Without a published limit, only an empty page proves we've reached the end.
+  const until = cursor && cursor.count >= (pageSize ?? 1) ? cursor.oldest : null;
   const [paging, setPaging] = useState<"idle" | "loading" | "error">("idle");
   const loadButton = useRef<HTMLButtonElement>(null);
 
@@ -76,7 +143,6 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
 
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
-    let active = true;
     let caughtUp = false;
     let newest = syncedTo.current;
     let oldest = Infinity;
@@ -95,8 +161,10 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
       delete filter.limit;
     }
 
-    const subscription = relay.subscribe([filter, profileFilter], {
-      eoseTimeout: EOSE_TIMEOUT_MS,
+    return subscribeToPosts(relay, [filter, profileFilter], {
+      ontimeout() {
+        setAttempt((n) => n + 1);
+      },
       onevent(event) {
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
         // would skip everything posted between now and then, so never go past the present.
@@ -122,22 +190,16 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
         }
       },
       oneose() {
-        // The timeout above can still fire after the connection or this subscription is gone.
-        if (!active || !relay.connected) return;
         // EOSE means all the saved posts have been sent. They come newest first, so if we
         // moved syncedTo before this and the connection dropped, we'd never ask for the
         // older ones.
         caughtUp = true;
-        if (filter.since === undefined && count === PAGE_SIZE) setUntil(oldest);
+        if (filter.since === undefined) setCursor({ oldest, count });
         syncedTo.current = newest;
         setLoading(false);
       },
     });
-    return () => {
-      active = false;
-      subscription.close();
-    };
-  }, [relay, tag]);
+  }, [relay, tag, attempt]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -159,35 +221,28 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
     const filter: Filter = { kinds: [1], until };
     if (tag) filter["#t"] = [tag];
     const filters: Filter[] = [{ ...filter, since: until }];
-    if (until > 0) filters.push({ ...filter, until: until - 1, limit: PAGE_SIZE });
+    if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
 
-    let active = true;
     const page: Event[] = [];
-    const subscription = relay.subscribe(filters, {
-      eoseTimeout: EOSE_TIMEOUT_MS,
+    const retry = () => setPaging("error");
+    return subscribeToPosts(relay, filters, {
+      ontimeout: retry,
+      onclose: retry,
       onevent(event) {
         page.push(event);
       },
       oneose() {
-        if (!active || !relay.connected) return;
         const older = page.filter((event) => event.created_at < until);
         setPosts((current) => {
           const byId = new Map(current.map((post) => [post.id, post]));
           for (const post of page) byId.set(post.id, post);
           return [...byId.values()].sort((a, b) => b.created_at - a.created_at);
         });
-        setUntil(older.length === PAGE_SIZE ? Math.min(...older.map((p) => p.created_at)) : null);
+        setCursor({ oldest: Math.min(...older.map((p) => p.created_at)), count: older.length });
         setPaging("idle");
       },
-      onclose() {
-        if (active && relay.connected) setPaging("error");
-      },
     });
-    return () => {
-      active = false;
-      subscription.close();
-    };
-  }, [relay, tag, until, paging]);
+  }, [relay, tag, until, paging, pageSize]);
 
   if (loading) return <p className="muted">Loading posts…</p>;
   if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;

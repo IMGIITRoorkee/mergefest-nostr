@@ -6,6 +6,14 @@ import { FakeRelay } from "./fakeRelay";
 
 const NOW = 1765000000;
 
+beforeEach(() => {
+  vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 500 } }));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 function post(content: string, createdAt: number): Event {
   return {
     id: content,
@@ -44,8 +52,89 @@ describe("Loading older posts", () => {
   const oldest = posts[199].created_at;
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    vi.useRealTimers();
     window.history.replaceState(null, "", "/");
+  });
+
+  it("restarts a timed out initial load without marking partial history as complete", () => {
+    vi.useFakeTimers();
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, posts.slice(0, 5), { eose: false });
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    const [first, retry] = relay.subscriptions;
+    expect(first.closed).toBe(true);
+    expect(retry.filters).toEqual(first.filters);
+    act(() => first.oneose());
+    expect(screen.getByText("Loading posts…")).toBeInTheDocument();
+    send(relay, posts);
+    expect(shownPosts()).toHaveLength(200);
+    expect(screen.getByText("Load older posts")).toBeEnabled();
+  });
+
+  it("retries the same page after a timeout and ignores a late EOSE", () => {
+    vi.useFakeTimers();
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, posts);
+    fireEvent.click(screen.getByText("Load older posts"));
+    const page = relay.subscriptions[1];
+    send(relay, [post("Partial", oldest - 5)], { eose: false });
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+      page.oneose();
+    });
+    expect(page.closed).toBe(true);
+    expect(screen.queryByText("Partial")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Retry loading older posts"));
+    expect(relay.subscriptions[2].filters).toEqual(page.filters);
+    send(relay, [post("Last", oldest - 1)]);
+    expect(shownPosts().at(-1)).toBe("Last");
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("keeps paging when the relay caps each filter at 100", async () => {
+    const relay = connectedRelay();
+    vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 100 } }));
+    render(feed(relay));
+    send(relay, posts.slice(0, 100));
+    fireEvent.click(await screen.findByText("Load older posts"));
+    expect(relay.subscriptions[1].filters[1].limit).toBe(100);
+    send(relay, posts.slice(100));
+    fireEvent.click(screen.getByText("Load older posts"));
+    expect(relay.subscriptions[2].filters[0].until).toBe(oldest);
+    send(relay, [post("Last", oldest - 1)]);
+    expect(shownPosts()).toHaveLength(201);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("checks for older posts until an empty page when relay information is unavailable", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unavailable")));
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, posts.slice(0, 3));
+    fireEvent.click(await screen.findByText("Load older posts"));
+    send(relay, [posts[2], posts[3]]);
+    fireEvent.click(screen.getByText("Load older posts"));
+    send(relay, [posts[3]]);
+    expect(shownPosts()).toHaveLength(4);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("continues past an extra event on both the initial and older pages", () => {
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, [post("New", NOW + 1), ...posts]);
+    fireEvent.click(screen.getByText("Load older posts"));
+    const older = Array.from({ length: 201 }, (_, i) => post(`Older ${i}`, oldest - i - 1));
+    send(relay, older);
+    fireEvent.click(screen.getByText("Load older posts"));
+    expect(relay.subscriptions[2].filters[0].until).toBe(oldest - 201);
+    send(relay, [older[200]]);
+    expect(shownPosts()).toHaveLength(402);
+    expect(screen.queryByText("Load older posts")).not.toBeInTheDocument();
   });
 
   it("doesn't count profiles towards a full page", () => {
