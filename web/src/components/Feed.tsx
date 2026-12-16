@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { publicKeyOf } from "../lib/keys";
 import { addPost, buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import { Report } from "./Report";
 import { Post } from "./Post";
 
 const POST_KIND = 1;
@@ -41,6 +42,7 @@ function currentTag() {
 }
 
 export function Feed(props: Props) {
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
 
   useEffect(() => {
@@ -70,13 +72,19 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      <PostList key={tag} {...props} tag={tag} />
+      <PostList key={revision + ":" + tag} {...props} tag={tag} refresh={refresh} />
     </div>
   );
 }
 
 /** Matching posts, newest first, with new ones appearing as they arrive. */
-function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
+function PostList({
+  relay,
+  handles,
+  tag,
+  secretKey,
+  refresh,
+}: Props & { tag: string; refresh: () => void }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
@@ -89,6 +97,7 @@ function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
   // so changing tag starts again from 0.
   const syncedTo = useRef(0);
+  const visibility = useRef<string | null>(null);
 
   // Track which post IDs already have an active reaction subscription on this relay so
   // arriving posts only subscribe for new IDs without reopening existing subscriptions.
@@ -116,6 +125,7 @@ function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
     }
 
     const subscription = relay.subscribe([filter, profileFilter], {
+      label: "chaupal-feed",
       eoseTimeout: EOSE_TIMEOUT_MS,
       onevent(event) {
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
@@ -148,11 +158,18 @@ function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
         setLoading(false);
       },
     });
+    // The relay sends the current version on subscribe and after each hide or unhide.
+    // An unchanged version keeps the normal incremental catch-up on reconnect.
+    subscription.oncustom = ([kind, , version]) => {
+      if (!active || kind !== "VISIBILITY" || !version) return;
+      if (visibility.current !== null && visibility.current !== version) refresh();
+      visibility.current = version;
+    };
     return () => {
       active = false;
       subscription.close();
     };
-  }, [relay, tag]);
+  }, [relay, tag, refresh]);
 
   useEffect(() => {
     likesClosed.current = false;
@@ -237,24 +254,26 @@ function PostList({ relay, handles, secretKey, tag }: Props & { tag: string }) {
 
   return (
     <section className="feed" aria-label="Posts">
-      {posts.map((event) => {
-        const raw = countLikes(allLikes, event.id, viewerPubkey);
-        const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-        const likedByMe = raw.likedByMe && !hidden;
-        const count = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
-        return (
-          <Post
-            key={`${event.id}:${viewerPubkey ?? ""}`}
-            event={event}
-            profile={profiles[event.pubkey]}
-            handle={handles.get(event.pubkey)}
-            likeCount={count}
-            likedByMe={likedByMe}
-            canLike={Boolean(secretKey)}
-            onLike={toggleLike}
-          />
-        );
-      })}
+        {posts.map((event) => {
+          const raw = countLikes(allLikes, event.id, viewerPubkey);
+          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
+          const likedByMe = raw.likedByMe && !hidden;
+          const count = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+          return (
+            <Post
+              key={`${event.id}:${viewerPubkey ?? ""}`}
+              event={event}
+              profile={profiles[event.pubkey]}
+              handle={handles.get(event.pubkey)}
+              likeCount={count}
+              likedByMe={likedByMe}
+              canLike={Boolean(secretKey)}
+              onLike={toggleLike}
+            >
+              {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+            </Post>
+          );
+        })}
     </section>
   );
 }

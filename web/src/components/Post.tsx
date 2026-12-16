@@ -6,6 +6,7 @@ import { splitHashtags } from "../lib/hashtags";
 
 type Props = {
   event: Event;
+  children?: React.ReactNode;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
@@ -19,6 +20,7 @@ export function Post({
   event,
   profile,
   handle,
+  children,
   likeCount = 0,
   likedByMe = false,
   canLike = false,
@@ -74,22 +76,23 @@ export function Post({
             ),
           )}
         </p>
-        <footer className="post-actions">
-          <button
-            type="button"
-            className={`like-button${likedByMe ? " liked" : ""}`}
-            aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
-            aria-pressed={likedByMe}
-            disabled={!canLike || liking}
-            onClick={handleLike}
-          >
-            <span className="like-icon" aria-hidden="true">
-              {likedByMe ? "♥" : "♡"}
-            </span>
-            <span>{likeCount}</span>
-          </button>
-          {likeError && <span className="error">{likeError}</span>}
-        </footer>
+      <footer className="post-actions">
+        <button
+          type="button"
+          className={`like-button${likedByMe ? " liked" : ""}`}
+          aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
+          aria-pressed={likedByMe}
+          disabled={!canLike || liking}
+          onClick={handleLike}
+        >
+          <span className="like-icon" aria-hidden="true">
+            {likedByMe ? "♥" : "♡"}
+          </span>
+          <span>{likeCount}</span>
+        </button>
+        {likeError && <span className="error">{likeError}</span>}
+      </footer>
+      {children}
       </div>
     </article>
   );

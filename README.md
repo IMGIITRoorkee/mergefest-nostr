@@ -95,6 +95,14 @@ Then open <http://localhost:5173>. [CONTRIBUTING.md](CONTRIBUTING.md) has the de
 
 The relay listens on `ws://localhost:8000`, so you can also point any other Nostr app at it.
 
+## Moderating posts
+
+Set `CHAUPAL_ADMINS` to a comma-separated list of public keys in hex before starting the relay. Leave it empty to give nobody admin access. Never put secret keys in this setting.
+
+Signed-in members can choose **Report** below a post. Admins can open **Review reports**, refresh the list, and hide or unhide posts. The count is per distinct reporter. Hiding keeps the original post in SQLite so it can be restored.
+
+If you run a reverse proxy, preserve the public host and scheme for signed admin requests. The web feed uses subscription IDs starting with `chaupal-feed:` to receive `["VISIBILITY", subscription_id, version]` over the existing relay WebSocket. A changed version triggers a fresh query, including after a disconnect. Run one relay process for live updates. Older versions of the relay can serve stored reports and hidden posts. Do not run them against a moderated database.
+
 ## Contributing
 
 Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
