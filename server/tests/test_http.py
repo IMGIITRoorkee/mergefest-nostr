@@ -85,3 +85,129 @@ def test_join_can_be_turned_off(client, settings, new_key):
         "/api/join", json={"handle": "dev"}, headers={"Authorization": auth_header(new_key())}
     )
     assert response.status_code == 403
+
+
+def test_admin_settings(monkeypatch, new_key):
+    from chaupal.config import Settings
+
+    first, second = public_key(new_key()), public_key(new_key())
+    monkeypatch.delenv("CHAUPAL_ADMINS", raising=False)
+    assert not Settings.from_env().admins
+    monkeypatch.setenv("CHAUPAL_ADMINS", f" {first.upper()}, ,{second}, {first}")
+    assert Settings.from_env().admins == {first, second}
+
+
+def test_admin_routes_require_signed_admin_request(client, settings, new_key, member_key):
+    admin = new_key()
+    settings.admins = {public_key(admin)}
+    for method, path in [
+        ("GET", "/api/admin/reports"),
+        ("POST", "/api/admin/posts/unknown/hide"),
+        ("POST", "/api/admin/posts/unknown/unhide"),
+    ]:
+        url = "http://testserver" + path
+        forged = sign_event(admin, 27235, "", [["u", url], ["method", method]])
+        forged["sig"] = "0" * 128
+        for token in [
+            "Nostr " + base64.b64encode(json.dumps(forged).encode()).decode(),
+            auth_header(admin, "http://other.example" + path, method),
+            "",
+            "Nostr invalid",
+            auth_header(member_key, url, method),
+            auth_header(admin, url + "/other", method),
+            auth_header(admin, url, "DELETE"),
+            auth_header(admin, url, method, int(time.time()) - 120),
+        ]:
+            response = client.request(method, path, headers={"Authorization": token})
+            assert response.status_code == 403
+
+
+def test_admin_report_summary_and_visibility(client, store, settings, new_key, member_key):
+    admin = new_key()
+    settings.admins = {public_key(admin)}
+    post = sign_event(new_key(), 1, "example")
+    store.add_event(post)
+    tags = [["e", post["id"], "spam"], ["p", post["pubkey"]]]
+    for i in range(10):
+        store.add_event(sign_event(member_key, 1984, str(i), tags))
+    store.add_event(sign_event(member_key, 1984, "", [["e", post["id"], "other"], tags[1]]))
+    store.add_event(
+        sign_event(new_key(), 1984, "", [["e", post["id"]], [*tags[1], "impersonation"]])
+    )
+    for invalid in [[], [["e"]], [tags[0], ["p", "wrong"]], [["e", "unknown", "spam"], tags[1]]]:
+        store.add_event(sign_event(new_key(), 1984, "", invalid))
+
+    def request(method, path):
+        token = auth_header(admin, "http://testserver" + path, method)
+        return client.request(method, path, headers={"Authorization": token})
+
+    def check_summary(hidden):
+        response = request("GET", "/api/admin/reports")
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == [
+            {
+                "post": post,
+                "hidden": hidden,
+                "reporter_count": 2,
+                "reasons": ["impersonation", "other", "spam"],
+            }
+        ]
+
+    check_summary(False)
+    for action in ["hide", "hide", "unhide", "unhide"]:
+        response = request("POST", f"/api/admin/posts/{post['id']}/{action}")
+        hidden = action == "hide"
+        assert response.json() == {"id": post["id"], "hidden": hidden}
+        assert store.query([{}], 10) == ([] if hidden else [post])
+        check_summary(hidden)
+    profile = sign_event(member_key, 0, "{}")
+    store.add_event(profile)
+    for target in ["unknown", profile["id"]]:
+        assert request("POST", f"/api/admin/posts/{target}/hide").status_code == 404
+
+
+def test_open_feed_gets_only_refresh_signals(app, settings, store, member_key):
+    import asyncio
+
+    import httpx
+
+    settings.admins = {public_key(member_key)}
+    post = sign_event(member_key, 1, "example")
+    store.add_event(post)
+
+    async def exercise():
+        messages = asyncio.Queue()
+        disconnected = asyncio.Event()
+
+        async def receive():
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                await messages.put(message["body"])
+
+        # Read the SSE stream directly since TestClient buffers until a response ends.
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/visibility",
+            "headers": [],
+            "query_string": b"",
+            "scheme": "http",
+        }
+        stream = asyncio.create_task(app(scope, receive, send))
+        try:
+            assert await asyncio.wait_for(messages.get(), 2) == b"data: refresh\n\n"
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+                for action in ("hide", "unhide"):
+                    url = f"http://testserver/api/admin/posts/{post['id']}/{action}"
+                    token = auth_header(member_key, url)
+                    response = await client.post(url, headers={"Authorization": token})
+                    assert response.status_code == 200
+                    assert await asyncio.wait_for(messages.get(), 2) == b"data: refresh\n\n"
+        finally:
+            disconnected.set()
+            await asyncio.wait_for(stream, 2)
+
+    asyncio.run(exercise())

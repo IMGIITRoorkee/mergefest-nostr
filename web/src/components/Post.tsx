@@ -5,12 +5,13 @@ import { splitHashtags } from "../lib/hashtags";
 
 type Props = {
   event: Event;
+  children?: React.ReactNode;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
 };
 
-export function Post({ event, profile, handle }: Props) {
+export function Post({ event, profile, handle, children }: Props) {
   const name = profile?.name || handle || shortKey(event.pubkey);
 
   return (
@@ -46,6 +47,7 @@ export function Post({ event, profile, handle }: Props) {
             ),
           )}
         </p>
+        {children}
       </div>
     </article>
   );

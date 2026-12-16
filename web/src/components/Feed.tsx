@@ -2,11 +2,13 @@ import { useEffect, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { addPost, parseProfile, type Profile } from "../lib/posts";
+import { Report } from "./Report";
 import { Post } from "./Post";
 
 type Props = {
   relay: Relay;
   handles: Handles;
+  secretKey?: Uint8Array | null;
 };
 
 function currentTag() {
@@ -14,6 +16,14 @@ function currentTag() {
 }
 
 export function Feed(props: Props) {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const changes = new EventSource("/api/visibility");
+    changes.onmessage = () => setRevision((value) => value + 1);
+    return () => changes.close();
+  }, []);
+
   const [tag, setTag] = useState(currentTag);
 
   useEffect(() => {
@@ -43,13 +53,13 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      <PostList key={tag} {...props} tag={tag} />
+      <PostList key={revision + ":" + tag} {...props} tag={tag} />
     </div>
   );
 }
 
 /** Matching posts, newest first, with new ones appearing as they arrive. */
-function PostList({ relay, handles, tag }: Props & { tag: string }) {
+function PostList({ relay, handles, tag, secretKey }: Props & { tag: string }) {
   const [posts, setPosts] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
@@ -92,7 +102,9 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
           event={event}
           profile={profiles[event.pubkey]}
           handle={handles.get(event.pubkey)}
-        />
+        >
+          {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+        </Post>
       ))}
     </section>
   );

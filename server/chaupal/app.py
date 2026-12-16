@@ -5,9 +5,11 @@ Run it with:
     uvicorn chaupal.app:create_app --factory --reload
 """
 
-from fastapi import FastAPI, Request, WebSocket
+import asyncio
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import __version__
 from .auth import pubkey_from_header
@@ -77,6 +79,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"error": str(error)}, 409)
         return JSONResponse(store.member(pubkey), 201)
 
+    async def require_admin(request: Request):
+        pubkey, _ = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), request.method, exact_url=True
+        )
+        if not pubkey or pubkey not in settings.admins:
+            raise HTTPException(403, "admin access required")
+
+    admin = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
+
+    @admin.get("/reports")
+    async def reports():
+        return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
+
+    # Wake all connected feeds without revealing any post IDs or reports.
+    visibility_changed = asyncio.Event()
+
+    @app.get("/api/visibility")
+    async def visibility():
+        async def changes():
+            while True:
+                changed = visibility_changed
+                # Also refresh on connection in case a change was missed while offline.
+                yield "data: refresh\n\n"
+                await changed.wait()
+
+        return StreamingResponse(
+            changes(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    def change_visibility(post_id: str, hidden: bool):
+        if not store.set_hidden(post_id, hidden):
+            raise HTTPException(404, "post not found")
+        nonlocal visibility_changed
+        visibility_changed.set()
+        visibility_changed = asyncio.Event()
+        return {"id": post_id, "hidden": hidden}
+
+    @admin.post("/posts/{post_id}/hide")
+    async def hide(post_id: str):
+        return change_visibility(post_id, True)
+
+    @admin.post("/posts/{post_id}/unhide")
+    async def unhide(post_id: str):
+        return change_visibility(post_id, False)
+
+    app.include_router(admin)
     return app
 
 

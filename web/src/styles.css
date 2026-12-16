@@ -225,3 +225,31 @@ label input {
 .tag-header a {
   flex-shrink: 0;
 }
+
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  font-size: 0.9rem;
+}
+
+.report-actions select {
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+}
+
+.report-actions strong {
+  color: var(--accent);
+}
+
+button.link.report {
+  color: var(--muted);
+  font-size: 0.85rem;
+  padding: 6px 0;
+}

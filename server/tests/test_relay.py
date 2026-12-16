@@ -157,3 +157,62 @@ def test_message_too_big(client, settings):
     with client.websocket_connect("/") as ws:
         ws.send_text("x" * (settings.max_message_bytes + 1))
         assert receive(ws) == ["NOTICE", "error: message is too big"]
+
+
+def test_reports_are_stored_but_never_delivered(client, member_key, store, new_key):
+    post = sign_event(new_key(), 1, "example", created_at=1)
+    store.add_event(post)
+    report = sign_event(member_key, 1984, "", [["e", post["id"], "spam"], ["p", post["pubkey"]]])
+    filters = [
+        {},
+        {"ids": [report["id"]]},
+        {"kinds": [1984]},
+        {"authors": [report["pubkey"]]},
+        {"#e": [post["id"]]},
+        {"#p": [post["pubkey"]]},
+    ]
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "live", *filters)
+        assert receive(ws) == ["EVENT", "live", post]
+        assert receive(ws) == ["EOSE", "live"]
+        send(ws, "EVENT", report)
+        assert receive(ws) == ["OK", report["id"], True, ""]
+        assert store.has_event(report["id"])
+        # Each EOSE also checks no live report was queued after the acknowledgement.
+        for filter_ in filters[1:]:
+            send(ws, "REQ", "private", filter_)
+            assert receive(ws) == ["EOSE", "private"]
+        for query in ([{}], filters, [{"limit": 1}]):
+            send(ws, "REQ", "all", *query)
+            assert receive(ws) == ["EVENT", "all", post]
+            assert receive(ws) == ["EOSE", "all"]
+
+
+def test_hidden_post_survives_restart_and_republish(settings, store, member_key):
+    from fastapi.testclient import TestClient
+
+    from chaupal.app import create_app
+
+    older = sign_event(member_key, 1, "still visible", created_at=1)
+    post = sign_event(member_key, 1, "hidden", [["t", "example"]])
+    store.add_event(older)
+    store.add_event(post)
+    assert store.set_hidden(post["id"], True)
+    assert store.query([{"limit": 1}], 10) == [older]
+    store.close()
+
+    restarted = create_app(settings)
+    try:
+        with TestClient(restarted).websocket_connect("/") as ws:
+            send(ws, "REQ", "feed", {"kinds": [1]})
+            assert receive(ws) == ["EVENT", "feed", older]
+            assert receive(ws) == ["EOSE", "feed"]
+            send(ws, "EVENT", post)
+            assert receive(ws)[:3] == ["OK", post["id"], True]
+            send(ws, "REQ", "lookup", {"ids": [post["id"]]}, {"#t": ["example"]})
+            assert receive(ws) == ["EOSE", "lookup"]
+            assert restarted.state.store.set_hidden(post["id"], False)
+            send(ws, "REQ", "restored", {"ids": [post["id"]]})
+            assert receive(ws) == ["EVENT", "restored", post]
+    finally:
+        restarted.state.store.close()

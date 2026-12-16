@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
@@ -46,11 +47,20 @@ export default function App() {
       <main>
         {error && <p className="error">{error}</p>}
         {secretKey ? (
-          relay && <Composer relay={relay} secretKey={secretKey} />
+          <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+            {relay && (
+              <>
+                <Composer relay={relay} secretKey={secretKey} />
+                <Feed secretKey={secretKey} relay={relay} handles={handles} />
+              </>
+            )}
+          </Admin>
         ) : (
-          <Join relay={relay} onReady={rememberKey} />
+          <>
+            <Join relay={relay} onReady={rememberKey} />
+            {relay && <Feed relay={relay} handles={handles} />}
+          </>
         )}
-        {relay && <Feed relay={relay} handles={handles} />}
       </main>
     </div>
   );
