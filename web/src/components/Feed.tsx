@@ -1,28 +1,45 @@
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
+import {
+  CALENDAR_KINDS,
+  isCalendarKind,
+  parseCalendarEvent,
+  upsertFeedItem,
+  type CalendarEvent,
+} from "../lib/events";
 import type { Handles } from "../lib/handles";
-import { addPost, parseProfile, type Profile } from "../lib/posts";
+import { parseProfile, type Profile } from "../lib/posts";
+import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
 
 type Props = {
   relay: Relay;
   handles: Handles;
+  currentPubkey?: string | null;
+  canCreateEvents?: boolean;
+  onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
 };
 
 const PAGE_SIZE = 200;
+const FEED_KINDS = [1, ...CALENDAR_KINDS];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
-// fine, because addPost skips the ones it has.
+// fine, because upsertFeedItem skips the ones it has.
 const OVERLAP_SECONDS = 60;
 
 // nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
 // is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
 // the ping in useRelay takes to notice a dead connection.
 const EOSE_TIMEOUT_MS = 60_000;
+
+function addFeedItem(items: Event[], event: Event) {
+  if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return items;
+  return upsertFeedItem(items, event);
+}
 
 function subscribeToPosts(
   relay: Relay,
@@ -135,16 +152,19 @@ export function Feed(props: Props) {
   );
 }
 
-/** Matching posts, newest first, with new ones appearing as they arrive. */
+/** Matching posts and campus events, newest first, with new ones appearing as they arrive. */
 function PostList({
   relay,
   handles,
+  currentPubkey,
+  canCreateEvents,
+  onEditEvent,
+  secretKey,
   tag,
   pageSize,
-  secretKey,
   refresh,
 }: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
-  const [posts, setPosts] = useState<Event[]>([]);
+  const [items, setItems] = useState<Event[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -167,9 +187,9 @@ function PostList({
     let oldest = Infinity;
     let count = 0;
 
-    // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
-    // separately so that lots of posts can't push the profiles out of the limit.
-    const filter: Filter = { kinds: [1], limit: PAGE_SIZE };
+    // Kind 1 is a post, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
+    // Profiles are asked for separately so lots of posts can't push them out of the limit.
+    const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
     const profileFilter: Filter = { kinds: [0] };
     if (tag) filter["#t"] = [tag];
     if (syncedTo.current > 0) {
@@ -199,7 +219,6 @@ function PostList({
         if (event.kind === 0) {
           const profile = parseProfile(event);
           if (!profile) return;
-          // Only keep the newest profile for each key.
           setProfiles((current) => {
             const old = current[event.pubkey];
             if (old && old.createdAt >= profile.createdAt) return current;
@@ -210,7 +229,7 @@ function PostList({
             count++;
             oldest = Math.min(oldest, event.created_at);
           }
-          setPosts((current) => addPost(current, event));
+          setItems((current) => addFeedItem(current, event));
         }
       },
       oneose() {
@@ -242,7 +261,7 @@ function PostList({
     if (until === null || paging !== "loading" || !relay.connected) return;
 
     // Fetch the entire boundary second separately so ties cannot fill the older page.
-    const filter: Filter = { kinds: [1], until };
+    const filter: Filter = { kinds: FEED_KINDS, until };
     if (tag) filter["#t"] = [tag];
     const filters: Filter[] = [{ ...filter, since: until }];
     if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
@@ -257,11 +276,7 @@ function PostList({
       },
       oneose() {
         const older = page.filter((event) => event.created_at < until);
-        setPosts((current) => {
-          const byId = new Map(current.map((post) => [post.id, post]));
-          for (const post of page) byId.set(post.id, post);
-          return [...byId.values()].sort((a, b) => b.created_at - a.created_at);
-        });
+        setItems((current) => page.reduce(addFeedItem, current));
         setCursor({ oldest: Math.min(...older.map((p) => p.created_at)), count: older.length });
         setPaging("idle");
       },
@@ -269,20 +284,37 @@ function PostList({
   }, [relay, tag, until, paging, pageSize]);
 
   if (loading) return <p className="muted">Loading posts…</p>;
-  if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
+  if (items.length === 0 && until === null)
+    return <p className="muted">No posts yet. Say hello!</p>;
 
   return (
     <section className="feed" aria-label="Posts">
-      {posts.map((event) => (
-        <Post
-          key={event.id}
-          event={event}
-          profile={profiles[event.pubkey]}
-          handle={handles.get(event.pubkey)}
-        >
-          {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
-        </Post>
-      ))}
+      {items.map((event) => {
+        const calendarEvent = parseCalendarEvent(event);
+        if (calendarEvent) {
+          const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
+          return (
+            <EventCard
+              key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
+              event={calendarEvent}
+              profile={profiles[event.pubkey]}
+              handle={handles.get(event.pubkey)}
+              canEdit={canEdit}
+              onEdit={onEditEvent}
+            />
+          );
+        }
+        return (
+          <Post
+            key={event.id}
+            event={event}
+            profile={profiles[event.pubkey]}
+            handle={handles.get(event.pubkey)}
+          >
+            {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+          </Post>
+        );
+      })}
       {until !== null && (
         <button
           ref={loadButton}

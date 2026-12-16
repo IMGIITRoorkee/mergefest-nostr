@@ -137,6 +137,30 @@ describe("Loading older posts", () => {
     expect(screen.queryByText("Load older posts")).not.toBeInTheDocument();
   });
 
+  it("pages past invalid events and keeps the newest calendar edit across pages", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 2 } }));
+    const relay = connectedRelay();
+    render(feed(relay));
+    const event = (title: string, time: number, start = "2026-05-01"): Event => ({
+      ...post(title, time),
+      kind: 31922,
+      tags: [
+        ["d", "quiz"],
+        ["title", title],
+        ["start", start],
+      ],
+    });
+    send(relay, [event("Broken", NOW, ""), event("Invalid", NOW - 1, "bad")]);
+    fireEvent.click(await screen.findByText("Load older posts"));
+    send(relay, [event("Rescheduled", NOW - 2), event("Cancelled draft", NOW - 3, "bad")]);
+    fireEvent.click(screen.getByText("Load older posts"));
+    expect(relay.subscriptions[2].filters[0].until).toBe(NOW - 3);
+    send(relay, [event("Original", NOW - 4)]);
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "Rescheduled" })).toBeInTheDocument();
+    expect(screen.queryByText("Load older posts")).not.toBeInTheDocument();
+  });
+
   it("doesn't count profiles towards a full page", () => {
     const relay = connectedRelay();
     render(feed(relay));
@@ -153,8 +177,8 @@ describe("Loading older posts", () => {
     fireEvent.click(button);
     expect(button).toBeDisabled();
     expect(relay.subscriptions[1].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], since: oldest, until: oldest },
-      { kinds: [1], "#t": ["quiz"], until: oldest - 1, limit: 200 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], since: oldest, until: oldest },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], until: oldest - 1, limit: 200 },
     ]);
     const ties = Array.from({ length: 201 }, (_, i) => post(`Tie ${i}`, oldest));
     const older = posts.map((p) => post(`Older ${p.content}`, p.created_at - 200));
@@ -255,7 +279,7 @@ describe("Feed after a reconnect", () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
     expect(first.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], limit: 200 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], limit: 200 },
       { kinds: [0] },
     ]);
     send(first, [post("round one", NOW - 100)]);
@@ -265,7 +289,7 @@ describe("Feed after a reconnect", () => {
     rerender(feed(second));
     // Profiles have no hashtags, so only the posts are filtered by tag.
     expect(second.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], since: NOW - 160 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
