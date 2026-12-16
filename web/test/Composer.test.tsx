@@ -5,6 +5,7 @@ import type { Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
 import { newSecretKey } from "../src/lib/keys";
 import { FakeRelay } from "./fakeRelay";
+import { storedKeySigner } from "../src/lib/signer";
 
 describe("Composer", () => {
   it("keeps the draft but won't post while disconnected", async () => {
@@ -12,7 +13,11 @@ describe("Composer", () => {
     const relay = new FakeRelay();
     const secretKey = newSecretKey();
     const composer = (connected: boolean) => (
-      <Composer relay={relay as unknown as Relay} secretKey={secretKey} connected={connected} />
+      <Composer
+        relay={relay as unknown as Relay}
+        signer={storedKeySigner(secretKey)}
+        connected={connected}
+      />
     );
     const { rerender } = render(composer(true));
     const box = screen.getByLabelText("New post");

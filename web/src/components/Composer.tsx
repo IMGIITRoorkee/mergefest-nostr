@@ -11,7 +11,6 @@ type Props = {
 };
 
 export function Composer({ relay, signer, connected }: Props) {
-  upstream / main;
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
