@@ -17,8 +17,7 @@ import {
 export default function App() {
   const [signer, setSigner] = useState<Signer | null>(() => {
     const key = loadSecretKey();
-    if (key) return storedKeySigner(key);
-    return extensionWasChosen() && window.nostr ? extensionSigner() : null;
+    return key ? storedKeySigner(key) : null;
   });
   const [pubkey, setPubkey] = useState<string | null>(null);
   const { relay, error } = useRelay(RELAY_URL);
@@ -46,6 +45,32 @@ export default function App() {
       cancelled = true;
     };
   }, [signer]);
+
+  useEffect(() => {
+    if (loadSecretKey() || !extensionWasChosen()) return;
+
+    let cancelled = false;
+    let attempts = 0;
+
+    const checkExtension = () => {
+      if (cancelled) return;
+
+      if (window.nostr) {
+        setSigner(extensionSigner());
+        return;
+      }
+
+      if (attempts++ < 20) {
+        setTimeout(checkExtension, 100);
+      }
+    };
+
+    checkExtension();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function rememberSigner(nextSigner: Signer, key?: Uint8Array) {
     setPubkey(null);
