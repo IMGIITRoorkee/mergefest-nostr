@@ -1,13 +1,14 @@
 import { useState, type FormEvent } from "react";
-import { finalizeEvent, type Relay } from "nostr-tools";
 import { hashtagTags } from "../lib/hashtags";
+import type { Relay } from "nostr-tools";
+import type { Signer } from "../lib/signer";
 
 type Props = {
   relay: Relay;
-  secretKey: Uint8Array;
+  signer: Signer;
 };
 
-export function Composer({ relay, secretKey }: Props) {
+export function Composer({ relay, signer }: Props) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -20,10 +21,12 @@ export function Composer({ relay, secretKey }: Props) {
     setSending(true);
     setError("");
     try {
-      const event = finalizeEvent(
-        { kind: 1, created_at: Math.floor(Date.now() / 1000), tags: hashtagTags(content), content },
-        secretKey,
-      );
+      const event = await signer.signEvent({
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: hashtagTags(content),
+        content,
+      });
       // Waits for the relay's OK, and throws with its reason if the post was refused.
       await relay.publish(event);
       setText("");

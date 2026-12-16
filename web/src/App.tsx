@@ -1,32 +1,76 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Composer } from "./components/Composer";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import { useHandles } from "./lib/handles";
-import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
+import { forgetSecretKey, loadSecretKey, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
+import {
+  extensionSigner,
+  extensionWasChosen,
+  forgetSignerChoice,
+  rememberExtensionChoice,
+  storedKeySigner,
+  type Signer,
+} from "./lib/signer";
 
 export default function App() {
-  const [secretKey, setSecretKey] = useState(loadSecretKey);
+  const [signer, setSigner] = useState<Signer | null>(() => {
+    const key = loadSecretKey();
+    if (key) return storedKeySigner(key);
+    return extensionWasChosen() && window.nostr ? extensionSigner() : null;
+  });
+  const [pubkey, setPubkey] = useState<string | null>(null);
   const { relay, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles();
 
-  const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
 
-  function rememberKey(key: Uint8Array) {
-    saveSecretKey(key);
-    setSecretKey(key);
+  useEffect(() => {
+    let cancelled = false;
+    signer
+      ?.getPublicKey()
+      .then((key) => {
+        if (!cancelled) setPubkey(key);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPubkey(null);
+          if (signer?.kind === "extension") {
+            forgetSignerChoice();
+            setSigner(null);
+          }
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signer]);
+
+  function rememberSigner(nextSigner: Signer, key?: Uint8Array) {
+    setPubkey(null);
+    if (key) {
+      saveSecretKey(key);
+      forgetSignerChoice();
+    } else {
+      forgetSecretKey();
+      rememberExtensionChoice();
+    }
+    setSigner(nextSigner);
     reload();
   }
 
   function logOut() {
-    const sure = window.confirm(
-      "Your key is only saved in this browser. If you haven't kept a copy, you won't be able to post as this account again. Log out?",
-    );
+    const message =
+      signer?.kind === "extension"
+        ? "You use a browser extension to sign in. Logging out will disconnect Chaupal from it on this device. Log out?"
+        : "Your key is only saved in this browser. If you haven't kept a copy, you won't be able to post as this account again. Log out?";
+    const sure = window.confirm(message);
     if (!sure) return;
     forgetSecretKey();
-    setSecretKey(null);
+    forgetSignerChoice();
+    setSigner(null);
+    setPubkey(null);
   }
 
   return (
@@ -45,10 +89,10 @@ export default function App() {
 
       <main>
         {error && <p className="error">{error}</p>}
-        {secretKey ? (
-          relay && <Composer relay={relay} secretKey={secretKey} />
+        {signer ? (
+          relay && <Composer relay={relay} signer={signer} />
         ) : (
-          <Join relay={relay} onReady={rememberKey} />
+          <Join relay={relay} onReady={rememberSigner} />
         )}
         {relay && <Feed relay={relay} handles={handles} />}
       </main>

@@ -1,20 +1,35 @@
 import { useState, type FormEvent } from "react";
-import { finalizeEvent, type Relay } from "nostr-tools";
+import type { Relay } from "nostr-tools";
 import { join } from "../lib/join";
 import { newSecretKey, parseSecretKey } from "../lib/keys";
+import { extensionSigner, storedKeySigner, type Signer } from "../lib/signer";
 
 type Props = {
   relay: Relay | null;
   /** Called with the key to use from now on. */
-  onReady: (secretKey: Uint8Array) => void;
+  onReady: (signer: Signer, secretKey?: Uint8Array) => void;
 };
 
 export function Join({ relay, onReady }: Props) {
-  const [mode, setMode] = useState<"new" | "existing">("new");
+  const [mode, setMode] = useState<"new" | "existing" | "extension">("new");
   const [handle, setHandle] = useState("");
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  async function finishJoin(cleanHandle: string, signer: Signer, secretKey?: Uint8Array) {
+    await join(cleanHandle, signer);
+    if (relay) {
+      const profile = await signer.signEvent({
+        kind: 0,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [],
+        content: JSON.stringify({ name: cleanHandle }),
+      });
+      await relay.publish(profile).catch(() => {});
+    }
+    onReady(signer, secretKey);
+  }
 
   async function joinWithNewKey(e: FormEvent) {
     e.preventDefault();
@@ -23,21 +38,20 @@ export function Join({ relay, onReady }: Props) {
     try {
       const secretKey = newSecretKey();
       const cleanHandle = handle.trim().toLowerCase();
-      await join(cleanHandle, secretKey);
-      // Tell everyone our name with a profile event (kind 0).
-      if (relay) {
-        const profile = finalizeEvent(
-          {
-            kind: 0,
-            created_at: Math.floor(Date.now() / 1000),
-            tags: [],
-            content: JSON.stringify({ name: cleanHandle }),
-          },
-          secretKey,
-        );
-        await relay.publish(profile).catch(() => {});
-      }
-      onReady(secretKey);
+      await finishJoin(cleanHandle, storedKeySigner(secretKey), secretKey);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function joinWithExtension(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await finishJoin(handle.trim().toLowerCase(), extensionSigner());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -48,7 +62,8 @@ export function Join({ relay, onReady }: Props) {
   function submitExistingKey(e: FormEvent) {
     e.preventDefault();
     try {
-      onReady(parseSecretKey(pasted));
+      const secretKey = parseSecretKey(pasted);
+      onReady(storedKeySigner(secretKey), secretKey);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -83,8 +98,15 @@ export function Join({ relay, onReady }: Props) {
           >
             I have a key
           </button>
+          <button
+            type="button"
+            className="link"
+            onClick={() => (setMode("extension"), setError(""))}
+          >
+            Use a browser extension
+          </button>
         </form>
-      ) : (
+      ) : mode === "existing" ? (
         <form onSubmit={submitExistingKey}>
           <h2>Use your key</h2>
           <p className="muted">Paste your secret key. It never leaves this browser.</p>
@@ -105,6 +127,33 @@ export function Join({ relay, onReady }: Props) {
           </button>
           <button type="button" className="link" onClick={() => (setMode("new"), setError(""))}>
             Make a new key instead
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={joinWithExtension}>
+          <h2>Use a browser extension</h2>
+          <p className="muted">Your extension keeps your key and asks you to approve signatures.</p>
+          {typeof window !== "undefined" && !window.nostr && (
+            <p className="error">
+              No Nostr extension detected. Install one such as nos2x or Alby, then reload this page.
+            </p>
+          )}
+          <label>
+            Handle
+            <input
+              value={handle}
+              onChange={(e) => setHandle(e.target.value)}
+              placeholder="meera"
+              autoComplete="off"
+              required
+            />
+          </label>
+          {error && <p className="error">{error}</p>}
+          <button type="submit" disabled={busy || !handle.trim()}>
+            {busy ? "Joining…" : "Join with extension"}
+          </button>
+          <button type="button" className="link" onClick={() => (setMode("new"), setError(""))}>
+            Back
           </button>
         </form>
       )}
