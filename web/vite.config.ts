@@ -11,6 +11,7 @@ export default defineConfig({
     proxy: {
       "/api": server,
       "/.well-known": server,
+      "/calendar": server,
     },
   },
   test: {
