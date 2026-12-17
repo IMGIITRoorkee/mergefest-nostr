@@ -39,7 +39,7 @@ from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
-from .store import Store
+from .store import DELETION_KIND, Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
 FEED_PREFIX = "chaupal-feed:"
@@ -304,7 +304,10 @@ class Relay:
             )
             return
         if not self.store.add_event(event):
-            if self.store.has_event(event_id):
+            deletable = event["kind"] != DELETION_KIND
+            if deletable and self.store.is_deleted(event_id, event["pubkey"]):
+                client.answer("OK", event_id, False, "blocked: deleted by its author")
+            elif self.store.has_event(event_id):
                 client.answer("OK", event_id, True, "duplicate: already have this event")
             else:
                 client.answer("OK", event_id, False, "invalid: event has been superseded")
