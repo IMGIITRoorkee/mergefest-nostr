@@ -61,7 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "members": [
                 {"pubkey": m["pubkey"], "handle": m["handle"], "role": m["role"]}
                 for m in store.members()
-            ]
+            ],
+            "reserved": store.reserved_handles(),
         }
 
     @app.get("/calendar/{handle}.ics")

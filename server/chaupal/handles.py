@@ -111,6 +111,9 @@ _BIDI_CHARS = frozenset(
 # Zero-width joiners that Indic scripts (e.g. Hindi) legitimately need.
 _JOINERS = frozenset({"\u200c", "\u200d"})
 
+# Hangul/blank fillers that render as whitespace but have Unicode category Lo.
+_BLANK_FILLERS = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
+
 _SEPARATOR_RE = re.compile(r"[\s._-]+")
 
 
@@ -125,7 +128,7 @@ def _is_indic(char: str) -> bool:
 
 def _is_disallowed_invisible(name: str, index: int) -> bool:
     ch = name[index]
-    if ch in _BIDI_CHARS:
+    if ch in _BIDI_CHARS or ch in _BLANK_FILLERS:
         return True
     if ch in _JOINERS:
         # Keep ZWJ/ZWNJ only when attached to an Indic character (e.g. Hindi).
@@ -146,7 +149,7 @@ def normalize_display_name(name: str) -> str:
     )
     cleaned = []
     for ch in text:
-        if ch in _BIDI_CHARS:
+        if ch in _BIDI_CHARS or ch in _BLANK_FILLERS:
             continue
         cat = unicodedata.category(ch)
         if cat in ("Cf", "Cc"):

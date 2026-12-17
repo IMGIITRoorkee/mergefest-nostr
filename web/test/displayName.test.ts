@@ -72,3 +72,47 @@ describe("sanitizeProfile", () => {
     }
   });
 });
+
+describe("sanitizeProfile parity fixes", () => {
+  const emptyHandles = new Map<string, string>();
+  const emptyProfiles: Record<string, { name?: string; createdAt: number }> = {};
+  const clubRoles = new Map<string, "club" | "student">([["club-pk", "club"]]);
+  const clubProfiles = { "club-pk": { name: "Quiz Club", createdAt: 1 } };
+
+  it("blocks blank fillers, missing ticks, and reserved handles", () => {
+    const blocked = [
+      "Quiz Club",
+      "Quiz\u3164Club",
+      "Quiz\u115fClub",
+      "Quiz\u1160Club",
+      "Quiz\uffa0Club",
+      "Dev \u2713",
+      "Dev \u{1f5f9}",
+      "Dev \u{1f5f8}",
+      "admin",
+    ];
+    for (const name of blocked) {
+      const result = sanitizeProfile(
+        "user-pk",
+        { name, createdAt: 50 },
+        emptyHandles,
+        clubProfiles,
+        clubRoles,
+        ["admin"],
+      );
+      expect(result?.name).toBeUndefined();
+    }
+  });
+
+  it("allows Quiz Club Official because matching is exact normalized skeleton", () => {
+    const result = sanitizeProfile(
+      "user-pk",
+      { name: "Quiz Club Official", createdAt: 50 },
+      emptyHandles,
+      clubProfiles,
+      clubRoles,
+      ["admin"],
+    );
+    expect(result?.name).toBe("Quiz Club Official");
+  });
+});

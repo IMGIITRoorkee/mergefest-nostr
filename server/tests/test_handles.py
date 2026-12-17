@@ -106,3 +106,25 @@ def test_display_names_refused(name):
 )
 def test_display_names_allowed(name):
     assert display_name_problem(name, PROTECTED_NAMES) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Quiz Club",
+        "Quiz\u3164Club",
+        "Quiz\u115fClub",
+        "Quiz\u1160Club",
+        "Quiz\uffa0Club",
+        "Dev \u2713",
+        "Dev \U0001f5f9",
+        "Dev \U0001f5f8",
+        "admin",
+    ],
+)
+def test_blank_fillers_and_ticks_refused(name):
+    assert display_name_problem(name, ["Quiz Club", "admin"]) is not None
+
+
+def test_exact_match_only_allows_suffix():
+    assert display_name_problem("Quiz Club Official", ["Quiz Club"]) is None

@@ -311,7 +311,7 @@ class Relay:
             if isinstance(profile, dict) and isinstance(profile.get("name"), str):
                 name_problem = self.store.check_profile_name(event["pubkey"], profile["name"])
                 if name_problem:
-                    await client.send("OK", event_id, False, f"restricted: {name_problem}")
+                    client.answer("OK", event_id, False, f"restricted: {name_problem}")
                     return
         if not self.store.add_event(event):
             if self.store.has_event(event_id):

@@ -6,7 +6,7 @@ import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import type { CalendarEvent } from "./lib/events";
-import { canHostEvents, useHandles, useRoles } from "./lib/handles";
+import { canHostEvents, useHandles, useReservedHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
 
@@ -18,6 +18,7 @@ export default function App() {
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
+  const reserved = useReservedHandles(relay, roleVersion);
 
   const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
@@ -95,6 +96,7 @@ export default function App() {
                   relay={relay}
                   handles={handles}
                   roles={roles}
+                  reserved={reserved}
                   secretKey={secretKey}
                   connected={status === "connected"}
                   currentPubkey={pubkey}
@@ -110,7 +112,7 @@ export default function App() {
         ) : (
           <>
             <Join relay={relay} onReady={rememberKey} />
-            {relay && <Feed relay={relay} handles={handles} roles={roles} />}
+            {relay && <Feed relay={relay} handles={handles} roles={roles} reserved={reserved} />}
           </>
         )}
       </main>

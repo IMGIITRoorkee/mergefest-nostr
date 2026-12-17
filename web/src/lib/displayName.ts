@@ -78,11 +78,12 @@ const SHAPES: Record<string, string> = {
   "8": "b",
 };
 
-const FAKE_TICKS = /[\u2713\u2714\u2611\u2705\u237b\u2717]/u;
+const FAKE_TICKS = /[\u2713\u2714\u2611\u2705\u{1f5f9}\u{1f5f8}\u237b\u2717]/u;
 const BIDI_CHARS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 const JOINERS = new Set(["\u200c", "\u200d"]);
 const INVISIBLE_FORMAT = /\p{Cf}/u;
 const CONTROL = /\p{Cc}/u;
+const BLANK_FILLERS = /[\u115f\u1160\u3164\uffa0]/u;
 
 function isIndic(ch: string): boolean {
   const code = ch.codePointAt(0) ?? 0;
@@ -93,7 +94,7 @@ function hasDisallowedInvisible(name: string): boolean {
   const chars = Array.from(name);
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
-    if (BIDI_CHARS.test(ch)) return true;
+    if (BIDI_CHARS.test(ch) || BLANK_FILLERS.test(ch)) return true;
     if (JOINERS.has(ch)) {
       const prevIndic = i > 0 && isIndic(chars[i - 1]);
       const nextIndic = i + 1 < chars.length && isIndic(chars[i + 1]);
@@ -114,7 +115,13 @@ export function normalizeDisplayName(name: string): string {
     .replace(/\p{Mn}/gu, "");
   let cleaned = "";
   for (const ch of nfd) {
-    if (BIDI_CHARS.test(ch) || INVISIBLE_FORMAT.test(ch) || CONTROL.test(ch)) continue;
+    if (
+      BIDI_CHARS.test(ch) ||
+      BLANK_FILLERS.test(ch) ||
+      INVISIBLE_FORMAT.test(ch) ||
+      CONTROL.test(ch)
+    )
+      continue;
     cleaned += HOMOGLYPHS[ch] ?? ch.toLowerCase();
   }
   cleaned = cleaned.replace(/[\s._-]+/g, "").replace(/[^\p{L}\p{N}]/gu, "");
@@ -135,9 +142,10 @@ export function protectedNamesFor(
   handles: Handles,
   profiles: Record<string, Profile>,
   roles?: Roles,
+  reserved?: readonly string[],
 ): string[] {
-  if (!roles) return [];
-  const names: string[] = [];
+  const names: string[] = reserved ? [...reserved] : [];
+  if (!roles) return names;
   for (const [key, role] of roles.entries()) {
     if (key === pubkey || !isOfficialRole(role)) continue;
     const handle = handles.get(key);
@@ -155,6 +163,7 @@ export function sanitizeProfile(
   handles: Handles,
   profiles: Record<string, Profile>,
   roles?: Roles,
+  reserved?: readonly string[],
 ): Profile | undefined {
   if (!profile?.name) return profile;
   if (FAKE_TICKS.test(profile.name) || hasDisallowedInvisible(profile.name)) {
@@ -162,7 +171,7 @@ export function sanitizeProfile(
   }
   const candidate = normalizeDisplayName(profile.name);
   if (!candidate) return profile;
-  const protectedNames = protectedNamesFor(pubkey, handles, profiles, roles);
+  const protectedNames = protectedNamesFor(pubkey, handles, profiles, roles, reserved);
   if (
     protectedNames.some((p) => {
       const target = normalizeDisplayName(p);
