@@ -5,9 +5,9 @@ import re
 import sqlite3
 import time
 
-from .filters import matches
 from .handles import lookalike
 
+COUNT_TIMEOUT_SECONDS = 0.25
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 
@@ -135,15 +135,15 @@ class Store:
                 found[event["id"]] = event
         return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
 
-    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
-        # SQL narrows things down by id, author, kind and time. Tag filters ("#t" and so on)
-        # are checked in Python afterwards by matches().
+    @staticmethod
+    def _filter_sql(filter_: dict) -> tuple[str, list]:
+        """The same visibility and filter predicates for stored REQ and COUNT."""
         where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
         params = [REPORT_KIND]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
-                    return []
+                    return "0", []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
         if "since" in filter_:
@@ -153,18 +153,61 @@ class Store:
             where.append("created_at <= ?")
             params.append(filter_["until"])
 
-        sql = "SELECT raw FROM events WHERE " + " AND ".join(where)
-        sql += " ORDER BY created_at DESC"
+        for key, values in filter_.items():
+            if not key.startswith("#"):
+                continue
+            if not values:
+                return "0", []
+            slots = ", ".join("?" for _ in values)
+            where.append(
+                "EXISTS (SELECT 1 FROM json_each(events.raw, '$.tags') AS tag "
+                "WHERE json_extract(tag.value, '$[0]') = ? "
+                f"AND json_extract(tag.value, '$[1]') IN ({slots}))"
+            )
+            params.extend([key[1:], *values])
+        return " AND ".join(where), params
 
-        limit = min(filter_.get("limit", max_limit), max_limit)
-        results = []
-        for row in self.db.execute(sql, params):
-            if len(results) >= limit:
-                break
-            event = json.loads(row["raw"])
-            if matches(filter_, event):
-                results.append(event)
-        return results
+    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
+        where, params = self._filter_sql(filter_)
+        sql = f"SELECT raw FROM events WHERE {where} ORDER BY created_at DESC, id LIMIT ?"
+        params.append(min(filter_.get("limit", max_limit), max_limit))
+        return [json.loads(row["raw"]) for row in self.db.execute(sql, params)]
+
+    def count(self, filters: list[dict]) -> int:
+        """Count distinct visible events without the relay's delivery cap."""
+        if not filters:
+            return 0
+        deadline = time.monotonic() + COUNT_TIMEOUT_SECONDS
+        queries = []
+        params = []
+        for filter_ in filters:
+            where, args = self._filter_sql(filter_)
+            query = f"SELECT id FROM events WHERE {where}"
+            # Apply an explicit per-filter limit before deduplicating overlapping filters.
+            if "limit" in filter_:
+                query = f"SELECT id FROM ({query} ORDER BY created_at DESC, id LIMIT ?)"
+                args.append(filter_["limit"])
+            queries.append(query)
+            params.extend(args)
+        sql = "SELECT count(*) FROM (" + " UNION ".join(queries) + ")"
+
+        # The relay shares one connection. Do not await while the handler is
+        # installed. A lock wait would bypass the progress callback, so fail fast.
+        busy_ms = self.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.db.execute("PRAGMA busy_timeout = 0")
+        try:
+            self.db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            result = self.db.execute(sql, params).fetchone()[0]
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            return result
+        except sqlite3.OperationalError as exc:
+            if time.monotonic() >= deadline:
+                raise TimeoutError from exc
+            raise
+        finally:
+            self.db.set_progress_handler(None, 0)
+            self.db.execute(f"PRAGMA busy_timeout = {busy_ms}")
 
     # --------------------------------------------------------------- moderation
 
