@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 import time
+from contextlib import closing, nullcontext
 
 from .filters import matches
 from .handles import lookalike
@@ -61,7 +62,8 @@ def _replacement_key(event: dict) -> str | None:
 
 class Store:
     def __init__(self, path: str):
-        # The relay runs in one thread, so one connection is enough.
+        self.path = path
+        # Live relay operations share the connection on the event loop.
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
@@ -135,7 +137,8 @@ class Store:
                 found[event["id"]] = event
         return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
 
-    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
+    @staticmethod
+    def _conditions(filter_: dict) -> tuple[str, list]:
         # SQL narrows things down by id, author, kind and time. Tag filters ("#t" and so on)
         # are checked in Python afterwards by matches().
         where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
@@ -143,7 +146,7 @@ class Store:
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
-                    return []
+                    return "0", []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
         if "since" in filter_:
@@ -153,7 +156,11 @@ class Store:
             where.append("created_at <= ?")
             params.append(filter_["until"])
 
-        sql = "SELECT raw FROM events WHERE " + " AND ".join(where)
+        return " AND ".join(where), params
+
+    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
+        where, params = self._conditions(filter_)
+        sql = "SELECT raw FROM events WHERE " + where
         sql += " ORDER BY created_at DESC"
 
         limit = min(filter_.get("limit", max_limit), max_limit)
@@ -165,6 +172,34 @@ class Store:
             if matches(filter_, event):
                 results.append(event)
         return results
+
+    def negentropy_items(self, filter_: dict, max_scan: int) -> list[tuple[int, bytes]]:
+        where, params = self._conditions(filter_)
+        tags = {key: values for key, values in filter_.items() if key.startswith("#")}
+        fields = "created_at, id, raw" if tags else "created_at, id"
+        order = " ORDER BY created_at DESC, id" if "limit" in filter_ else ""
+        sql = f"SELECT {fields} FROM events WHERE {where}{order} LIMIT ?"
+        limit = filter_.get("limit", max_scan + 1)
+        items = []
+        # File-backed scans run on a worker with its own connection, away from live writes.
+        connection = (
+            nullcontext(self.db)
+            if self.path == ":memory:"
+            else closing(sqlite3.connect(self.path, timeout=2))
+        )
+        with connection as db:
+            if db is not self.db:
+                deadline = time.monotonic() + 10
+                db.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
+            for index, row in enumerate(db.execute(sql, [*params, max_scan + 1])):
+                if len(items) >= limit:
+                    break
+                if index == max_scan:
+                    raise ValueError("too many events, narrow the filter")
+                if tags and not matches(tags, json.loads(row[2])):
+                    continue
+                items.append((row[0], bytes.fromhex(row[1])))
+        return items
 
     # --------------------------------------------------------------- moderation
 

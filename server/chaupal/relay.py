@@ -22,6 +22,7 @@ from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
+from .nip77 import Sessions
 from .store import REPORT_KIND, Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
@@ -43,6 +44,7 @@ class Relay:
         self.store = store
         self.settings = settings
         self.clients: set[Client] = set()
+        self.negentropy = Sessions(store)
         self.visibility_version = secrets.token_hex(16)
 
     async def serve(self, websocket: WebSocket) -> None:
@@ -61,6 +63,7 @@ class Relay:
         except WebSocketDisconnect:
             pass
         finally:
+            self.negentropy.close(client)
             self.clients.discard(client)
 
     async def handle(self, client: Client, text: str) -> None:
@@ -83,6 +86,8 @@ class Relay:
             await self.on_req(client, message[1], message[2:])
         elif kind == "CLOSE" and len(message) == 2:
             client.subscriptions.pop(message[1], None)
+        elif kind in ("NEG-OPEN", "NEG-MSG", "NEG-CLOSE"):
+            await self.negentropy.handle(client, message)
         else:
             await client.send("NOTICE", f"error: can't handle this {kind} message")
 
@@ -146,6 +151,7 @@ class Relay:
 
     async def visibility_changed(self) -> None:
         """Invalidate cached feeds without sending post IDs or report details."""
+        self.negentropy.clear()
         self.visibility_version = secrets.token_hex(16)
         for client in list(self.clients):
             for sub_id in list(client.subscriptions):
