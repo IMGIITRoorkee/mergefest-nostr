@@ -35,6 +35,7 @@ from contextlib import suppress
 
 from fastapi import WebSocket
 
+from . import polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event
@@ -302,6 +303,11 @@ class Relay:
                 False,
                 "restricted: only clubs, bhawans, and departments can post calendar events",
             )
+            return
+        try:
+            polls.validate(event, self.store)
+        except ValueError as error:
+            client.answer("OK", event_id, False, f"invalid: {error}")
             return
         if not self.store.add_event(event):
             if self.store.has_event(event_id):

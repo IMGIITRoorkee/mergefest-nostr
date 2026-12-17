@@ -14,6 +14,7 @@ import time
 
 from .filters import matches
 from .handles import lookalike
+from .polls import POLL, VOTE, Poll
 
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
@@ -241,6 +242,26 @@ class Store:
         finally:
             self.db.commit()
         return seq, version, events
+
+    def poll(self, poll_id: str) -> Poll | None:
+        events = self.query([{"ids": [poll_id], "kinds": [POLL]}], 1)
+        if not events:
+            return None
+        try:
+            return Poll.parse(events[0])
+        except ValueError:
+            # Older relays stored arbitrary kind 1068 events.
+            return None
+
+    def poll_votes(self, poll_id: str):
+        # Narrow the scan before decoding. Poll.choices checks the actual e tag.
+        rows = self.db.execute(
+            "SELECT raw FROM events WHERE kind = ? AND instr(raw, ?) > 0 "
+            "AND id NOT IN (SELECT id FROM hidden_posts) ORDER BY created_at DESC, id ASC",
+            (VOTE, poll_id),
+        )
+        for row in rows:
+            yield json.loads(row["raw"])
 
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
