@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { Relay } from "nostr-tools";
-import { join } from "../lib/join";
+import { handleOf, join } from "../lib/join";
 import { newSecretKey, parseSecretKey } from "../lib/keys";
 import { extensionSigner, storedKeySigner, type Signer } from "../lib/signer";
 
@@ -19,14 +19,18 @@ export function Join({ relay, onReady }: Props) {
 
   async function finishJoin(cleanHandle: string, signer: Signer, secretKey?: Uint8Array) {
     await join(cleanHandle, signer);
-    if (relay) {
-      const profile = await signer.signEvent({
-        kind: 0,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [],
-        content: JSON.stringify({ name: cleanHandle }),
-      });
-      await relay.publish(profile).catch(() => {});
+    try {
+      if (relay) {
+        const profile = await signer.signEvent({
+          kind: 0,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [],
+          content: JSON.stringify({ name: cleanHandle }),
+        });
+        await relay.publish(profile).catch(() => {});
+      }
+    } catch {
+      // Profile publishing is optional; joining already succeeded.
     }
     onReady(signer, secretKey);
   }
@@ -51,7 +55,17 @@ export function Join({ relay, onReady }: Props) {
     setBusy(true);
     setError("");
     try {
-      await finishJoin(handle.trim().toLowerCase(), extensionSigner());
+      const signer = extensionSigner();
+      const pubkey = await signer.getPublicKey();
+      if (await handleOf(pubkey)) {
+        onReady(signer);
+        return;
+      }
+      if (!handle.trim()) {
+        setError("Pick a handle to join.");
+        return;
+      }
+      await finishJoin(handle.trim().toLowerCase(), signer);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -84,7 +98,6 @@ export function Join({ relay, onReady }: Props) {
               onChange={(e) => setHandle(e.target.value)}
               placeholder="meera"
               autoComplete="off"
-              required
             />
           </label>
           {error && <p className="error">{error}</p>}
@@ -139,18 +152,17 @@ export function Join({ relay, onReady }: Props) {
             </p>
           )}
           <label>
-            Handle
+            Handle (only needed the first time)
             <input
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
               placeholder="meera"
               autoComplete="off"
-              required
             />
           </label>
           {error && <p className="error">{error}</p>}
-          <button type="submit" disabled={busy || !handle.trim()}>
-            {busy ? "Joining…" : "Join with extension"}
+          <button type="submit" disabled={busy}>
+            {busy ? "Working…" : "Continue with extension"}
           </button>
           <button type="button" className="link" onClick={() => (setMode("new"), setError(""))}>
             Back

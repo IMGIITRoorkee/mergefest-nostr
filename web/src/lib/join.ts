@@ -1,6 +1,14 @@
 import { nip98 } from "nostr-tools";
 import type { Signer } from "./signer";
 
+/** Find the member handle associated with a public key in the server's NIP-05 document. */
+export async function handleOf(pubkey: string): Promise<string | null> {
+  const response = await fetch("/.well-known/nostr.json", { cache: "no-store" });
+  if (!response.ok) throw new Error(`nostr.json returned ${response.status}`);
+  const body: { names?: Record<string, string> } = await response.json();
+  return Object.entries(body?.names ?? {}).find(([, key]) => key === pubkey)?.[0] ?? null;
+}
+
 /**
  * Become a member with this handle. The request is signed through the selected signer (NIP-98),
  * which proves to the server that we control the account.
