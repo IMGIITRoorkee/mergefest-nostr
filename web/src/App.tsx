@@ -12,6 +12,7 @@ import type { ScheduledPost } from "./lib/scheduled";
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editing, setEditing] = useState<ScheduledPost | null>(null);
+  const [scheduledPostsVersion, setScheduledPostsVersion] = useState(0);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
 
@@ -60,14 +61,23 @@ export default function App() {
               secretKey={secretKey}
               connected={status === "connected"}
               editing={editing}
-              onEdited={() => setEditing(null)}
+              onEdited={() => {
+                setEditing(null);
+                setScheduledPostsVersion((version) => version + 1);
+              }}
             />
           )
         ) : (
           <Join relay={relay} onReady={rememberKey} />
         )}
         {relay && <Feed relay={relay} handles={handles} />}
-        {secretKey && <ScheduledPosts secretKey={secretKey} onEdit={setEditing} />}
+        {secretKey && (
+          <ScheduledPosts
+            secretKey={secretKey}
+            onEdit={setEditing}
+            refreshVersion={scheduledPostsVersion}
+          />
+        )}
       </main>
     </div>
   );

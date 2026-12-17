@@ -8,9 +8,11 @@ const activityTime = (item: ScheduledPost) =>
 export function ScheduledPosts({
   secretKey,
   onEdit,
+  refreshVersion,
 }: {
   secretKey: Uint8Array;
   onEdit: (item: ScheduledPost) => void;
+  refreshVersion: number;
 }) {
   const [items, setItems] = useState<ScheduledPost[]>([]);
   const [error, setError] = useState("");
@@ -34,7 +36,7 @@ export function ScheduledPosts({
     void reload();
     const timer = window.setInterval(() => void reload(), 15_000);
     return () => window.clearInterval(timer);
-  }, [reload]);
+  }, [reload, refreshVersion]);
 
   async function cancel(item: ScheduledPost) {
     setBusyId(item.id);

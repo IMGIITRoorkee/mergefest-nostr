@@ -42,7 +42,7 @@ describe("ScheduledPosts tabs", () => {
     });
   });
   it("filters Upcoming and History, shows counts, and orders history by latest activity", async () => {
-    render(<ScheduledPosts secretKey={new Uint8Array(32)} onEdit={vi.fn()} />);
+    render(<ScheduledPosts secretKey={new Uint8Array(32)} onEdit={vi.fn()} refreshVersion={0} />);
     await screen.findByText("pending");
     expect(screen.getByRole("tab", { name: /Upcoming 1/ })).toHaveAttribute(
       "aria-selected",
@@ -63,7 +63,7 @@ describe("ScheduledPosts tabs", () => {
       .mockResolvedValueOnce({ scheduled: [item("to cancel", "pending", 10)] })
       .mockResolvedValueOnce({ scheduled: [item("to cancel", "cancelled", 20)] });
     mockedCancel.mockResolvedValue({ status: "cancelled" });
-    render(<ScheduledPosts secretKey={new Uint8Array(32)} onEdit={vi.fn()} />);
+    render(<ScheduledPosts secretKey={new Uint8Array(32)} onEdit={vi.fn()} refreshVersion={0} />);
     await screen.findByText("to cancel");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
@@ -73,5 +73,23 @@ describe("ScheduledPosts tabs", () => {
     expect(
       await screen.findByText("cancelled", { selector: ".schedule-status" }),
     ).toBeInTheDocument();
+  });
+
+  it("reloads immediately when the composer saves a scheduled post", async () => {
+    mockedGet
+      .mockResolvedValueOnce({ scheduled: [] })
+      .mockResolvedValueOnce({ scheduled: [item("just scheduled", "pending", 10)] });
+    const props = {
+      secretKey: new Uint8Array(32),
+      onEdit: vi.fn(),
+      refreshVersion: 0,
+    };
+    const { rerender } = render(<ScheduledPosts {...props} />);
+    await screen.findByText("Nothing scheduled yet");
+
+    rerender(<ScheduledPosts {...props} refreshVersion={1} />);
+
+    expect(await screen.findByText("just scheduled")).toBeInTheDocument();
+    expect(mockedGet).toHaveBeenCalledTimes(2);
   });
 });
