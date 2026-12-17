@@ -80,4 +80,41 @@ describe("Post", () => {
     fireEvent.click(screen.getByRole("button", { name: "Like (0)" }));
     expect(await screen.findByText("blocked: members only")).toBeInTheDocument();
   });
+
+  it("shows the profile picture when given an https URL", () => {
+    const { container } = render(
+      <Post
+        event={event}
+        profile={{ name: "Quiz Club", picture: "https://example.com/avatar.png", createdAt: 1 }}
+      />,
+    );
+    const img = container.querySelector(".avatar img") as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img?.src).toBe("https://example.com/avatar.png");
+    expect(container.querySelector(".avatar")?.textContent).toBe("");
+  });
+
+  it("falls back to the letter when the profile picture fails to load", () => {
+    const { container } = render(
+      <Post
+        event={event}
+        profile={{ name: "Quiz Club", picture: "https://example.com/broken.png", createdAt: 1 }}
+      />,
+    );
+    const img = container.querySelector(".avatar img") as HTMLImageElement;
+    fireEvent.error(img);
+    expect(container.querySelector(".avatar img")).toBeNull();
+    expect(container.querySelector(".avatar")?.textContent).toBe("Q");
+  });
+
+  it("falls back to the letter when the picture URL is not https", () => {
+    const { container } = render(
+      <Post
+        event={event}
+        profile={{ name: "Quiz Club", picture: "http://example.com/avatar.png", createdAt: 1 }}
+      />,
+    );
+    expect(container.querySelector(".avatar img")).toBeNull();
+    expect(container.querySelector(".avatar")?.textContent).toBe("Q");
+  });
 });

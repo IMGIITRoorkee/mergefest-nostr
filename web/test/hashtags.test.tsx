@@ -7,6 +7,7 @@ import { hashtagTags } from "../src/lib/hashtags";
 import { newSecretKey } from "../src/lib/keys";
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
 
@@ -49,6 +50,7 @@ describe("hashtags", () => {
 });
 
 function renderFeed() {
+  vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 500 } }));
   const close = vi.fn();
   const relay = new Relay("ws://localhost:8000");
   // The feed ignores EOSE from a relay that isn't connected.
