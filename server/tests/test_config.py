@@ -6,6 +6,7 @@ NUMBER_SETTINGS = [
     ("CHAUPAL_MAX_MESSAGE_BYTES", "max_message_bytes"),
     ("CHAUPAL_MAX_LIMIT", "max_limit"),
     ("CHAUPAL_MAX_FUTURE_SECONDS", "max_future_seconds"),
+    ("CHAUPAL_MAX_QUEUE", "max_queue"),
 ]
 
 
