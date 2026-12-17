@@ -8,6 +8,7 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import type { Handles } from "../lib/handles";
+import type { Signer } from "../lib/signer";
 import { parseProfile, type Profile } from "../lib/posts";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
@@ -19,7 +20,7 @@ type Props = {
   currentPubkey?: string | null;
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
-  secretKey?: Uint8Array | null;
+  signer?: Signer | null;
 };
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
@@ -79,7 +80,7 @@ function PostList({
   currentPubkey,
   canCreateEvents,
   onEditEvent,
-  secretKey,
+  signer,
   tag,
   refresh,
 }: Props & { tag: string; refresh: () => void }) {
@@ -187,7 +188,7 @@ function PostList({
             profile={profiles[event.pubkey]}
             handle={handles.get(event.pubkey)}
           >
-            {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+            {signer && <Report post={event} relay={relay} signer={signer} />}
           </Post>
         );
       })}

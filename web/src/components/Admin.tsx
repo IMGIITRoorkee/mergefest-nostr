@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Handles } from "../lib/handles";
 import { adminRequest, reasons, type Summary } from "../lib/reports";
+import type { Signer } from "../lib/signer";
 import { Post } from "./Post";
 
-type Props = { secretKey: Uint8Array; handles: Handles; children: ReactNode };
+type Props = { signer: Signer; handles: Handles; children: ReactNode };
 
-export function Admin({ secretKey, handles, children }: Props) {
+export function Admin({ signer, handles, children }: Props) {
   const [allowed, setAllowed] = useState(false);
   const [open, setOpen] = useState(false);
   const [reports, setReports] = useState<Summary[]>([]);
@@ -13,8 +14,9 @@ export function Admin({ secretKey, handles, children }: Props) {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (signer.kind === "extension") return;
     let active = true;
-    adminRequest(secretKey, "reports")
+    adminRequest(signer, "reports")
       .then((response) => {
         if (active) setAllowed(response.ok);
       })
@@ -24,7 +26,23 @@ export function Admin({ secretKey, handles, children }: Props) {
     return () => {
       active = false;
     };
-  }, [secretKey]);
+  }, [signer]);
+
+  async function openExtensionAdminTools() {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await adminRequest(signer, "reports");
+      if (!response.ok) throw new Error("You don't have admin access.");
+      setReports(await response.json());
+      setOpen(true);
+      setAllowed(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function update(item?: Summary) {
     setBusy(true);
@@ -32,14 +50,10 @@ export function Admin({ secretKey, handles, children }: Props) {
     try {
       if (item) {
         const action = item.hidden ? "unhide" : "hide";
-        const response = await adminRequest(
-          secretKey,
-          "posts/" + item.post.id + "/" + action,
-          "POST",
-        );
+        const response = await adminRequest(signer, "posts/" + item.post.id + "/" + action, "POST");
         if (!response.ok) throw new Error("Couldn’t " + action + " this post.");
       }
-      const response = await adminRequest(secretKey, "reports");
+      const response = await adminRequest(signer, "reports");
       if (!response.ok) throw new Error("Couldn’t load reports.");
       setReports(await response.json());
     } catch (err) {
@@ -50,7 +64,7 @@ export function Admin({ secretKey, handles, children }: Props) {
     }
   }
 
-  // Keep the feed and composer mounted while the admin check finishes.
+  // Keep the feed and composer mounted while the stored-key admin check finishes.
   if (!open)
     return (
       <>
@@ -64,6 +78,16 @@ export function Admin({ secretKey, handles, children }: Props) {
           >
             Review reports
           </button>
+        )}
+        {signer.kind === "extension" && (
+          <button className="link" disabled={busy} onClick={openExtensionAdminTools}>
+            Admin tools
+          </button>
+        )}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
         )}
         {children}
       </>

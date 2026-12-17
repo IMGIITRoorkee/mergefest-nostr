@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { finalizeEvent, type Relay } from "nostr-tools";
+import type { Relay } from "nostr-tools";
 import {
   addDaysToIsoDate,
   istDateTimeToUnix,
@@ -9,10 +9,11 @@ import {
   type CalendarKind,
 } from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
+import type { Signer } from "../lib/signer";
 
 type Props = {
   relay: Relay;
-  secretKey: Uint8Array;
+  signer: Signer;
   /** Whether the relay is connected. Without it you can write, but not post. */
   connected: boolean;
   canCreateEvents?: boolean;
@@ -76,7 +77,7 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 
 export function Composer({
   relay,
-  secretKey,
+  signer,
   connected,
   canCreateEvents = false,
   editingEvent = null,
@@ -117,10 +118,12 @@ export function Composer({
     setSending(true);
     setError("");
     try {
-      const event = finalizeEvent(
-        { kind: 1, created_at: Math.floor(Date.now() / 1000), tags: hashtagTags(content), content },
-        secretKey,
-      );
+      const event = await signer.signEvent({
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: hashtagTags(content),
+        content,
+      });
       await relay.publish(event);
       setText("");
     } catch (err) {
@@ -201,15 +204,12 @@ export function Composer({
         }
       }
 
-      const event = finalizeEvent(
-        {
-          kind: activeKind,
-          created_at: Math.floor(Date.now() / 1000),
-          tags,
-          content: description.trim(),
-        },
-        secretKey,
-      );
+      const event = await signer.signEvent({
+        kind: activeKind,
+        created_at: Math.floor(Date.now() / 1000),
+        tags,
+        content: description.trim(),
+      });
       await relay.publish(event);
       resetEventForm();
       if (editingEvent && onCancelEdit) {

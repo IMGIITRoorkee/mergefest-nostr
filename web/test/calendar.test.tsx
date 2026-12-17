@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
@@ -12,6 +12,7 @@ import {
   upsertFeedItem,
 } from "../src/lib/events";
 import { newSecretKey } from "../src/lib/keys";
+import { storedKeySigner } from "../src/lib/signer";
 import { FakeRelay } from "./fakeRelay";
 
 function makeEvent(overrides: Partial<Event>): Event {
@@ -180,7 +181,7 @@ describe("NIP-52 calendar events", () => {
     render(
       <Composer
         relay={relay as unknown as Relay}
-        secretKey={secretKey}
+        signer={storedKeySigner(secretKey)}
         connected={true}
         canCreateEvents={true}
         editingEvent={parsed}
@@ -189,7 +190,7 @@ describe("NIP-52 calendar events", () => {
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    expect(relay.published).toHaveLength(1);
+    await waitFor(() => expect(relay.published).toHaveLength(1));
     const saved = relay.published[0];
     expect(saved.tags).toContainEqual(["t", "quiz"]);
     expect(saved.tags).toContainEqual(["start", String(startTs)]);
@@ -204,7 +205,7 @@ describe("NIP-52 calendar events", () => {
     const { rerender } = render(
       <Composer
         relay={relay as unknown as Relay}
-        secretKey={secretKey}
+        signer={storedKeySigner(secretKey)}
         connected={true}
         canCreateEvents={true}
       />,
@@ -216,7 +217,7 @@ describe("NIP-52 calendar events", () => {
     rerender(
       <Composer
         relay={relay as unknown as Relay}
-        secretKey={secretKey}
+        signer={storedKeySigner(secretKey)}
         connected={false}
         canCreateEvents={true}
       />,
