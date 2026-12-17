@@ -40,6 +40,8 @@ class Settings:
     max_limit: int = 500
     # Events dated further than this in the future are refused.
     max_future_seconds: int = 15 * 60
+    # A client with more new events than this waiting to be sent is disconnected.
+    max_queue: int = 256
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
@@ -59,4 +61,5 @@ class Settings:
             max_message_bytes=_positive_int("CHAUPAL_MAX_MESSAGE_BYTES", cls.max_message_bytes),
             max_limit=_positive_int("CHAUPAL_MAX_LIMIT", cls.max_limit),
             max_future_seconds=_positive_int("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds),
+            max_queue=_positive_int("CHAUPAL_MAX_QUEUE", cls.max_queue),
         )

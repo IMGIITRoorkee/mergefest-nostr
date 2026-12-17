@@ -95,6 +95,14 @@ Then open <http://localhost:5173>. [CONTRIBUTING.md](CONTRIBUTING.md) has the de
 
 The relay listens on `ws://localhost:8000`, so you can also point any other Nostr app at it.
 
+To use more than one CPU core, run several relay processes on the same database:
+
+```sh
+uvicorn chaupal.app:create_app --factory --workers 4
+```
+
+They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
+
 ## Moderating posts
 
 Set `CHAUPAL_ADMINS` to a comma-separated list of public keys in hex before starting the relay. Leave it empty to give nobody admin access. Never put secret keys in this setting.

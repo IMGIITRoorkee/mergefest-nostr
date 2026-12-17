@@ -132,7 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def change_visibility(post_id: str, hidden: bool):
         if not store.set_hidden(post_id, hidden):
             raise HTTPException(404, "post not found")
-        await relay.visibility_changed()
+        relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
 
     @admin.post("/posts/{post_id}/hide")
