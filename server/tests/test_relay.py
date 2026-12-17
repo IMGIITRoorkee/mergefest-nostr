@@ -157,3 +157,15 @@ def test_message_too_big(client, settings):
     with client.websocket_connect("/") as ws:
         ws.send_text("x" * (settings.max_message_bytes + 1))
         assert receive(ws) == ["NOTICE", "error: message is too big"]
+
+
+def test_scheduled_event_is_private_until_publication(client, store, member_key):
+    event = sign_event(member_key, 1, "not public", created_at=1000)
+    store.schedule_event(event, 2000, 1000, 2)
+    with client.websocket_connect("/") as reader, client.websocket_connect("/") as writer:
+        send(reader, "REQ", "feed", {"ids": [event["id"]]})
+        assert receive(reader) == ["EOSE", "feed"]
+        send(writer, "EVENT", sign_event(member_key, 1, "other", created_at=1001))
+        assert receive(writer)[0] == "OK"
+        send(reader, "REQ", "live", {"ids": [event["id"]]})
+        assert receive(reader) == ["EOSE", "live"]

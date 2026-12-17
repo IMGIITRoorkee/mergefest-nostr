@@ -3,12 +3,15 @@ import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
+import { ScheduledPosts } from "./components/ScheduledPosts";
 import { useHandles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
+import type { ScheduledPost } from "./lib/scheduled";
 
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
+  const [editing, setEditing] = useState<ScheduledPost | null>(null);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
 
@@ -51,12 +54,20 @@ export default function App() {
         {error && <p className="error">{error}</p>}
         {secretKey ? (
           relay && (
-            <Composer relay={relay} secretKey={secretKey} connected={status === "connected"} />
+            <Composer
+              key={editing?.id ?? "new"}
+              relay={relay}
+              secretKey={secretKey}
+              connected={status === "connected"}
+              editing={editing}
+              onEdited={() => setEditing(null)}
+            />
           )
         ) : (
           <Join relay={relay} onReady={rememberKey} />
         )}
         {relay && <Feed relay={relay} handles={handles} />}
+        {secretKey && <ScheduledPosts secretKey={secretKey} onEdit={setEditing} />}
       </main>
     </div>
   );

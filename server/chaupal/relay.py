@@ -13,7 +13,9 @@ Relay to client:
     ["NOTICE", <message>]              something a person should read
 """
 
+import asyncio
 import json
+import time
 
 from fastapi import WebSocket, WebSocketDisconnect
 
@@ -93,15 +95,75 @@ class Relay:
         if not self.store.member(event["pubkey"]):
             await client.send("OK", event_id, False, "restricted: only members can post here")
             return
-        if not self.store.add_event(event):
-            if self.store.has_event(event_id):
-                await client.send("OK", event_id, True, "duplicate: already have this event")
-            else:
-                await client.send("OK", event_id, False, "invalid: event has been superseded")
+        accepted, reason, inserted = self.accept_event(event)
+        if not accepted:
+            await client.send("OK", event_id, False, reason)
             return
 
-        await client.send("OK", event_id, True, "")
-        await self.broadcast(event)
+        await client.send("OK", event_id, True, reason)
+        if 20000 <= event["kind"] < 30000:
+            await self.broadcast(event)
+        elif inserted:
+            await self.flush_notifications()
+
+    def accept_event(self, event: dict) -> tuple[bool, str, bool]:
+        """Apply the same event validation, membership and idempotent storage as EVENT."""
+        problem = check_event(event, self.settings.max_future_seconds)
+        if problem:
+            return False, f"invalid: {problem}", False
+        if not self.store.member(event["pubkey"]):
+            return False, "restricted: only members can post here", False
+        if not self.store.add_event(event):
+            if self.store.has_event(event["id"]):
+                return True, "duplicate: already have this event", False
+            return False, "invalid: event has been superseded", False
+        return True, "", True
+
+    async def publish_scheduled(self, event: dict) -> bool:
+        accepted, _, inserted = self.accept_event(event)
+        if accepted:
+            await self.flush_notifications()
+        return accepted
+
+    async def flush_notifications(self) -> None:
+        """Deliver queued events; delivery is at least once, with possible repeats."""
+        while True:
+            claim = self.store.claim_notification(int(time.time()))
+            if claim is None:
+                return
+            await self.broadcast_claimed_notification(claim)
+
+    async def broadcast_claimed_notification(
+        self, claim: dict, clock=time.time, renew_interval: float = 10.0
+    ) -> bool:
+        """Broadcast a claim and acknowledge only while its token still owns it."""
+        event = json.loads(claim["raw"])
+        delivery = asyncio.create_task(self.broadcast(event))
+        while not delivery.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(delivery), timeout=renew_interval)
+            except TimeoutError:
+                if not self.store.renew_notification(
+                    event["id"], claim["claim_token"], int(clock()), 30
+                ):
+                    delivery.cancel()
+                    return False
+        try:
+            delivery.result()
+        except Exception:
+            return False
+        return self.store.acknowledge_notification(event["id"], claim["claim_token"])
+
+    async def run_outbox(self, stop: asyncio.Event, clock=time.time, poll_seconds: float = 1.0):
+        while not stop.is_set():
+            claim = self.store.claim_notification(int(clock()))
+            if claim is not None:
+                await self.broadcast_claimed_notification(claim, clock)
+                continue
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=poll_seconds)
+            except TimeoutError:
+                pass
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
