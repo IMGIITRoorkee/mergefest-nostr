@@ -75,7 +75,6 @@ describe("sanitizeProfile", () => {
 
 describe("sanitizeProfile parity fixes", () => {
   const emptyHandles = new Map<string, string>();
-  const emptyProfiles: Record<string, { name?: string; createdAt: number }> = {};
   const clubRoles = new Map<string, "club" | "student">([["club-pk", "club"]]);
   const clubProfiles = { "club-pk": { name: "Quiz Club", createdAt: 1 } };
 
