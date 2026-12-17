@@ -16,6 +16,7 @@ from .filters import matches
 from .handles import lookalike
 
 REPORT_KIND = 1984
+DELETION_KIND = 5
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 
 ROLES = ("student", "club", "bhawan", "department")
@@ -35,6 +36,12 @@ CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
 
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
+
+CREATE TABLE IF NOT EXISTS deletions (
+    event_id TEXT NOT NULL,
+    pubkey TEXT NOT NULL,
+    PRIMARY KEY (event_id, pubkey)
+);
 
 CREATE TABLE IF NOT EXISTS members (
     pubkey TEXT PRIMARY KEY,
@@ -162,6 +169,9 @@ class Store:
             if 20000 <= event["kind"] < 30000:
                 self._add_to_feed(event=event)
                 return True
+            # Its author deleted it (NIP-09). A deletion request itself can't be deleted.
+            if event["kind"] != DELETION_KIND and self.is_deleted(event["id"], event["pubkey"]):
+                return False
             cursor = self.db.execute(
                 """
                 INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
@@ -177,9 +187,31 @@ class Store:
                     "key": _replacement_key(event),
                 },
             )
+            if cursor.rowcount == 1 and event["kind"] == DELETION_KIND:
+                self._apply_deletion(event)
             if cursor.rowcount == 1 and event["kind"] != REPORT_KIND:
                 self._add_to_feed(event=event)
         return cursor.rowcount == 1
+
+    def is_deleted(self, event_id: str, pubkey: str) -> bool:
+        row = self.db.execute(
+            "SELECT 1 FROM deletions WHERE event_id = ? AND pubkey = ?", (event_id, pubkey)
+        ).fetchone()
+        return row is not None
+
+    def _apply_deletion(self, request: dict) -> None:
+        for tag in request["tags"]:
+            if len(tag) < 2 or tag[0] != "e":
+                continue
+            self.db.execute(
+                "INSERT OR IGNORE INTO deletions (event_id, pubkey) VALUES (?, ?)",
+                (tag[1], request["pubkey"]),
+            )
+            # Deleting a deletion request has no effect (NIP-09).
+            self.db.execute(
+                "DELETE FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
+                (tag[1], request["pubkey"], DELETION_KIND),
+            )
 
     # -------------------------------------------------------------------- feed
 
