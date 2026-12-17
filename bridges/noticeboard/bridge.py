@@ -5,14 +5,18 @@ saved copy is ever sent. So if the bridge stops at any moment it can send the sa
 again: the relay sees an event id it already has and keeps one copy.
 """
 
+import argparse
 import json
 import logging
 import sqlite3
 import time
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from pathlib import Path
 from typing import Annotated, NamedTuple
+from urllib.request import urlopen
 
 from chaupal.config import Settings
 from chaupal.events import HEX_64, public_key, sign_event
@@ -25,8 +29,16 @@ from pydantic import (
     StringConstraints,
     ValidationError,
 )
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import ClientConnection, connect
 
 log = logging.getLogger("bridge")
+
+INTERVAL = 60  # seconds between checks
+MAX_WAIT = 15 * 60  # the longest wait while something is down
+TIMEOUT = 10  # seconds to wait for the feed or the relay to answer
+# What a feed or relay that is down, or talking nonsense, can raise. Bad JSON is a ValueError.
+OUTAGES = (OSError, HTTPException, WebSocketException, ValueError)
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 # Years that every step below can handle, on any computer.
@@ -53,6 +65,7 @@ class Notice(BaseModel):
 class Post(NamedTuple):
     seq: int
     notice_id: str
+    department: str
     event: dict
 
 
@@ -162,15 +175,31 @@ class Queue:
     def pending(self) -> list[Post]:
         """Posts the relay hasn't accepted yet, in the order they were queued."""
         rows = self.db.execute(
-            "SELECT seq, notice_id, event FROM posts WHERE NOT accepted ORDER BY seq"
+            "SELECT seq, notice_id, snapshot, event FROM posts WHERE NOT accepted ORDER BY seq"
         )
-        return [Post(seq, notice_id, json.loads(event)) for seq, notice_id, event in rows]
+        return [
+            Post(seq, notice_id, json.loads(snapshot)[0], json.loads(event))
+            for seq, notice_id, snapshot, event in rows
+        ]
+
+    def mark_accepted(self, seq: int) -> None:
+        with self.db:
+            self.db.execute("UPDATE posts SET accepted = 1 WHERE seq = ?", (seq,))
 
 
 class Bridge:
-    def __init__(self, keys: dict[str, str], queue: Queue, clock=time.time):
+    def __init__(
+        self,
+        keys: dict[str, str],
+        queue: Queue,
+        feed_url: str = "",
+        relay_url: str = "",
+        clock=time.time,
+    ):
         self.keys = keys
         self.queue = queue
+        self.feed_url = feed_url
+        self.relay_url = relay_url
         self.clock = clock
         self.warned: set[str] = set()
 
@@ -203,3 +232,133 @@ class Bridge:
                 self.queue.add(notice, self.keys, int(self.clock()))
             except ValueError as error:
                 self.warn_once(f"skipped notice {notice.id!r:.80}: {error}")
+
+    def check_feed(self) -> None:
+        with urlopen(self.feed_url, timeout=TIMEOUT) as response:
+            feed = json.load(response)
+        self.collect(feed)
+
+    def publish(self) -> None:
+        """Send everything that's waiting, oldest first."""
+        posts = self.queue.pending()
+        if not posts:
+            return
+        refused = set()
+        with connect(self.relay_url, open_timeout=TIMEOUT) as ws:
+            for post in posts:
+                # A correction mustn't arrive before the post it corrects.
+                if post.notice_id in refused:
+                    continue
+                try:
+                    reply = send(ws, post.event)
+                except Refused as reason:
+                    # Usually a department that isn't a member yet, so it's tried again later.
+                    refused.add(post.notice_id)
+                    self.warn_once(
+                        f"the relay refused notice {post.notice_id!r:.80} from {post.department}"
+                        f" (public key {post.event['pubkey']}): {reason}"
+                    )
+                    continue
+                self.queue.mark_accepted(post.seq)
+                log.info(
+                    "the relay accepted notice %r as %s%s",
+                    post.notice_id,
+                    post.event["id"],
+                    f" ({reply})" if reply else "",
+                )
+
+
+class Refused(Exception):
+    """The relay is up but won't take this post."""
+
+
+def send(ws: ClientConnection, event: dict) -> str:
+    """Send one post and wait for the relay's answer to it.
+
+    Returns the relay's message if it accepted the post. Anything unclear is an error, and
+    the post stays in the queue: the relay may have it, but sending it again does no harm."""
+    ws.send(event_message(event))
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        match json.loads(ws.recv(timeout=max(0, deadline - time.monotonic()))):
+            case ["OK", id_, True, message] if id_ == event["id"]:
+                return message
+            case ["OK", id_, False, message] if id_ == event["id"]:
+                raise Refused(message)
+            case ["NOTICE", message]:
+                # How the relay answers a message it couldn't read. No OK follows.
+                raise Refused(message)
+
+
+class Job:
+    """Something to do every minute, with longer and longer waits while it fails."""
+
+    def __init__(self, name: str, action: Callable[[], None]):
+        self.name = name
+        self.action = action
+        self.due = 0.0
+        self.failures = 0
+
+    def run(self, clock: Callable[[], float]) -> None:
+        wait = INTERVAL
+        try:
+            self.action()
+        except OUTAGES as error:
+            wait = min(INTERVAL * 2**self.failures, MAX_WAIT)
+            self.failures += 1
+            reason = str(error) or type(error).__name__
+            log.warning("the %s is down (%s), trying again in %d s", self.name, reason, wait)
+        else:
+            if self.failures:
+                log.info("the %s is back", self.name)
+            self.failures = 0
+        self.due = clock() + wait
+
+
+def run(
+    jobs: list[Job],
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Run the jobs forever. Each keeps its own time, so one outage doesn't slow the others."""
+    for job in jobs:
+        job.due = clock()
+    while True:
+        for job in jobs:
+            if job.due <= clock():
+                job.run(clock)
+        wait = min(job.due for job in jobs) - clock()
+        if wait > 0:
+            sleep(wait)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Post notices from a noticeboard on Chaupal.")
+    parser.add_argument("--keys", required=True, help="JSON file of department secret keys")
+    parser.add_argument("--feed", default="http://127.0.0.1:8001/notices")
+    parser.add_argument("--relay", default="ws://127.0.0.1:8000")
+    parser.add_argument("--db", default="bridge.db", help="remembers what was posted; keep it")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    try:
+        keys = load_keys(args.keys)
+    except ValueError as error:
+        raise SystemExit(f"Error: {error}") from None
+    try:
+        queue = Queue(args.db)
+    except sqlite3.Error as error:
+        raise SystemExit(f"Error: can't use the database {args.db}: {error}") from None
+
+    bridge = Bridge(keys, queue, args.feed, args.relay)
+    log.info("reading %s and posting to %s", args.feed, args.relay)
+    try:
+        run([Job("feed", bridge.check_feed), Job("relay", bridge.publish)])
+    except KeyboardInterrupt:
+        log.info("stopped")
+    finally:
+        queue.close()
+
+
+if __name__ == "__main__":
+    main()

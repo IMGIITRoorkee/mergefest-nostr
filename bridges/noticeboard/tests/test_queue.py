@@ -27,18 +27,6 @@ def notice(id_="n1", **change):
 
 
 @pytest.fixture
-def keys():
-    return {"maths-dept": secrets.token_hex(32), "physics-dept": secrets.token_hex(32)}
-
-
-@pytest.fixture
-def queue(tmp_path):
-    queue = Queue(tmp_path / "bridge.db")
-    yield queue
-    queue.close()
-
-
-@pytest.fixture
 def bridge(keys, queue):
     return Bridge(keys, queue, clock=lambda: NOW)
 
