@@ -248,6 +248,11 @@ button.tab.active {
   border-radius: 12px;
 }
 
+.load-older {
+  display: block;
+  margin: 16px auto 0;
+}
+
 .post {
   display: flex;
   gap: 12px;
@@ -255,7 +260,7 @@ button.tab.active {
   border-bottom: 1px solid var(--border);
 }
 
-.post:last-child {
+.feed > div:last-child .post {
   border-bottom: none;
 }
 
@@ -264,11 +269,20 @@ button.tab.active {
   width: 40px;
   height: 40px;
   border-radius: 50%;
+  overflow: hidden;
   display: grid;
+  grid-template: 100% / 100%;
   place-items: center;
   background: var(--accent);
   color: var(--accent-text);
   font-weight: 700;
+}
+
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .post-body {
@@ -386,6 +400,43 @@ button.event-btn.secondary {
 
 .tag-header a {
   flex-shrink: 0;
+}
+
+.thread-reply {
+  border-inline-start: 2px solid var(--border);
+}
+.thread-reply .avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 0.9rem;
+}
+.reply-context {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin-top: 4px;
+}
+.reply-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+}
+.reply-actions > button.link {
+  padding: 8px 0 2px;
+}
+.post .composer {
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+}
+.post .composer-footer {
+  flex-wrap: wrap;
+}
+.post-name,
+.post-handle,
+.reply-context {
+  overflow-wrap: anywhere;
 }
 
 .report-actions {
