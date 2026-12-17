@@ -1,0 +1,130 @@
+import random
+
+import pytest
+
+from chaupal import store as storage
+from chaupal.events import sign_event
+from chaupal.filters import matches_any
+
+
+def note(i, tags, kind=7):
+    return {
+        "id": f"{i:064x}",
+        "pubkey": f"{i % 5:064x}",
+        "created_at": i,
+        "kind": kind,
+        "tags": tags,
+    }
+
+
+def test_count_is_sql_only_and_not_capped(client, store, settings, monkeypatch):
+    total = settings.max_limit + 7
+    for i in range(total):
+        store.add_event(note(i, [["e", "post"], ["e", "post"]]))
+    f = {"kinds": [7], "#e": ["post"]}
+    assert len(store.query([f], settings.max_limit)) == settings.max_limit
+    with monkeypatch.context() as patch:
+        patch.setattr(storage.json, "loads", lambda *_: pytest.fail("decoded a stored event"))
+        assert store.count([f, {"#e": ["post"]}]) == total
+    assert (
+        45 in client.get("/", headers={"Accept": "application/nostr+json"}).json()["supported_nips"]
+    )
+    with client.websocket_connect("/") as ws:
+        ws.send_json(["COUNT", "q", f])
+        assert ws.receive_json() == ["COUNT", "q", {"count": total}]
+
+
+def test_count_matches_req_for_overlapping_filters(store):
+    rng = random.Random(45)
+    values = ["quiz", "x", "y", "a'b", ""]
+    letters = ["t", "e", "E", "p"]
+    events = []
+    for i in range(200):
+        tags = [
+            [rng.choice(letters), rng.choice(values), "ignored"] for _ in range(rng.randrange(6))
+        ]
+        event = note(i, tags, rng.choice([1, 7]))
+        store.add_event(event)
+        events.append(event)
+
+    def random_filter():
+        options = {
+            "authors": [rng.choice(events)["pubkey"]],
+            "ids": [rng.choice(events)["id"]],
+            "since": rng.randrange(200),
+            "until": rng.randrange(200),
+            "kinds": rng.sample([1, 7], rng.randrange(3)),
+            **{"#" + key: rng.sample(values, rng.randrange(4)) for key in letters},
+        }
+        return {k: options[k] for k in rng.sample(list(options), rng.randrange(1, 5))}
+
+    for _ in range(500):
+        filters = [random_filter() for _ in range(rng.randint(1, 4))]
+        filters.append(filters[0])
+        expected = sum(matches_any(filters, e) for e in events)
+        assert store.count(filters) == len(store.query(filters, len(events))) == expected, filters
+
+    for key in ("ids", "kinds", "authors", "#e"):
+        assert store.count([{key: []}]) == 0
+    assert store.count([{}, {"#t": ["quiz"]}, {"kinds": [1]}, {}]) == len(events)
+
+
+def test_count_respects_visibility_and_explicit_limits_before_union(store):
+    for i in range(6):
+        store.add_event(note(i, [["t", "quiz"]], 1))
+    store.set_hidden(note(5, [])["id"], True)
+    store.add_event(note(6, [["t", "quiz"]], 1984))
+    assert store.count([{}]) == 5
+    filters = [{"limit": 2}, {"#t": ["quiz"], "until": 3, "limit": 2}, {"limit": 0}]
+    assert store.count(filters) == len(store.query(filters, 100)) == 3
+
+
+def test_count_and_req_share_id_but_not_subscription(client, member_key):
+    with client.websocket_connect("/") as ws:
+        ws.send_json(["REQ", "q", {"kinds": [1]}])
+        assert ws.receive_json() == ["EOSE", "q"]
+        ws.send_json(["COUNT", "q", {"kinds": [7]}])
+        assert ws.receive_json() == ["COUNT", "q", {"count": 0}]
+        ws.send_json(["COUNT", "q", {"kinds": "bad"}])
+        assert ws.receive_json()[:2] == ["CLOSED", "q"]
+        event = sign_event(member_key, 1, "hello")
+        ws.send_json(["EVENT", event])
+        assert ws.receive_json()[:3] == ["OK", event["id"], True]
+        assert ws.receive_json() == ["EVENT", "q", event]
+        ws.send_json(["CLOSE", "q"])
+        ws.send_json(["COUNT", "q", {}])
+        assert ws.receive_json() == ["COUNT", "q", {"count": 1}]
+
+
+def test_invalid_count_does_not_close_socket(client):
+    with client.websocket_connect("/") as ws:
+        for args in (
+            [],
+            ["q"],
+            ["", {}],
+            [[], {}],
+            ["x" * 65, {}],
+            ["q", {}, None],
+            ["q", {"#t": "bad"}],
+            ["q", {"since": 10**100}],
+        ):
+            ws.send_json(["COUNT", *args])
+            kind, _, reason = ws.receive_json()
+            assert kind == "CLOSED" and reason
+        ws.send_json(["COUNT", "valid", {}])
+        assert ws.receive_json() == ["COUNT", "valid", {"count": 0}]
+
+
+def test_timeout_clears_progress_handler_and_keeps_socket(client, store, monkeypatch):
+    for i in range(500):
+        store.add_event(note(i, [["t", "quiz"]]))
+    busy = store.db.execute("PRAGMA busy_timeout").fetchone()[0]
+    with client.websocket_connect("/") as ws:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "COUNT_TIMEOUT_SECONDS", 0)
+            ws.send_json(["COUNT", "q", {"#t": ["quiz"]}])
+            assert ws.receive_json() == ["CLOSED", "q", "error: count timed out"]
+        assert store.db.execute("PRAGMA busy_timeout").fetchone()[0] == busy
+        assert len(store.query([{}], 500)) == 500
+        ws.send_json(["COUNT", "q", {}])
+        assert ws.receive_json() == ["COUNT", "q", {"count": 500}]
