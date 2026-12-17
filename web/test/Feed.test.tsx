@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { Event, Relay } from "nostr-tools";
+import { newSecretKey } from "../src/lib/keys";
 import { Feed } from "../src/components/Feed";
 import { FakeRelay } from "./fakeRelay";
 
@@ -151,4 +152,104 @@ describe("Feed after a reconnect", () => {
     rerender(feed(connectedRelay()));
     expect(screen.queryByText("Loading posts…")).not.toBeInTheDocument();
   });
+});
+
+it("publishes tagged replies, groups live echoes once and keeps separate drafts", async () => {
+  const relay = connectedRelay();
+  render(
+    <Feed
+      relay={relay as unknown as Relay}
+      handles={new Map()}
+      secretKey={newSecretKey()}
+      connected
+    />,
+  );
+  const root = { ...post("Topic", NOW), id: "1".repeat(64) };
+  send(relay, [root]);
+  fireEvent.click(screen.getByText("Reply"));
+  const box = screen.getByLabelText("New reply");
+  expect(screen.getByText("Send reply")).toBeDisabled();
+  fireEvent.change(box, { target: { value: "Hello #quiz" } });
+  const publish = vi.spyOn(relay, "publish").mockRejectedValueOnce(new Error("Refused"));
+  fireEvent.click(screen.getByText("Send reply"));
+  await screen.findByText("Refused");
+  expect(box).toHaveValue("Hello #quiz");
+  await act(async () => {
+    fireEvent.click(screen.getByText("Send reply"));
+  });
+  expect(publish).toHaveBeenCalledTimes(2);
+  const reply = relay.published[0];
+  expect(reply.tags).toContainEqual(["t", "quiz"]);
+  expect(reply.tags).toContainEqual(["e", root.id, "", "root", root.pubkey]);
+  send(relay, [reply, reply], { eose: false });
+  fireEvent.click(screen.getByText("Hide 1 reply"));
+  expect(screen.getByText("Hello", { exact: false })).not.toBeVisible();
+  fireEvent.click(screen.getByText("Show 1 reply"));
+  const buttons = screen.getAllByText("Reply");
+  fireEvent.click(buttons[0]);
+  fireEvent.change(screen.getByLabelText("New reply"), { target: { value: "Draft" } });
+  fireEvent.click(buttons[1]);
+  fireEvent.click(screen.getAllByText("Cancel")[1]);
+  expect(screen.getByLabelText("New reply")).toHaveValue("Draft");
+});
+
+it("keeps the reply composer and draft when a missing parent arrives", async () => {
+  const relay = connectedRelay();
+  render(
+    <Feed
+      relay={relay as unknown as Relay}
+      handles={new Map()}
+      secretKey={newSecretKey()}
+      connected
+    />,
+  );
+  const parent = { ...post("Topic", NOW), id: "1".repeat(64) };
+  const child = {
+    ...post("Question", NOW + 1),
+    id: "2".repeat(64),
+    tags: [["e", parent.id, "", "root"]],
+  };
+  send(relay, [child]);
+  fireEvent.click(screen.getByText("Reply"));
+  const box = screen.getByLabelText("New reply");
+  box.focus();
+  fireEvent.change(box, { target: { value: "My answer" } });
+
+  send(relay, [parent], { eose: false });
+  expect(shownPosts()).toEqual(["Topic", "Question"]);
+  expect(screen.getByLabelText("New reply")).toHaveFocus();
+  expect(screen.getByLabelText("New reply")).toHaveValue("My answer");
+  await act(async () => {
+    fireEvent.click(screen.getByText("Send reply"));
+  });
+  expect(relay.published[0].tags).toContainEqual(["e", child.id, "", "reply", child.pubkey]);
+});
+
+it("keeps calendar cards separate and reporting available on threaded notes", () => {
+  const relay = connectedRelay();
+  render(
+    <Feed
+      relay={relay as unknown as Relay}
+      handles={new Map()}
+      secretKey={newSecretKey()}
+      connected
+    />,
+  );
+  const root = { ...post("Topic", NOW), id: "1".repeat(64) };
+  const calendar = {
+    ...post("Details", NOW + 1),
+    kind: 31922,
+    tags: [
+      ["d", "fest"],
+      ["title", "Campus fest"],
+      ["start", "2026-12-20"],
+    ],
+  };
+  const reply = { ...post("Answer", NOW + 2), tags: [["e", root.id, "", "root"]] };
+  send(relay, [reply, calendar, root]);
+  expect(screen.getAllByText("Report")).toHaveLength(2);
+  expect(screen.getAllByText("Reply")).toHaveLength(2);
+  fireEvent.click(screen.getByText("Hide 1 reply"));
+  expect(screen.getByText("Answer")).not.toBeVisible();
+  expect(screen.getByText("Campus fest")).toBeVisible();
 });
