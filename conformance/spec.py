@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-NIP01_URL = "https://github.com/nostr-protocol/nips/blob/master/01.md"
+NIP01_URL = (
+    "https://github.com/nostr-protocol/nips/blob/98b57cf3e76f5de64a563350d437328e5d7a8f73/01.md"
+)
 
 
 def nip01_link(line: int) -> str:

@@ -9,7 +9,7 @@ from conformance.nostr import RelayClient, new_secret_key, public_key_of, sign_e
 from conformance.spec import nip01
 
 
-@nip01(126, 139, 143)
+@nip01(127, 139, 143)
 def test_filter_ids(relay: RelayClient, writer_key: str) -> None:
     e1 = sign_event(writer_key, 1, f"id-1-{secrets.token_hex(4)}")
     e2 = sign_event(writer_key, 1, f"id-2-{secrets.token_hex(4)}")
@@ -20,7 +20,7 @@ def test_filter_ids(relay: RelayClient, writer_key: str) -> None:
     assert [e["id"] for e in got] == [e1["id"]]
 
 
-@nip01(127, 139, 143)
+@nip01(128, 139, 143)
 def test_filter_authors(relay: RelayClient, writer_key: str) -> None:
     tag = f"auth-{secrets.token_hex(6)}"
     pubkey = public_key_of(writer_key)
@@ -34,7 +34,7 @@ def test_filter_authors(relay: RelayClient, writer_key: str) -> None:
     assert relay.req("f-auth-no", {"authors": [other_pubkey], "#t": [tag]}) == []
 
 
-@nip01(128, 139)
+@nip01(129, 139)
 def test_filter_kinds(relay: RelayClient, writer_key: str) -> None:
     tag = f"kind-{secrets.token_hex(6)}"
     pubkey = public_key_of(writer_key)
@@ -47,7 +47,7 @@ def test_filter_kinds(relay: RelayClient, writer_key: str) -> None:
     assert [e["id"] for e in got] == [k1111["id"]]
 
 
-@nip01(84, 129, 139)
+@nip01(84, 130, 139)
 def test_filter_single_letter_tags_and_first_value_only(
     relay: RelayClient, writer_key: str
 ) -> None:
@@ -82,7 +82,7 @@ def test_filter_single_letter_tags_and_first_value_only(
     assert relay.req("f-extra", {"authors": [pubkey], "#t": [extra_val]}) == []
 
 
-@nip01(130, 131, 145)
+@nip01(131, 132, 145)
 def test_filter_since_and_until_inclusive(relay: RelayClient, writer_key: str) -> None:
     tag = f"time-{secrets.token_hex(6)}"
     pubkey = public_key_of(writer_key)
@@ -172,7 +172,7 @@ def test_ordering_newest_first_and_lowest_id_tiebreak(relay: RelayClient, writer
     assert [e["id"] for e in got_two] == expected_tie_ids[:2]
 
 
-@nip01(151)
+@nip01(133, 151)
 def test_limit_applies_only_to_initial_query(relay: RelayClient, writer_key: str) -> None:
     tag = f"limit-live-{secrets.token_hex(6)}"
     pubkey = public_key_of(writer_key)
@@ -204,7 +204,7 @@ def test_limit_applies_only_to_initial_query(relay: RelayClient, writer_key: str
     assert got_live == [live[0]["id"], live[1]["id"]]
 
 
-@nip01(151, 153)
+@nip01(133, 151, 153)
 def test_limit_zero_streams_live_events(relay: RelayClient, writer_key: str) -> None:
     tag = f"limit-zero-{secrets.token_hex(6)}"
     pubkey = public_key_of(writer_key)

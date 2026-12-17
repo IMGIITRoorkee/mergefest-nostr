@@ -53,25 +53,47 @@ def test_subscription_ids_isolated_per_connection(relay_url: str, writer_key: st
     ws2 = RelayClient(relay_url)
     try:
         assert ws1.req("shared-id", {"authors": [pubkey], "kinds": [1], "#t": [tag_a]}) == []
+        assert ws1.req("watch-b", {"authors": [pubkey], "kinds": [1], "#t": [tag_b]}) == []
         assert ws2.req("shared-id", {"authors": [pubkey], "kinds": [1], "#t": [tag_b]}) == []
+        assert ws2.req("watch-a", {"authors": [pubkey], "kinds": [1], "#t": [tag_a]}) == []
 
         event_a = sign_event(writer_key, 1, "for ws1", [["t", tag_a]])
         event_b = sign_event(writer_key, 1, "for ws2", [["t", tag_b]])
         assert ws1.publish(event_a)[0] is True
         assert ws1.publish(event_b)[0] is True
 
-        ws1_event = ws1.recv()
-        assert ws1_event[0] == "EVENT" and ws1_event[1] == "shared-id"
-        assert ws1_event[2]["id"] == event_a["id"]
+        # Wait for both events on ws1 (shared-id gets event_a, watch-b confirms event_b arrived)
+        # before sending the sentinel REQ.
+        ws1_shared: list[str] = []
+        got_watch_b = False
+        while not (ws1_shared and got_watch_b):
+            msg = ws1.recv()
+            if msg[0] == "EVENT" and msg[1] == "shared-id":
+                ws1_shared.append(msg[2]["id"])
+            elif msg[0] == "EVENT" and msg[1] == "watch-b" and msg[2]["id"] == event_b["id"]:
+                got_watch_b = True
 
-        ws2_event = ws2.recv()
-        assert ws2_event[0] == "EVENT" and ws2_event[1] == "shared-id"
-        assert ws2_event[2]["id"] == event_b["id"]
-
-        # Sentinel EOSE ensures event_b did not leak into ws1's "shared-id".
         ws1.send_json(["REQ", "sentinel", {"kinds": [9999], "limit": 0}])
-        seen = ws1.wait_eose("sentinel")
-        assert not any(f[0] == "EVENT" and f[1] == "shared-id" for f in seen)
+        for frame in ws1.wait_eose("sentinel"):
+            if frame[0] == "EVENT" and frame[1] == "shared-id":
+                ws1_shared.append(frame[2]["id"])
+        assert ws1_shared == [event_a["id"]]
+
+        # Same check on ws2: shared-id gets event_b, watch-a confirms event_a was broadcast.
+        ws2_shared: list[str] = []
+        got_watch_a = False
+        while not (ws2_shared and got_watch_a):
+            msg = ws2.recv()
+            if msg[0] == "EVENT" and msg[1] == "shared-id":
+                ws2_shared.append(msg[2]["id"])
+            elif msg[0] == "EVENT" and msg[1] == "watch-a" and msg[2]["id"] == event_a["id"]:
+                got_watch_a = True
+
+        ws2.send_json(["REQ", "sentinel", {"kinds": [9999], "limit": 0}])
+        for frame in ws2.wait_eose("sentinel"):
+            if frame[0] == "EVENT" and frame[1] == "shared-id":
+                ws2_shared.append(frame[2]["id"])
+        assert ws2_shared == [event_b["id"]]
     finally:
         ws1.close()
         ws2.close()
