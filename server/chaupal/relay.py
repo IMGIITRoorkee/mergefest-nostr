@@ -13,16 +13,19 @@ Relay to client:
     ["NOTICE", <message>]              something a person should read
 """
 
-import asyncio
 import json
-import time
+import secrets
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event
 from .filters import check_filter, matches_any
-from .store import Store
+from .store import REPORT_KIND, Store
+
+# Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
+FEED_PREFIX = "chaupal-feed:"
 
 
 class Client:
@@ -40,6 +43,7 @@ class Relay:
         self.store = store
         self.settings = settings
         self.clients: set[Client] = set()
+        self.visibility_version = secrets.token_hex(16)
 
     async def serve(self, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -91,79 +95,33 @@ class Relay:
         if problem:
             await client.send("OK", event_id, False, f"invalid: {problem}")
             return
-        # Anyone can read, but only members can post.
-        if not self.store.member(event["pubkey"]):
+            # Anyone can read, but only members can post.
+        member = self.store.member(event["pubkey"])
+        if not member:
             await client.send("OK", event_id, False, "restricted: only members can post here")
             return
-        accepted, reason, inserted = self.accept_event(event)
-        if not accepted:
-            await client.send("OK", event_id, False, reason)
+        if event["kind"] in CALENDAR_KINDS and member["role"] not in (
+            "club",
+            "bhawan",
+            "department",
+        ):
+            await client.send(
+                "OK",
+                event_id,
+                False,
+                "restricted: only clubs, bhawans, and departments can post calendar events",
+            )
+            return
+        if not self.store.add_event(event):
+            if self.store.has_event(event_id):
+                await client.send("OK", event_id, True, "duplicate: already have this event")
+            else:
+                await client.send("OK", event_id, False, "invalid: event has been superseded")
             return
 
-        await client.send("OK", event_id, True, reason)
-        if 20000 <= event["kind"] < 30000:
+        await client.send("OK", event_id, True, "")
+        if event["kind"] != REPORT_KIND:
             await self.broadcast(event)
-        elif inserted:
-            await self.flush_notifications()
-
-    def accept_event(self, event: dict) -> tuple[bool, str, bool]:
-        """Apply the same event validation, membership and idempotent storage as EVENT."""
-        problem = check_event(event, self.settings.max_future_seconds)
-        if problem:
-            return False, f"invalid: {problem}", False
-        if not self.store.member(event["pubkey"]):
-            return False, "restricted: only members can post here", False
-        if not self.store.add_event(event):
-            if self.store.has_event(event["id"]):
-                return True, "duplicate: already have this event", False
-            return False, "invalid: event has been superseded", False
-        return True, "", True
-
-    async def publish_scheduled(self, event: dict) -> bool:
-        accepted, _, inserted = self.accept_event(event)
-        if accepted:
-            await self.flush_notifications()
-        return accepted
-
-    async def flush_notifications(self) -> None:
-        """Deliver queued events; delivery is at least once, with possible repeats."""
-        while True:
-            claim = self.store.claim_notification(int(time.time()))
-            if claim is None:
-                return
-            await self.broadcast_claimed_notification(claim)
-
-    async def broadcast_claimed_notification(
-        self, claim: dict, clock=time.time, renew_interval: float = 10.0
-    ) -> bool:
-        """Broadcast a claim and acknowledge only while its token still owns it."""
-        event = json.loads(claim["raw"])
-        delivery = asyncio.create_task(self.broadcast(event))
-        while not delivery.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(delivery), timeout=renew_interval)
-            except TimeoutError:
-                if not self.store.renew_notification(
-                    event["id"], claim["claim_token"], int(clock()), 30
-                ):
-                    delivery.cancel()
-                    return False
-        try:
-            delivery.result()
-        except Exception:
-            return False
-        return self.store.acknowledge_notification(event["id"], claim["claim_token"])
-
-    async def run_outbox(self, stop: asyncio.Event, clock=time.time, poll_seconds: float = 1.0):
-        while not stop.is_set():
-            claim = self.store.claim_notification(int(clock()))
-            if claim is not None:
-                await self.broadcast_claimed_notification(claim, clock)
-                continue
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=poll_seconds)
-            except TimeoutError:
-                pass
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
@@ -177,15 +135,34 @@ class Relay:
 
         # A REQ with an id that's already open replaces the old one.
         client.subscriptions[sub_id] = filters
+        if sub_id.startswith(FEED_PREFIX):
+            # A reconnect may have missed a hide or unhide while offline.
+            await client.send("VISIBILITY", sub_id, self.visibility_version)
         for event in self.store.query(filters, self.settings.max_limit):
-            await client.send("EVENT", sub_id, event)
+            # A moderator may have hidden a result while the previous send awaited I/O.
+            if event["kind"] != 1 or not self.store.is_hidden(event["id"]):
+                await client.send("EVENT", sub_id, event)
         await client.send("EOSE", sub_id)
+
+    async def visibility_changed(self) -> None:
+        """Invalidate cached feeds without sending post IDs or report details."""
+        self.visibility_version = secrets.token_hex(16)
+        for client in list(self.clients):
+            for sub_id in list(client.subscriptions):
+                if sub_id.startswith(FEED_PREFIX):
+                    try:
+                        await client.send("VISIBILITY", sub_id, self.visibility_version)
+                    except (WebSocketDisconnect, RuntimeError, OSError):
+                        # A socket closed while we were notifying the other feeds.
+                        break
 
     async def broadcast(self, event: dict) -> None:
         """Send a new event to every open subscription it matches."""
         for client in list(self.clients):
             for sub_id, filters in list(client.subscriptions.items()):
                 if matches_any(filters, event):
+                    if event["kind"] == 1 and self.store.is_hidden(event["id"]):
+                        return
                     try:
                         await client.send("EVENT", sub_id, event)
                     except Exception:

@@ -1,88 +1,137 @@
 import { useState, type FormEvent } from "react";
 import { finalizeEvent, type Event, type Relay } from "nostr-tools";
+import {
+  addDaysToIsoDate,
+  istDateTimeToUnix,
+  slugifyDTag,
+  unixToIstInputs,
+  type CalendarEvent,
+  type CalendarKind,
+} from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
-import { schedulePost, type ScheduledPost } from "../lib/scheduled";
+import { replyTags } from "../lib/threads";
 
 type Props = {
   relay: Relay;
   secretKey: Uint8Array;
   /** Whether the relay is connected. Without it you can write, but not post. */
   connected: boolean;
-  editing?: ScheduledPost | null;
-  onEdited?: () => void;
+  reply?: { parent: Event; close: () => void };
+  canCreateEvents?: boolean;
+  editingEvent?: CalendarEvent | null;
+  onCancelEdit?: () => void;
 };
 
-export function Composer({ relay, secretKey, connected, editing, onEdited }: Props) {
-  const localDateTime = (date: Date) => {
-    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-    return local.toISOString().slice(0, 16);
+const MANAGED_EVENT_TAGS = new Set([
+  "d",
+  "title",
+  "name",
+  "start",
+  "start_tzid",
+  "end",
+  "location",
+  "t",
+]);
+
+function initialEventFields(editingEvent: CalendarEvent | null) {
+  if (!editingEvent) {
+    return {
+      mode: "post" as const,
+      eventKind: 31923 as CalendarKind,
+      title: "",
+      startDate: "",
+      endDate: "",
+      startTime: "18:00",
+      endTime: "",
+      location: "",
+      description: "",
+    };
+  }
+  if (editingEvent.kind === 31922) {
+    const inclusiveEnd = editingEvent.end ? addDaysToIsoDate(editingEvent.end, -1) : "";
+    return {
+      mode: "event" as const,
+      eventKind: 31922 as CalendarKind,
+      title: editingEvent.title,
+      startDate: editingEvent.start,
+      endDate: inclusiveEnd > editingEvent.start ? inclusiveEnd : "",
+      startTime: "18:00",
+      endTime: "",
+      location: editingEvent.location ?? "",
+      description: editingEvent.description,
+    };
+  }
+  const startIst = unixToIstInputs(Number(editingEvent.start));
+  const endIst = editingEvent.end ? unixToIstInputs(Number(editingEvent.end)) : null;
+  return {
+    mode: "event" as const,
+    eventKind: 31923 as CalendarKind,
+    title: editingEvent.title,
+    startDate: startIst.date,
+    endDate: endIst && endIst.date !== startIst.date ? endIst.date : "",
+    startTime: startIst.time,
+    endTime: endIst ? endIst.time : "",
+    location: editingEvent.location ?? "",
+    description: editingEvent.description,
   };
-  const [text, setText] = useState(() => editing?.event.content ?? "");
+}
+
+export function Composer({
+  relay,
+  secretKey,
+  connected,
+  reply,
+  canCreateEvents = false,
+  editingEvent = null,
+  onCancelEdit,
+}: Props) {
+  const initial = initialEventFields(editingEvent);
+  const [mode, setMode] = useState<"post" | "event">(initial.mode);
+  const [text, setText] = useState("");
+
+  // Event fields (NIP-52)
+  const [eventKind, setEventKind] = useState<CalendarKind>(initial.eventKind);
+  const [title, setTitle] = useState(initial.title);
+  const [startDate, setStartDate] = useState(initial.startDate);
+  const [endDate, setEndDate] = useState(initial.endDate);
+  const [startTime, setStartTime] = useState(initial.startTime);
+  const [endTime, setEndTime] = useState(initial.endTime);
+  const [location, setLocation] = useState(initial.location);
+  const [description, setDescription] = useState(initial.description);
+
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const [scheduleAttempt, setScheduleAttempt] = useState<Event | null>(null);
-  const [scheduledAt, setScheduledAt] = useState(() =>
-    editing ? localDateTime(new Date(editing.publish_at * 1000)) : "",
-  );
-  const [scheduleError, setScheduleError] = useState("");
-  const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(editing));
-  const defaultScheduledTime = () => {
-    const now = new Date();
-    now.setMinutes(Math.ceil((now.getMinutes() + 1) / 5) * 5, 0, 0);
-    return localDateTime(now);
-  };
-  const minimumDateTime = localDateTime(new Date());
-  const datePart = scheduledAt.slice(0, 10) || defaultScheduledTime().slice(0, 10);
-  const timePart = scheduledAt.slice(11, 16) || defaultScheduledTime().slice(11, 16);
-  const [hour24, minute] = timePart.split(":").map(Number);
-  const selectedHour = hour24 % 12 || 12;
-  const period = hour24 >= 12 ? "PM" : "AM";
-  function setTime(hour: number, minutes: number, meridiem: "AM" | "PM") {
-    const hour24Value = (hour % 12) + (meridiem === "PM" ? 12 : 0);
-    setScheduledAt(
-      `${datePart}T${String(hour24Value).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`,
-    );
-    setScheduleError("");
+
+  function resetEventForm() {
+    setTitle("");
+    setStartDate("");
+    setEndDate("");
+    setStartTime("18:00");
+    setEndTime("");
+    setLocation("");
+    setDescription("");
   }
-  async function submit(e: FormEvent) {
+
+  async function submitPost(e: FormEvent) {
     e.preventDefault();
     const content = text.trim();
-    if (!content || !connected) return;
+    if (sending || !content || !connected) return;
 
     setSending(true);
     setError("");
     try {
-      const event =
-        scheduleAttempt ??
-        finalizeEvent(
-          {
-            kind: 1,
-            created_at: Math.floor(Date.now() / 1000),
-            tags: hashtagTags(content),
-            content,
-          },
-          secretKey,
-        );
-      if (scheduledAt) {
-        const publishAt = Math.floor(new Date(scheduledAt).getTime() / 1000);
-        if (!Number.isFinite(publishAt) || publishAt <= Math.floor(Date.now() / 1000)) {
-          setScheduleError("Choose a date and time in the future.");
-          throw new Error("Choose a date and time in the future.");
-        }
-        setScheduleError("");
-        setScheduleAttempt(event);
-        await schedulePost(event, publishAt, secretKey, editing?.id);
-        setScheduleAttempt(null);
-        setText("");
-        setScheduledAt("");
-        setScheduleEnabled(false);
-        onEdited?.();
-        return;
-      }
-      // Waits for the relay's OK, and throws with its reason if the post was refused.
+      const event = finalizeEvent(
+        {
+          kind: 1,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content)],
+          content,
+        },
+        secretKey,
+      );
       await relay.publish(event);
-      setScheduleAttempt(null);
       setText("");
+      reply?.close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -90,173 +139,293 @@ export function Composer({ relay, secretKey, connected, editing, onEdited }: Pro
     }
   }
 
+  async function submitEvent(e: FormEvent) {
+    e.preventDefault();
+    const cleanTitle = title.trim();
+    if (!cleanTitle || !startDate || !connected) return;
+
+    setSending(true);
+    setError("");
+    try {
+      const activeKind: CalendarKind = editingEvent ? editingEvent.kind : eventKind;
+      const dTag = editingEvent ? editingEvent.dTag : slugifyDTag(cleanTitle);
+      const tags: string[][] = [
+        ["d", dTag],
+        ["title", cleanTitle],
+      ];
+
+      if (activeKind === 31922) {
+        tags.push(["start", startDate]);
+        if (endDate && endDate >= startDate) {
+          tags.push(["end", addDaysToIsoDate(endDate, 1)]);
+        }
+      } else {
+        if (!startTime) {
+          setError("Please choose a start time.");
+          setSending(false);
+          return;
+        }
+        const startTs = istDateTimeToUnix(startDate, startTime);
+        tags.push(["start", String(startTs)]);
+        tags.push(["start_tzid", "Asia/Kolkata"]);
+        if (endTime || endDate) {
+          const effectiveEndDate = endDate || startDate;
+          const effectiveEndTime = endTime || startTime;
+          let endTs = istDateTimeToUnix(effectiveEndDate, effectiveEndTime);
+          if (!endDate && endTs <= startTs) {
+            endTs += 24 * 60 * 60;
+          } else if (endTs <= startTs) {
+            setError("End date and time must be after start.");
+            setSending(false);
+            return;
+          }
+          tags.push(["end", String(endTs)]);
+        }
+      }
+
+      if (location.trim()) {
+        tags.push(["location", location.trim()]);
+      }
+
+      // Preserve any existing tags that the edit form doesn't manage directly (such as seeded #quiz tags).
+      const seenHashtags = new Set<string>();
+      if (editingEvent) {
+        for (const existingTag of editingEvent.rawTags) {
+          if (!Array.isArray(existingTag) || existingTag.length === 0) continue;
+          if (!MANAGED_EVENT_TAGS.has(existingTag[0])) {
+            tags.push([...existingTag]);
+          } else if (existingTag[0] === "t" && typeof existingTag[1] === "string") {
+            const normalized = existingTag[1].toLowerCase();
+            if (!seenHashtags.has(normalized)) {
+              seenHashtags.add(normalized);
+              tags.push(["t", normalized]);
+            }
+          }
+        }
+      }
+      for (const tag of hashtagTags(`${cleanTitle}\n${description}`)) {
+        if (!seenHashtags.has(tag[1])) {
+          seenHashtags.add(tag[1]);
+          tags.push(tag);
+        }
+      }
+
+      const event = finalizeEvent(
+        {
+          kind: activeKind,
+          created_at: Math.floor(Date.now() / 1000),
+          tags,
+          content: description.trim(),
+        },
+        secretKey,
+      );
+      await relay.publish(event);
+      resetEventForm();
+      if (editingEvent && onCancelEdit) {
+        onCancelEdit();
+      } else {
+        setMode("post");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const showEventForm = Boolean(editingEvent) || (canCreateEvents && mode === "event");
+  const isWholeDay = editingEvent ? editingEvent.kind === 31922 : eventKind === 31922;
+
   return (
-    <form className="composer" onSubmit={submit}>
-      <textarea
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          setScheduleAttempt(null);
-        }}
-        placeholder="What's happening on campus?"
-        aria-label="New post"
-        rows={3}
-      />
-      <section className="schedule-picker" aria-label="Schedule publication">
-        <div className="schedule-picker-heading">
-          <span aria-hidden="true">◷</span>
-          <div>
-            <strong>{editing ? "Edit scheduled publication" : "Schedule publication"}</strong>
-            <small>Choose when your post should go live</small>
+    <section className="composer">
+      {canCreateEvents && !editingEvent && (
+        <div className="composer-tabs" role="tablist" aria-label="Composer mode">
+          <button
+            type="button"
+            className={mode === "post" ? "tab active" : "tab"}
+            onClick={() => (setMode("post"), setError(""))}
+          >
+            Post
+          </button>
+          <button
+            type="button"
+            className={mode === "event" ? "tab active" : "tab"}
+            onClick={() => (setMode("event"), setError(""))}
+          >
+            Event
+          </button>
+        </div>
+      )}
+
+      {!showEventForm ? (
+        <form onSubmit={submitPost}>
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
+            aria-label={reply ? "New reply" : "New post"}
+            readOnly={sending}
+            rows={3}
+          />
+          {!connected && (
+            <p className="composer-offline">
+              You're offline. You can post again once you're reconnected.
+            </p>
+          )}
+          <div className="composer-footer">
+            {error && <p className="error">{error}</p>}
+            {reply && (
+              <button type="button" className="link" disabled={sending} onClick={reply.close}>
+                Cancel
+              </button>
+            )}
+            <button type="submit" disabled={sending || !connected || !text.trim()}>
+              {sending ? "Posting…" : reply ? "Send reply" : "Post"}
+            </button>
           </div>
-          <label className="schedule-toggle">
+        </form>
+      ) : (
+        <form onSubmit={submitEvent}>
+          <div className="event-form-header">
+            <strong>{editingEvent ? "Edit event" : "New campus event"}</strong>
+            {!editingEvent && (
+              <div className="event-kind-toggle">
+                <button
+                  type="button"
+                  className={eventKind === 31923 ? "tab active" : "tab"}
+                  onClick={() => setEventKind(31923)}
+                  disabled={!connected}
+                >
+                  Set time
+                </button>
+                <button
+                  type="button"
+                  className={eventKind === 31922 ? "tab active" : "tab"}
+                  onClick={() => setEventKind(31922)}
+                  disabled={!connected}
+                >
+                  Whole day
+                </button>
+              </div>
+            )}
+          </div>
+
+          <label>
+            Title
             <input
-              type="checkbox"
-              checked={scheduleEnabled}
-              aria-label="Schedule this post"
-              onChange={(e) => {
-                setScheduleEnabled(e.target.checked);
-                if (e.target.checked && !scheduledAt) setScheduledAt(defaultScheduledTime());
-                if (!e.target.checked) setScheduledAt("");
-                setScheduleError("");
-              }}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="General Quiz"
+              disabled={!connected}
+              required
             />
           </label>
-        </div>
-        {scheduleEnabled && (
-          <>
-            <div className="schedule-fields">
+
+          <div className="event-form-grid">
+            <label>
+              Date
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                disabled={!connected}
+                required
+              />
+            </label>
+
+            {isWholeDay ? (
               <label>
-                Date
+                End date (optional)
                 <input
-                  aria-label="Publication date"
                   type="date"
-                  min={minimumDateTime.slice(0, 10)}
-                  value={scheduledAt.slice(0, 10)}
-                  onChange={(e) => {
-                    setScheduledAt(`${e.target.value}T${timePart}`);
-                    setScheduleError("");
-                  }}
-                  required
+                  value={endDate}
+                  min={startDate || undefined}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  disabled={!connected}
                 />
               </label>
-              <fieldset className="schedule-time-field">
-                <legend>Time</legend>
-                <div className="schedule-time-controls">
-                  <label className="schedule-time-choice">
-                    <select
-                      aria-label="Publication hour"
-                      value={selectedHour}
-                      onChange={(e) => setTime(Number(e.target.value), minute, period)}
-                    >
-                      {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
-                        <option key={h} value={h}>
-                          {h}
-                        </option>
-                      ))}
-                    </select>
-                    <span>Hour</span>
-                  </label>
-                  <span className="schedule-time-colon" aria-hidden="true">
-                    :
-                  </span>
-                  <label className="schedule-time-choice">
-                    <input
-                      aria-label="Publication minute"
-                      type="number"
-                      inputMode="numeric"
-                      min="0"
-                      max="59"
-                      step="1"
-                      value={String(minute).padStart(2, "0")}
-                      onChange={(e) => {
-                        const nextMinute = Number(e.target.value);
-                        if (e.target.value !== "" && nextMinute >= 0 && nextMinute <= 59) {
-                          setTime(selectedHour, nextMinute, period);
-                        }
-                      }}
-                      onBlur={(e) => {
-                        const nextMinute = Number(e.target.value);
-                        if (e.target.value === "" || nextMinute < 0 || nextMinute > 59) {
-                          e.target.value = String(minute).padStart(2, "0");
-                        }
-                      }}
-                    />
-                    <span>Minute</span>
-                  </label>
-                  <div className="schedule-period" role="group" aria-label="AM or PM">
-                    <button
-                      type="button"
-                      aria-pressed={period === "AM"}
-                      onClick={() => setTime(selectedHour, minute, "AM")}
-                    >
-                      AM
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={period === "PM"}
-                      onClick={() => setTime(selectedHour, minute, "PM")}
-                    >
-                      PM
-                    </button>
-                  </div>
-                </div>
-              </fieldset>
-            </div>
-            <p className="schedule-zone">
-              Times shown in your local timezone ·{" "}
-              {Intl.DateTimeFormat().resolvedOptions().timeZone}
+            ) : (
+              <>
+                <label>
+                  Start time (IST)
+                  <input
+                    type="time"
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                    disabled={!connected}
+                    required
+                  />
+                </label>
+                <label>
+                  End date (optional)
+                  <input
+                    type="date"
+                    value={endDate}
+                    min={startDate || undefined}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    disabled={!connected}
+                  />
+                </label>
+                <label>
+                  End time (optional)
+                  <input
+                    type="time"
+                    value={endTime}
+                    onChange={(e) => setEndTime(e.target.value)}
+                    disabled={!connected}
+                  />
+                </label>
+              </>
+            )}
+
+            <label>
+              Place
+              <input
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="LHC"
+                disabled={!connected}
+              />
+            </label>
+          </div>
+
+          <label>
+            Details (optional)
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Teams of two, no registration."
+              rows={2}
+              disabled={!connected}
+            />
+          </label>
+
+          {!connected && (
+            <p className="composer-offline">
+              You're offline. You can publish events again once you're reconnected.
             </p>
-            {scheduledAt && (
-              <p className="schedule-preview">
-                Publishes{" "}
-                <strong>
-                  {new Date(scheduledAt).toLocaleString(undefined, {
-                    weekday: "short",
-                    month: "short",
-                    day: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}
-                </strong>
-              </p>
+          )}
+
+          <div className="composer-footer">
+            {error && <p className="error">{error}</p>}
+            {editingEvent && onCancelEdit && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  resetEventForm();
+                  onCancelEdit();
+                }}
+              >
+                Cancel
+              </button>
             )}
-            {scheduleError && (
-              <p className="error" role="alert">
-                {scheduleError}
-              </p>
-            )}
-            <button
-              className="schedule-clear"
-              type="button"
-              onClick={() => {
-                setScheduledAt("");
-                setScheduleEnabled(false);
-                setScheduleError("");
-              }}
-            >
-              Clear schedule
+            <button type="submit" disabled={sending || !connected || !title.trim() || !startDate}>
+              {sending ? "Saving…" : editingEvent ? "Save changes" : "Publish event"}
             </button>
-          </>
-        )}
-      </section>
-      {!connected && (
-        <p className="composer-offline">
-          You're offline. You can post again once you're reconnected.
-        </p>
+          </div>
+        </form>
       )}
-      <div className="composer-footer">
-        {error && <p className="error">{error}</p>}
-        <button type="submit" disabled={sending || !connected || !text.trim()}>
-          {sending
-            ? "Sending…"
-            : editing
-              ? "Save new signed version"
-              : scheduleEnabled
-                ? "Schedule post"
-                : "Post"}
-        </button>
-      </div>
-    </form>
+    </section>
   );
 }

@@ -9,8 +9,10 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      "/api": server,
+      // NIP-98 checks the exact URL signed by the browser, including the Vite port.
+      "/api": { target: server, changeOrigin: false },
       "/.well-known": server,
+      "/calendar": server,
     },
   },
   test: {

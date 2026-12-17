@@ -10,12 +10,13 @@ import json
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from . import __version__
 from .auth import pubkey_from_header
+from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .events import HEX_64, check_event
 from .relay import Relay
@@ -75,6 +76,95 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             members = [member] if member else []
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
 
+    @app.post("/api/scheduled")
+    async def schedule_post(request: Request):
+        pubkey, problem = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), "POST"
+        )
+        if not pubkey:
+            return JSONResponse({"error": problem}, 401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        event = body.get("event") if isinstance(body, dict) else None
+        publish_at = body.get("publish_at") if isinstance(body, dict) else None
+        supersedes = body.get("supersedes") if isinstance(body, dict) else None
+        if not isinstance(event, dict) or isinstance(publish_at, bool) or not isinstance(publish_at, int):
+            return JSONResponse({"error": "send event and integer publish_at"}, 400)
+        if supersedes is not None and (not isinstance(supersedes, str) or not HEX_64.fullmatch(supersedes)):
+            return JSONResponse({"error": "supersedes must be a 64-character event id"}, 400)
+        if event.get("pubkey") != pubkey:
+            return JSONResponse({"error": "authenticated key must match event author"}, 403)
+        problem = check_event(event, settings.max_future_seconds)
+        if problem:
+            return JSONResponse({"error": problem}, 400)
+        if len(json.dumps(event, ensure_ascii=False).encode("utf-8")) > settings.max_message_bytes:
+            return JSONResponse({"error": "event is too big"}, 413)
+        now = int(time.time())
+        if publish_at <= now or publish_at > now + settings.scheduled_max_horizon_seconds:
+            return JSONResponse({"error": "publish_at is outside the scheduling horizon"}, 400)
+        if not store.member(pubkey):
+            return JSONResponse({"error": "only members can schedule posts"}, 403)
+        try:
+            created = store.schedule_event(event, publish_at, now, settings.scheduled_max_pending_per_author, supersedes)
+        except ValueError as error:
+            return JSONResponse({"error": str(error)}, 409)
+        return JSONResponse({"id": event["id"], "publish_at": publish_at}, 201 if created else 200)
+
+    @app.get("/api/scheduled")
+    async def scheduled_posts(request: Request):
+        pubkey, problem = pubkey_from_header(request.headers.get("authorization"), str(request.url), "GET")
+        if not pubkey:
+            return JSONResponse({"error": problem}, 401)
+        return {"scheduled": store.scheduled_events_for_author(pubkey)}
+
+    @app.delete("/api/scheduled/{event_id}")
+    async def cancel_scheduled(event_id: str, request: Request):
+        pubkey, problem = pubkey_from_header(request.headers.get("authorization"), str(request.url), "DELETE")
+        if not pubkey:
+            return JSONResponse({"error": problem}, 401)
+        status = store.cancel_schedule(event_id, pubkey, int(time.time()))
+        if status in ("missing", "published", "rejected", "publishing"):
+            return JSONResponse({"error": "schedule not found or no longer cancellable"}, 404 if status == "missing" else 409)
+        return {"status": status}
+
+    @app.get("/api/members")
+    async def members_list():
+        return {
+            "members": [
+                {"pubkey": m["pubkey"], "handle": m["handle"], "role": m["role"]}
+                for m in store.members()
+            ]
+        }
+
+    @app.get("/calendar/{handle}.ics")
+    async def calendar_feed(handle: str):
+        member = store.member_by_handle(handle.strip().lower())
+        if not member:
+            return PlainTextResponse("Member not found.\n", status_code=404)
+
+        display_name = member["handle"]
+        profiles = store.query([{"authors": [member["pubkey"]], "kinds": [0], "limit": 1}], 1)
+        if profiles:
+            try:
+                profile_data = json.loads(profiles[0]["content"])
+                if isinstance(profile_data, dict) and isinstance(profile_data.get("name"), str):
+                    display_name = profile_data["name"].strip() or display_name
+            except ValueError:
+                pass
+
+        events = store.query(
+            [{"authors": [member["pubkey"]], "kinds": list(CALENDAR_KINDS)}],
+            settings.max_limit,
+        )
+        ics = build_ics(events, calendar_name=f"{display_name} ({settings.name})")
+        return Response(
+            content=ics,
+            media_type="text/calendar; charset=utf-8",
+            headers={"Content-Disposition": f'inline; filename="{member["handle"]}.ics"'},
+        )
+
     @app.post("/api/join")
     async def join(request: Request):
         if not settings.open_join:
@@ -100,74 +190,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"error": str(error)}, 409)
         return JSONResponse(store.member(pubkey), 201)
 
-    @app.post("/api/scheduled")
-    async def schedule_post(request: Request):
-        pubkey, problem = pubkey_from_header(
-            request.headers.get("authorization"), str(request.url), "POST"
+    async def require_admin(request: Request):
+        pubkey, _ = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), request.method, exact_url=True
         )
-        if not pubkey:
-            return JSONResponse({"error": problem}, 401)
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        event = body.get("event") if isinstance(body, dict) else None
-        publish_at = body.get("publish_at") if isinstance(body, dict) else None
-        supersedes = body.get("supersedes") if isinstance(body, dict) else None
-        if (
-            not isinstance(event, dict)
-            or isinstance(publish_at, bool)
-            or not isinstance(publish_at, int)
-        ):
-            return JSONResponse({"error": "send event and integer publish_at"}, 400)
-        if supersedes is not None and (
-            not isinstance(supersedes, str) or not HEX_64.fullmatch(supersedes)
-        ):
-            return JSONResponse({"error": "supersedes must be a 64-character event id"}, 400)
-        if event.get("pubkey") != pubkey:
-            return JSONResponse({"error": "authenticated key must match event author"}, 403)
-        problem = check_event(event, settings.max_future_seconds)
-        if problem:
-            return JSONResponse({"error": problem}, 400)
-        if len(json.dumps(event, ensure_ascii=False).encode("utf-8")) > settings.max_message_bytes:
-            return JSONResponse({"error": "event is too big"}, 413)
-        now = int(time.time())
-        if publish_at <= now or publish_at > now + settings.scheduled_max_horizon_seconds:
-            return JSONResponse({"error": "publish_at is outside the scheduling horizon"}, 400)
-        if not store.member(pubkey):
-            return JSONResponse({"error": "only members can schedule posts"}, 403)
-        try:
-            created = store.schedule_event(
-                event, publish_at, now, settings.scheduled_max_pending_per_author, supersedes
-            )
-        except ValueError as error:
-            return JSONResponse({"error": str(error)}, 409)
-        return JSONResponse({"id": event["id"], "publish_at": publish_at}, 201 if created else 200)
+        if not pubkey or pubkey not in settings.admins:
+            raise HTTPException(403, "admin access required")
 
-    @app.get("/api/scheduled")
-    async def scheduled_posts(request: Request):
-        pubkey, problem = pubkey_from_header(
-            request.headers.get("authorization"), str(request.url), "GET"
-        )
-        if not pubkey:
-            return JSONResponse({"error": problem}, 401)
-        return {"scheduled": store.scheduled_events_for_author(pubkey)}
+    admin = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 
-    @app.delete("/api/scheduled/{event_id}")
-    async def cancel_scheduled(event_id: str, request: Request):
-        pubkey, problem = pubkey_from_header(
-            request.headers.get("authorization"), str(request.url), "DELETE"
-        )
-        if not pubkey:
-            return JSONResponse({"error": problem}, 401)
-        status = store.cancel_schedule(event_id, pubkey, int(time.time()))
-        if status in ("missing", "published", "rejected", "publishing"):
-            return JSONResponse(
-                {"error": "schedule not found or no longer cancellable"},
-                404 if status == "missing" else 409,
-            )
-        return {"status": status}
+    @admin.get("/reports")
+    async def reports():
+        return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
 
+    async def change_visibility(post_id: str, hidden: bool):
+        if not store.set_hidden(post_id, hidden):
+            raise HTTPException(404, "post not found")
+        await relay.visibility_changed()
+        return {"id": post_id, "hidden": hidden}
+
+    @admin.post("/posts/{post_id}/hide")
+    async def hide(post_id: str):
+        return await change_visibility(post_id, True)
+
+    @admin.post("/posts/{post_id}/unhide")
+    async def unhide(post_id: str):
+        return await change_visibility(post_id, False)
+
+    app.include_router(admin)
     return app
 
 
@@ -177,7 +227,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 98],
+        "supported_nips": [1, 5, 11, 52, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,
