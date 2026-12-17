@@ -112,6 +112,8 @@ function currentTag() {
 
 export function Feed(props: Props) {
   const [revision, refresh] = useReducer((value: number) => value + 1, 0);
+  const [mentions, setMentions] = useState(false);
+  const mentionedKey = mentions ? (props.currentPubkey ?? undefined) : undefined;
   const [tag, setTag] = useState(currentTag);
   const [pageSize, setPageSize] = useState<number | null>(PAGE_SIZE);
 
@@ -152,6 +154,26 @@ export function Feed(props: Props) {
 
   return (
     <div onClick={navigate}>
+      {props.currentPubkey && (
+        <div className="feed-tabs" aria-label="Feed view">
+          <button
+            type="button"
+            className={!mentionedKey ? "tab active" : "tab"}
+            aria-pressed={!mentionedKey}
+            onClick={() => setMentions(false)}
+          >
+            All posts
+          </button>
+          <button
+            type="button"
+            className={mentionedKey ? "tab active" : "tab"}
+            aria-pressed={Boolean(mentionedKey)}
+            onClick={() => setMentions(true)}
+          >
+            Mentions
+          </button>
+        </div>
+      )}
       {tag && (
         <div className="tag-header">
           <h2>#{tag}</h2>
@@ -161,9 +183,10 @@ export function Feed(props: Props) {
         </div>
       )}
       <PostList
-        key={revision + ":" + tag}
+        key={revision + ":" + tag + ":" + mentionedKey}
         {...props}
         tag={tag}
+        mentionedKey={mentionedKey}
         pageSize={pageSize}
         refresh={refresh}
       />
@@ -181,9 +204,10 @@ function PostList({
   secretKey,
   connected,
   tag,
+  mentionedKey,
   pageSize,
   refresh,
-}: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
+}: Props & { mentionedKey?: string; tag: string; pageSize: number | null; refresh: () => void }) {
   const [items, setItems] = useState<Event[]>([]);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
@@ -223,6 +247,10 @@ function PostList({
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
     const profileFilter: Filter = { kinds: [PROFILE_KIND] };
     if (tag) filter["#t"] = [tag];
+    if (mentionedKey) {
+      filter.kinds = [1];
+      filter["#p"] = [mentionedKey];
+    }
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
       const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
@@ -273,7 +301,7 @@ function PostList({
         setLoading(false);
       },
     });
-  }, [relay, tag, attempt, refresh]);
+  }, [relay, tag, mentionedKey, attempt, refresh]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -294,6 +322,10 @@ function PostList({
     // Fetch the entire boundary second separately so ties cannot fill the older page.
     const filter: Filter = { kinds: FEED_KINDS, until };
     if (tag) filter["#t"] = [tag];
+    if (mentionedKey) {
+      filter.kinds = [1];
+      filter["#p"] = [mentionedKey];
+    }
     const filters: Filter[] = [{ ...filter, since: until }];
     if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
 
@@ -312,7 +344,7 @@ function PostList({
         setPaging("idle");
       },
     });
-  }, [relay, tag, until, paging, pageSize]);
+  }, [relay, tag, mentionedKey, until, paging, pageSize]);
 
   useEffect(() => {
     likesClosed.current = false;
@@ -404,7 +436,9 @@ function PostList({
 
   if (loading) return <p className="muted">Loading posts…</p>;
   if (items.length === 0 && until === null)
-    return <p className="muted">No posts yet. Say hello!</p>;
+    return (
+      <p className="muted">{mentionedKey ? "No mentions yet." : "No posts yet. Say hello!"}</p>
+    );
 
   const allLikes = Object.values(likesById);
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
@@ -453,6 +487,7 @@ function PostList({
             >
               <Post
                 event={event}
+                handles={handles}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 likeCount={likeCount}
@@ -471,6 +506,7 @@ function PostList({
                   {secretKey && (
                     <Reply
                       relay={relay}
+                      handles={handles}
                       connected={connected ?? relay.connected}
                       secretKey={secretKey}
                       event={event}
