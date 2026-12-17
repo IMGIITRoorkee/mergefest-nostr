@@ -57,6 +57,10 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def is_tag_letter(name: str) -> bool:
+    return len(name) == 1 and name.isascii() and name.isalpha()
+
+
 def _is_tag_key(key: str) -> bool:
     # Tag filters are "#" plus a single letter, like "#e", "#p" or "#t".
-    return len(key) == 2 and key[0] == "#" and key[1].isalpha()
+    return key.startswith("#") and is_tag_letter(key[1:])
