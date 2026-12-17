@@ -248,6 +248,11 @@ button.tab.active {
   border-radius: 12px;
 }
 
+.load-older {
+  display: block;
+  margin: 16px auto 0;
+}
+
 .post {
   display: flex;
   gap: 12px;
