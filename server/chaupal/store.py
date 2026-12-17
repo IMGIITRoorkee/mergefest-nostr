@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import time
 
-from .filters import matches
+from .filters import matches, search_tokens
 from .handles import lookalike
 
 REPORT_KIND = 1984
@@ -33,6 +33,27 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_created_at ON events (created_at);
 CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    id UNINDEXED,
+    content,
+    tokenize="porter unicode61 categories 'L* N* M*'"
+);
+
+CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+    INSERT INTO events_fts (id, content)
+    VALUES (new.id, COALESCE(json_extract(new.raw, '$.content'), ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
+    DELETE FROM events_fts WHERE id = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE ON events BEGIN
+    DELETE FROM events_fts WHERE id = old.id;
+    INSERT INTO events_fts (id, content)
+    VALUES (new.id, COALESCE(json_extract(new.raw, '$.content'), ''));
+END;
 
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
 
@@ -100,6 +121,7 @@ class Store:
             self._use_wal()
             self.db.executescript(SCHEMA)
             self._index_replacements()
+            self._backfill_fts()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -119,6 +141,14 @@ class Store:
                 if "locked" not in str(error) or attempt == WAL_TRIES - 1:
                     raise
                 time.sleep(WAL_RETRY_SECONDS)
+
+    def _backfill_fts(self) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO events_fts (id, content) "
+                "SELECT id, COALESCE(json_extract(raw, '$.content'), '') FROM events "
+                "WHERE id NOT IN (SELECT id FROM events_fts)"
+            )
 
     def _index_replacements(self) -> None:
         with self.db:
@@ -246,43 +276,82 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
-    def query(self, filters: list[dict], max_limit: int) -> list[dict]:
-        """Events matching any of the filters, newest first."""
-        found: dict[str, dict] = {}
-        for filter_ in filters:
-            for event in self._query_one(filter_, max_limit):
-                found[event["id"]] = event
-        return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
+    def delete_event(self, event_id: str) -> bool:
+        """Delete an event by id. Returns True if a row was removed."""
+        with self.db:
+            cursor = self.db.execute("DELETE FROM events WHERE id = ?", (event_id,))
+        return cursor.rowcount == 1
 
-    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
-        # SQL narrows things down by id, author, kind and time. Tag filters ("#t" and so on)
-        # are checked in Python afterwards by matches().
-        where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
-        params = [REPORT_KIND]
-        for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
+    def query(self, filters: list[dict], max_limit: int) -> list[dict]:
+        """Events matching any of the filters, best match first for search or newest first."""
+        has_search = any("search" in f for f in filters)
+        found: dict[str, tuple[float, dict]] = {}
+        for filter_ in filters:
+            for rank, event in self._query_one(filter_, max_limit):
+                prev = found.get(event["id"])
+                if prev is None or rank < prev[0]:
+                    found[event["id"]] = (rank, event)
+        if has_search:
+            return [
+                event
+                for _, event in sorted(
+                    found.values(),
+                    key=lambda item: (item[0], -item[1]["created_at"], item[1]["id"]),
+                )
+            ]
+        return sorted(
+            (event for _, event in found.values()), key=lambda e: e["created_at"], reverse=True
+        )
+
+    def _query_one(self, filter_: dict, max_limit: int) -> list[tuple[float, dict]]:
+        # SQL narrows things down by id, author, kind, time and FTS5 search. Tag filters
+        # ("#t" and so on) and search token overlap are checked in Python afterwards by matches().
+        where = ["events.kind != ?", "events.id NOT IN (SELECT id FROM hidden_posts)"]
+        params: list[object] = [REPORT_KIND]
+        for field, column in (
+            ("ids", "events.id"),
+            ("authors", "events.pubkey"),
+            ("kinds", "events.kind"),
+        ):
             if field in filter_:
                 if not filter_[field]:
                     return []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
         if "since" in filter_:
-            where.append("created_at >= ?")
+            where.append("events.created_at >= ?")
             params.append(filter_["since"])
         if "until" in filter_:
-            where.append("created_at <= ?")
+            where.append("events.created_at <= ?")
             params.append(filter_["until"])
 
-        sql = "SELECT raw FROM events WHERE " + " AND ".join(where)
-        sql += " ORDER BY created_at DESC"
+        if "search" in filter_:
+            tokens = search_tokens(filter_["search"])
+            if not tokens:
+                return []
+            fts_query = " OR ".join(f'"{t}"' for t in tokens)
+            sql = (
+                "SELECT events.raw, bm25(events_fts) AS rank FROM events "
+                "JOIN events_fts ON events.id = events_fts.id "
+                "WHERE events_fts MATCH ? AND " + " AND ".join(where) + " "
+                "ORDER BY rank ASC, events.created_at DESC, events.id ASC"
+            )
+            params = [fts_query, *params]
+        else:
+            sql = (
+                "SELECT events.raw, 0.0 AS rank FROM events WHERE "
+                + " AND ".join(where)
+                + " ORDER BY events.created_at DESC"
+            )
 
         limit = min(filter_.get("limit", max_limit), max_limit)
-        results = []
+        results: list[tuple[float, dict]] = []
         for row in self.db.execute(sql, params):
             if len(results) >= limit:
                 break
             event = json.loads(row["raw"])
             if matches(filter_, event):
-                results.append(event)
+                results.append((float(row["rank"]), event))
         return results
 
     # --------------------------------------------------------------- moderation
