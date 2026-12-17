@@ -2,6 +2,7 @@ import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
 import { splitHashtags } from "../lib/hashtags";
+import { TransparencyStatus } from "./TransparencyStatus";
 
 type Props = {
   event: Event;
@@ -10,9 +11,19 @@ type Props = {
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
+  onDelete?: () => void | Promise<void>;
+  showTransparency?: boolean;
 };
 
-export function Post({ event, profile, handle, children, context }: Props) {
+export function Post({
+  event,
+  profile,
+  handle,
+  children,
+  context,
+  onDelete,
+  showTransparency = true,
+}: Props) {
   const name = profile?.name || handle || shortKey(event.pubkey);
 
   return (
@@ -49,6 +60,14 @@ export function Post({ event, profile, handle, children, context }: Props) {
             ),
           )}
         </p>
+        {showTransparency && (
+          <TransparencyStatus eventId={event.id} createdAt={event.created_at} event={event} />
+        )}
+        {onDelete && (
+          <button type="button" className="link" onClick={() => void onDelete()}>
+            Delete
+          </button>
+        )}
         {children}
       </div>
     </article>

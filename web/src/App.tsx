@@ -5,6 +5,7 @@ import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import { ScheduledPosts } from "./components/ScheduledPosts";
 import { useHandles } from "./lib/handles";
+import { parseCalendarEvent } from "./lib/events";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
 import type { ScheduledPost } from "./lib/scheduled";
@@ -12,7 +13,6 @@ import type { ScheduledPost } from "./lib/scheduled";
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editing, setEditing] = useState<ScheduledPost | null>(null);
-  const [scheduledPostsVersion, setScheduledPostsVersion] = useState(0);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
 
@@ -60,23 +60,24 @@ export default function App() {
               relay={relay}
               secretKey={secretKey}
               connected={status === "connected"}
-              editing={editing}
-              onEdited={() => {
-                setEditing(null);
-                setScheduledPostsVersion((version) => version + 1);
-              }}
+              editingEvent={editing ? parseCalendarEvent(editing.event) : null}
+              onCancelEdit={() => setEditing(null)}
             />
           )
         ) : (
           <Join relay={relay} onReady={rememberKey} />
         )}
-        {relay && <Feed relay={relay} handles={handles} />}
-        {secretKey && (
-          <ScheduledPosts
+        {relay && (
+          <Feed
+            relay={relay}
+            handles={handles}
+            currentPubkey={pubkey}
             secretKey={secretKey}
-            onEdit={setEditing}
-            refreshVersion={scheduledPostsVersion}
+            connected={status === "connected"}
           />
+        )}
+        {secretKey && (
+          <ScheduledPosts secretKey={secretKey} onEdit={setEditing} refreshVersion={0} />
         )}
       </main>
     </div>

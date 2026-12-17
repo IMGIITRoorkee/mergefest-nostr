@@ -452,3 +452,19 @@ button.link.report {
   font-size: 0.85rem;
   padding: 6px 0;
 }
+.transparency-status {
+  margin-top: 0.65rem;
+  color: var(--muted, #64748b);
+  font-size: 0.82rem;
+}
+.transparency-status summary {
+  cursor: pointer;
+}
+.transparency-details {
+  display: grid;
+  gap: 0.3rem;
+  padding: 0.5rem 0 0.25rem;
+}
+.transparency-details strong {
+  color: #a33b18;
+}

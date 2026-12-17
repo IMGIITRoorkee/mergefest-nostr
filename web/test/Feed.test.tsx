@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { Event, Relay } from "nostr-tools";
-import { newSecretKey } from "../src/lib/keys";
+import { newSecretKey, publicKeyOf } from "../src/lib/keys";
 import { Feed } from "../src/components/Feed";
 import { FakeRelay } from "./fakeRelay";
 
@@ -38,7 +38,8 @@ function send(relay: FakeRelay, posts: Event[], { eose = true } = {}) {
 
 const shownPosts = () =>
   [...document.querySelectorAll(".post-content")].map((element) => element.textContent);
-const sinceAskedFor = (relay: FakeRelay) => relay.subscriptions[0].filters.map((f) => f.since);
+const sinceAskedFor = (relay: FakeRelay) =>
+  relay.subscriptions[0].filters.filter((f) => !f.kinds?.includes(5)).map((f) => f.since);
 
 describe("Feed after a reconnect", () => {
   beforeEach(() => {
@@ -78,6 +79,7 @@ describe("Feed after a reconnect", () => {
     expect(first.subscriptions[0].filters).toEqual([
       { kinds: [1, 31922, 31923], "#t": ["quiz"], limit: 200 },
       { kinds: [0] },
+      { kinds: [5] },
     ]);
     send(first, [post("round one", NOW - 100)]);
 
@@ -88,6 +90,7 @@ describe("Feed after a reconnect", () => {
     expect(second.subscriptions[0].filters).toEqual([
       { kinds: [1, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], since: NOW - 160 },
+      { kinds: [5], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
     expect(shownPosts()).toEqual(["round two", "round one"]);
@@ -151,6 +154,66 @@ describe("Feed after a reconnect", () => {
     send(first, [post("quiz", NOW)]);
     rerender(feed(connectedRelay()));
     expect(screen.queryByText("Loading posts…")).not.toBeInTheDocument();
+  });
+
+  it("removes a post after its author's NIP-09 deletion event arrives", () => {
+    const relay = connectedRelay();
+    render(feed(relay));
+    const [subscription] = relay.subscriptions;
+    const notice = post("remove this", NOW - 10);
+    act(() => {
+      subscription.onevent(notice);
+      subscription.onevent({
+        ...post("", NOW),
+        id: "d".repeat(64),
+        kind: 5,
+        pubkey: "b".repeat(64),
+        tags: [["e", notice.id]],
+      });
+      subscription.oneose();
+    });
+    expect(screen.getByText("remove this")).toBeInTheDocument();
+    act(() => {
+      subscription.onevent({
+        ...post("", NOW),
+        id: "e".repeat(64),
+        kind: 5,
+        pubkey: notice.pubkey,
+        tags: [["e", notice.id]],
+      });
+      subscription.oneose();
+    });
+    expect(screen.queryByText("remove this")).not.toBeInTheDocument();
+  });
+
+  it("lets an author confirm and publish a kind-5 deletion", async () => {
+    const relay = connectedRelay();
+    const secret = newSecretKey();
+    const author = publicKeyOf(secret);
+    const notice = { ...post("delete my notice", NOW), pubkey: author };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ json: async () => ({ status: "unsupported" }) }),
+    );
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+    render(
+      <Feed
+        relay={relay as unknown as Relay}
+        handles={new Map()}
+        currentPubkey={author}
+        secretKey={secret}
+        connected
+      />,
+    );
+    const [subscription] = relay.subscriptions;
+    act(() => {
+      subscription.onevent(notice);
+      subscription.oneose();
+    });
+    await act(async () => fireEvent.click(screen.getByText("Delete")));
+    expect(relay.published[0].kind).toBe(5);
+    expect(relay.published[0].tags).toContainEqual(["e", notice.id]);
+    expect(screen.queryByText("delete my notice")).not.toBeInTheDocument();
   });
 });
 

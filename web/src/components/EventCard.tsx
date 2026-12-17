@@ -8,6 +8,7 @@ import {
 import { splitHashtags } from "../lib/hashtags";
 import { shortKey } from "../lib/keys";
 import { formatTime, type Profile } from "../lib/posts";
+import { TransparencyStatus } from "./TransparencyStatus";
 
 type Props = {
   event: CalendarEvent;
@@ -71,6 +72,11 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
         </header>
 
         <div className="event-card">
+          <TransparencyStatus
+            eventId={event.id}
+            createdAt={event.createdAt}
+            event={event.rawEvent}
+          />
           <div className="event-badge">
             {event.kind === 31922 ? "Whole-day event" : "Campus event"}
           </div>

@@ -29,6 +29,9 @@ class Settings:
     max_future_seconds: int = 15 * 60
     scheduled_max_horizon_seconds: int = 30 * 24 * 60 * 60
     scheduled_max_pending_per_author: int = 20
+    transparency_backdate_threshold_seconds: int = 300
+    transparency_checkpoint_seconds: int = 60
+    transparency_checkpoint_entries: int = 100
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
@@ -60,6 +63,22 @@ class Settings:
             scheduled_max_pending_per_author=int(
                 os.environ.get(
                     "CHAUPAL_SCHEDULED_MAX_PENDING", cls.scheduled_max_pending_per_author
+                )
+            ),
+            transparency_backdate_threshold_seconds=int(
+                os.getenv(
+                    "CHAUPAL_TRANSPARENCY_BACKDATE_SECONDS",
+                    cls.transparency_backdate_threshold_seconds,
+                )
+            ),
+            transparency_checkpoint_seconds=int(
+                os.getenv(
+                    "CHAUPAL_TRANSPARENCY_CHECKPOINT_SECONDS", cls.transparency_checkpoint_seconds
+                )
+            ),
+            transparency_checkpoint_entries=int(
+                os.getenv(
+                    "CHAUPAL_TRANSPARENCY_CHECKPOINT_ENTRIES", cls.transparency_checkpoint_entries
                 )
             ),
         )

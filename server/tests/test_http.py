@@ -284,3 +284,22 @@ def test_visibility_updates_only_reach_web_feeds(client, settings, store, member
         assert session.post(path, headers={"Authorization": token}).status_code == 200
         ws.send_json(["REQ", "ordinary", {"limit": 0}])
         assert ws.receive_json() == ["EOSE", "ordinary"]
+
+
+def test_transparency_endpoint_shows_first_seen_and_backdating_while_pending(
+    client, store, new_key
+):
+    secret = new_key()
+    profile = sign_event(secret, 0, "{}")
+    store.add_member(profile["pubkey"], "maths-dept", "department")
+    post = sign_event(secret, 1, "Schedule notice", created_at=int(time.time()) - 600)
+    store.add_event(post)
+
+    response = client.get(f"/api/transparency/{post['id']}")
+    assert response.status_code == 200
+    assert response.json()["status"] == "pending"
+    assert response.json()["timestamp_discrepancy"] is True
+    assert response.json()["entry"]["first_seen_at"] >= int(time.time()) - 3
+    assert response.json()["entry"]["created_at"] == post["created_at"]
+    assert client.get("/api/transparency/head").json() == {"status": "awaiting"}
+    assert client.get("/api/transparency/keys").json() == {"transitions": []}

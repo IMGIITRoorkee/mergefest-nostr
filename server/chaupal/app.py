@@ -7,6 +7,7 @@ Run it with:
 
 import asyncio
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 
@@ -35,6 +36,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         task = asyncio.create_task(scheduler.run())
         outbox_task = asyncio.create_task(relay.run_outbox(outbox_stop))
+        checkpoint_task = asyncio.create_task(checkpoint_loop(store, settings, outbox_stop))
         try:
             yield
         finally:
@@ -42,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             outbox_stop.set()
             await task
             await outbox_task
+            await checkpoint_task
             store.close()
 
     app = FastAPI(title="Chaupal", version=__version__, lifespan=lifespan)
@@ -76,6 +79,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             members = [member] if member else []
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
 
+    @app.get("/api/transparency/head")
+    async def transparency_head():
+        return store.latest_tree_head() or {"status": "awaiting"}
+
+    @app.get("/api/transparency/keys")
+    async def transparency_keys():
+        return {
+            "transitions": [
+                dict(row)
+                for row in store.db.execute(
+                    "SELECT old_key_id,new_key_id,new_public_key,timestamp,signature "
+                    "FROM signing_key_transitions ORDER BY timestamp"
+                )
+            ]
+        }
+
+    @app.get("/api/transparency/{event_id}")
+    async def transparency_proof(event_id: str):
+        proof = store.transparency_proof(event_id)
+        if proof is None:
+            legacy = store.db.execute(
+                "SELECT 1 FROM legacy_events WHERE event_id=?", (event_id,)
+            ).fetchone()
+            event = store.db.execute(
+                "SELECT pubkey,kind FROM events WHERE id=?", (event_id,)
+            ).fetchone()
+            member = store.member(event["pubkey"]) if event else None
+            if (
+                legacy
+                and event
+                and (
+                    event["kind"] != 1
+                    or member
+                    and member["role"] in ("club", "bhawan", "department")
+                )
+            ):
+                return {"status": "legacy"}
+            return {"status": "unsupported" if event else "missing"}
+        entry = proof.get("entry")
+        if (
+            entry
+            and entry["first_seen_at"] - entry["created_at"]
+            > settings.transparency_backdate_threshold_seconds
+        ):
+            proof["timestamp_discrepancy"] = True
+        else:
+            proof["timestamp_discrepancy"] = False
+        return proof
+
     @app.post("/api/scheduled")
     async def schedule_post(request: Request):
         pubkey, problem = pubkey_from_header(
@@ -90,9 +142,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         event = body.get("event") if isinstance(body, dict) else None
         publish_at = body.get("publish_at") if isinstance(body, dict) else None
         supersedes = body.get("supersedes") if isinstance(body, dict) else None
-        if not isinstance(event, dict) or isinstance(publish_at, bool) or not isinstance(publish_at, int):
+        if (
+            not isinstance(event, dict)
+            or isinstance(publish_at, bool)
+            or not isinstance(publish_at, int)
+        ):
             return JSONResponse({"error": "send event and integer publish_at"}, 400)
-        if supersedes is not None and (not isinstance(supersedes, str) or not HEX_64.fullmatch(supersedes)):
+        if supersedes is not None and (
+            not isinstance(supersedes, str) or not HEX_64.fullmatch(supersedes)
+        ):
             return JSONResponse({"error": "supersedes must be a 64-character event id"}, 400)
         if event.get("pubkey") != pubkey:
             return JSONResponse({"error": "authenticated key must match event author"}, 403)
@@ -107,26 +165,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not store.member(pubkey):
             return JSONResponse({"error": "only members can schedule posts"}, 403)
         try:
-            created = store.schedule_event(event, publish_at, now, settings.scheduled_max_pending_per_author, supersedes)
+            created = store.schedule_event(
+                event, publish_at, now, settings.scheduled_max_pending_per_author, supersedes
+            )
         except ValueError as error:
             return JSONResponse({"error": str(error)}, 409)
         return JSONResponse({"id": event["id"], "publish_at": publish_at}, 201 if created else 200)
 
     @app.get("/api/scheduled")
     async def scheduled_posts(request: Request):
-        pubkey, problem = pubkey_from_header(request.headers.get("authorization"), str(request.url), "GET")
+        pubkey, problem = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), "GET"
+        )
         if not pubkey:
             return JSONResponse({"error": problem}, 401)
         return {"scheduled": store.scheduled_events_for_author(pubkey)}
 
     @app.delete("/api/scheduled/{event_id}")
     async def cancel_scheduled(event_id: str, request: Request):
-        pubkey, problem = pubkey_from_header(request.headers.get("authorization"), str(request.url), "DELETE")
+        pubkey, problem = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), "DELETE"
+        )
         if not pubkey:
             return JSONResponse({"error": problem}, 401)
         status = store.cancel_schedule(event_id, pubkey, int(time.time()))
         if status in ("missing", "published", "rejected", "publishing"):
-            return JSONResponse({"error": "schedule not found or no longer cancellable"}, 404 if status == "missing" else 409)
+            return JSONResponse(
+                {"error": "schedule not found or no longer cancellable"},
+                404 if status == "missing" else 409,
+            )
         return {"status": status}
 
     @app.get("/api/members")
@@ -203,22 +270,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def reports():
         return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
 
-    async def change_visibility(post_id: str, hidden: bool):
-        if not store.set_hidden(post_id, hidden):
+    async def change_visibility(post_id: str, hidden: bool, request: Request):
+        actor, _ = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), request.method, exact_url=True
+        )
+        if not actor or actor not in settings.admins:
+            raise HTTPException(403, "admin access required")
+        if not store.set_hidden(post_id, hidden, actor):
             raise HTTPException(404, "post not found")
         await relay.visibility_changed()
         return {"id": post_id, "hidden": hidden}
 
     @admin.post("/posts/{post_id}/hide")
-    async def hide(post_id: str):
-        return await change_visibility(post_id, True)
+    async def hide(post_id: str, request: Request):
+        return await change_visibility(post_id, True, request)
 
     @admin.post("/posts/{post_id}/unhide")
-    async def unhide(post_id: str):
-        return await change_visibility(post_id, False)
+    async def unhide(post_id: str, request: Request):
+        return await change_visibility(post_id, False, request)
 
     app.include_router(admin)
     return app
+
+
+async def checkpoint_loop(store: Store, settings: Settings, stop: asyncio.Event) -> None:
+    """Publish signed tree heads after commits on a configurable time/entry cadence."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=5)
+            continue
+        except TimeoutError:
+            pass
+        seed = os.getenv("CHAUPAL_TRANSPARENCY_SIGNING_KEY")
+        if not seed:
+            continue
+        count = store.db.execute("SELECT count(*) FROM transparency_entries").fetchone()[0]
+        latest = store.latest_tree_head()
+        due_by_size = (
+            count - (latest["tree_size"] if latest else 0)
+            >= settings.transparency_checkpoint_entries
+        )
+        due_by_time = (
+            not latest
+            or int(time.time()) - latest["timestamp"] >= settings.transparency_checkpoint_seconds
+        )
+        if count and (due_by_size or due_by_time):
+            try:
+                store.save_tree_head(seed)
+            except (ValueError, ImportError):
+                # Keep serving posts if deployment secret/dependency configuration is wrong.
+                continue
 
 
 def relay_info(settings: Settings) -> dict:
@@ -227,7 +328,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 52, 98],
+        "supported_nips": [1, 5, 9, 11, 52, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,

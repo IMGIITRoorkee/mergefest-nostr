@@ -50,6 +50,30 @@ def test_duplicate_is_accepted_but_not_saved_twice(client, member_key, store):
     assert len(store.query([{}], 100)) == 1
 
 
+def test_nip09_deletes_only_authors_posts_and_refuses_resubmission(
+    client, member_key, new_key, store
+):
+    own_post = sign_event(member_key, 1, "own")
+    other_secret = new_key()
+    store.add_member(sign_event(other_secret, 0, "{}")["pubkey"], "another")
+    other_post = sign_event(other_secret, 1, "other")
+    assert store.add_event(own_post)
+    assert store.add_event(other_post)
+    deletion = sign_event(member_key, 5, "", [["e", own_post["id"]], ["e", other_post["id"]]])
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", deletion)
+        assert receive(ws) == ["OK", deletion["id"], True, ""]
+        send(ws, "EVENT", own_post)
+        assert receive(ws) == [
+            "OK",
+            own_post["id"],
+            False,
+            "invalid: event was deleted by its author",
+        ]
+    assert not store.has_event(own_post["id"])
+    assert store.has_event(other_post["id"])
+
+
 def test_req_returns_saved_events_newest_first_then_eose(client, member_key, store):
     old = sign_event(member_key, 1, "old", created_at=1000)
     new = sign_event(member_key, 1, "new", created_at=2000)
