@@ -112,17 +112,29 @@ export function Composer({
   const initial = initialEventFields(editingEvent);
   const [mode, setMode] = useState<"post" | "event">(initial.mode);
   const draftKey = draftStorageKey(publicKeyOf(secretKey));
-  const [text, setText] = useState(() => readDraft(draftKey));
+  const [text, setText] = useState(() => (reply ? "" : readDraft(draftKey)));
   const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
   if (loadedDraftKey !== draftKey) {
     // Switched accounts: show that account's draft, not the previous one's.
     setLoadedDraftKey(draftKey);
-    setText(readDraft(draftKey));
+    if (!reply) setText(readDraft(draftKey));
   }
 
+  // What this tab last saved or loaded. Another tab may have saved something newer since.
+  const savedRef = useRef("");
   useEffect(() => {
-    if (loadedDraftKey === draftKey) writeDraft(draftKey, text);
-  }, [draftKey, loadedDraftKey, text]);
+    // A reply is its own short-lived box: it neither loads nor overwrites the post draft.
+    if (reply || loadedDraftKey !== draftKey) return;
+    if (text) {
+      writeDraft(draftKey, text);
+    } else {
+      // Emptying the box removes the draft only if it is still the one this tab saved, so
+      // posting here never deletes a newer draft typed in another tab.
+      const stored = readDraft(draftKey);
+      if (stored === "" || stored === savedRef.current) writeDraft(draftKey, "");
+    }
+    savedRef.current = text;
+  }, [draftKey, loadedDraftKey, reply, text]);
 
   // Event fields (NIP-52)
   const [eventKind, setEventKind] = useState<CalendarKind>(initial.eventKind);
@@ -151,7 +163,8 @@ export function Composer({
 
   async function submitPost(e: FormEvent) {
     e.preventDefault();
-    const content = text.trim();
+    const submitted = text;
+    const content = submitted.trim();
     if (!content || !connected || sendingRef.current) return;
 
     sendingRef.current = true;
@@ -168,9 +181,9 @@ export function Composer({
         secretKey,
       );
       await relay.publish(event);
-      // Only forget the draft once the relay has accepted the post.
-      writeDraft(draftKey, "");
-      setText("");
+      // Only forget the draft once the relay has accepted the post, and only if the box still
+      // holds what was posted: text typed while waiting is a newer draft and stays.
+      setText((current) => (current === submitted ? "" : current));
       reply?.close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

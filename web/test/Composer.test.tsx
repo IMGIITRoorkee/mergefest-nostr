@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Relay } from "nostr-tools";
+import { finalizeEvent, type Relay } from "nostr-tools";
 import { Composer, draftStorageKey } from "../src/components/Composer";
 import { newSecretKey, publicKeyOf } from "../src/lib/keys";
 import { FakeRelay } from "./fakeRelay";
@@ -96,6 +96,72 @@ describe("Composer", () => {
       expect(await screen.findByText("blocked: rate limited")).toBeInTheDocument();
       expect(box).toHaveValue("Try again later");
       expect(localStorage.getItem(draftStorageKey(publicKeyOf(secretKey)))).toBe("Try again later");
+    });
+
+    // A relay whose publish stays pending until the test accepts it.
+    function slowRelay() {
+      const relay = new FakeRelay();
+      const original = relay.publish.bind(relay);
+      let accept: () => void = () => {};
+      relay.publish = (event) =>
+        new Promise<string>((resolve) => {
+          accept = () => void original(event).then(resolve);
+        });
+      return { relay, accept: () => act(async () => accept()) };
+    }
+
+    it("keeps text typed while the relay is still acknowledging a post", async () => {
+      const { relay, accept } = slowRelay();
+      const { user, secretKey, box } = setup(relay);
+      await user.type(box, "first");
+      await user.click(screen.getByRole("button", { name: "Post" }));
+      // The box is read-only while posting; a change event still must not lose text.
+      expect(box).toHaveAttribute("readonly");
+      fireEvent.change(box, { target: { value: "first and more" } });
+      await accept();
+      expect(relay.published.map((e) => e.content)).toEqual(["first"]);
+      expect(box).toHaveValue("first and more");
+      expect(localStorage.getItem(draftStorageKey(publicKeyOf(secretKey)))).toBe("first and more");
+    });
+
+    it("does not delete a newer draft saved by another tab", async () => {
+      const { relay, accept } = slowRelay();
+      const { user, secretKey, box } = setup(relay);
+      const key = draftStorageKey(publicKeyOf(secretKey));
+      await user.type(box, "posted here");
+      await user.click(screen.getByRole("button", { name: "Post" }));
+      localStorage.setItem(key, "newer draft from another tab");
+      await accept();
+      expect(relay.published.map((e) => e.content)).toEqual(["posted here"]);
+      expect(box).toHaveValue("");
+      expect(localStorage.getItem(key)).toBe("newer draft from another tab");
+    });
+
+    it("keeps a reply out of the post draft", async () => {
+      const user = userEvent.setup();
+      const secretKey = newSecretKey();
+      const key = draftStorageKey(publicKeyOf(secretKey));
+      localStorage.setItem(key, "my post draft");
+      const parent = finalizeEvent(
+        { kind: 1, created_at: 1, tags: [], content: "parent" },
+        newSecretKey(),
+      );
+      const relay = new FakeRelay();
+      render(
+        <Composer
+          relay={relay as unknown as Relay}
+          secretKey={secretKey}
+          connected
+          reply={{ parent, close: () => {} }}
+        />,
+      );
+      const box = screen.getByLabelText("New reply");
+      expect(box).toHaveValue("");
+      await user.type(box, "a reply");
+      expect(localStorage.getItem(key)).toBe("my post draft");
+      await user.click(screen.getByRole("button", { name: "Send reply" }));
+      expect(relay.published).toHaveLength(1);
+      expect(localStorage.getItem(key)).toBe("my post draft");
     });
 
     it("still works when storage throws", async () => {
