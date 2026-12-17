@@ -39,6 +39,16 @@ def test_all_tree_sizes_through_twenty_have_valid_proofs():
                 )
 
 
+def test_empty_tree_consistency_proofs_reject_malformed_values():
+    empty = MerkleTree()
+    populated = MerkleTree(["first"])
+    assert MerkleTree.verify_consistency(0, 0, empty.root, empty.root, [])
+    assert not MerkleTree.verify_consistency(0, 0, empty.root, populated.root, [])
+    assert MerkleTree.verify_consistency(0, 1, empty.root, populated.root, [])
+    assert not MerkleTree.verify_consistency(0, 1, empty.root, populated.root, ["00" * 32])
+    assert not MerkleTree.verify_consistency(0, 1, "11" * 32, populated.root, [])
+
+
 def test_non_power_of_two_and_incremental_append():
     tree = MerkleTree()
     for i in range(13):

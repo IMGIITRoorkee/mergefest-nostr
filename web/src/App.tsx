@@ -4,15 +4,17 @@ import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import { ScheduledPosts } from "./components/ScheduledPosts";
+import type { CalendarEvent } from "./lib/events";
 import { useHandles } from "./lib/handles";
-import { parseCalendarEvent } from "./lib/events";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
 import type { ScheduledPost } from "./lib/scheduled";
 
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
-  const [editing, setEditing] = useState<ScheduledPost | null>(null);
+  const [editingScheduled, setEditingScheduled] = useState<ScheduledPost | null>(null);
+  const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [scheduledPostsVersion, setScheduledPostsVersion] = useState(0);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
 
@@ -56,12 +58,17 @@ export default function App() {
         {secretKey ? (
           relay && (
             <Composer
-              key={editing?.id ?? "new"}
+              key={editingScheduled?.id ?? editingEvent?.id ?? "new"}
               relay={relay}
               secretKey={secretKey}
               connected={status === "connected"}
-              editingEvent={editing ? parseCalendarEvent(editing.event) : null}
-              onCancelEdit={() => setEditing(null)}
+              editingEvent={editingEvent}
+              onCancelEdit={() => setEditingEvent(null)}
+              editingScheduled={editingScheduled}
+              onScheduleSaved={() => {
+                setEditingScheduled(null);
+                setScheduledPostsVersion((version) => version + 1);
+              }}
             />
           )
         ) : (
@@ -74,10 +81,15 @@ export default function App() {
             currentPubkey={pubkey}
             secretKey={secretKey}
             connected={status === "connected"}
+            onEditEvent={setEditingEvent}
           />
         )}
         {secretKey && (
-          <ScheduledPosts secretKey={secretKey} onEdit={setEditing} refreshVersion={0} />
+          <ScheduledPosts
+            secretKey={secretKey}
+            onEdit={setEditingScheduled}
+            refreshVersion={scheduledPostsVersion}
+          />
         )}
       </main>
     </div>

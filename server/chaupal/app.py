@@ -8,6 +8,7 @@ Run it with:
 import asyncio
 import json
 import os
+import subprocess
 import time
 from contextlib import asynccontextmanager
 
@@ -317,7 +318,7 @@ async def checkpoint_loop(store: Store, settings: Settings, stop: asyncio.Event)
         if count and (due_by_size or due_by_time):
             try:
                 store.save_tree_head(seed)
-            except (ValueError, ImportError):
+            except (ValueError, ImportError, OSError, subprocess.SubprocessError):
                 # Keep serving posts if deployment secret/dependency configuration is wrong.
                 continue
 

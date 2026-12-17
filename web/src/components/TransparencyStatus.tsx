@@ -39,6 +39,7 @@ function stable(value: unknown): string {
 }
 
 function fromHex(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(hex)) return new Uint8Array();
   return Uint8Array.from(hex.match(/.{2}/g) ?? [], (byte) => Number.parseInt(byte, 16));
 }
 
@@ -60,29 +61,42 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
   if (
     !proof.entry ||
     proof.index === undefined ||
-    !proof.tree_size ||
+    proof.tree_size === undefined ||
     !proof.root ||
     !proof.proof ||
     !proof.checkpoint
   )
     return false;
-  if (event) {
-    if (event.id !== proof.entry.event_id) return false;
-    const canonicalEvent = {
-      id: event.id,
-      pubkey: event.pubkey,
-      created_at: event.created_at,
-      kind: event.kind,
-      tags: event.tags,
-      content: event.content,
-      sig: event.sig,
-    };
-    const commitment = Array.from(
-      await sha256(new TextEncoder().encode(stable(canonicalEvent))),
-      (byte) => byte.toString(16).padStart(2, "0"),
-    ).join("");
-    if (commitment !== proof.entry.event_commitment) return false;
-  }
+  if (
+    !event ||
+    proof.index < 0 ||
+    proof.index >= proof.tree_size ||
+    proof.checkpoint.tree_size !== proof.tree_size ||
+    !Number.isSafeInteger(proof.index) ||
+    !Number.isSafeInteger(proof.tree_size) ||
+    !Number.isSafeInteger(proof.checkpoint.timestamp) ||
+    proof.checkpoint.root_hash !== proof.root ||
+    !/^[0-9a-f]{64}$/i.test(proof.root) ||
+    !/^[0-9a-f]{64}$/i.test(proof.checkpoint.public_key) ||
+    !/^[0-9a-f]{128}$/i.test(proof.checkpoint.signature) ||
+    !/^[0-9a-f]{64}$/i.test(proof.checkpoint.key_id)
+  )
+    return false;
+  if (event.id !== proof.entry.event_id) return false;
+  const canonicalEvent = {
+    id: event.id,
+    pubkey: event.pubkey,
+    created_at: event.created_at,
+    kind: event.kind,
+    tags: event.tags,
+    content: event.content,
+    sig: event.sig,
+  };
+  const commitment = Array.from(
+    await sha256(new TextEncoder().encode(stable(canonicalEvent))),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  if (commitment !== proof.entry.event_commitment) return false;
   let hash = await sha256(
     concat(new Uint8Array([0]), new TextEncoder().encode(stable(proof.entry))),
   );
@@ -107,6 +121,11 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
     proof.checkpoint.root_hash !== proof.root
   )
     return false;
+  const publicKey = fromHex(proof.checkpoint.public_key);
+  const keyId = Array.from(await sha256(publicKey), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  if (keyId !== proof.checkpoint.key_id.toLowerCase()) return false;
   const payload = new TextEncoder().encode(
     stable({
       version: 1,
@@ -117,7 +136,7 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
   );
   const key = await crypto.subtle.importKey(
     "raw",
-    fromHex(proof.checkpoint.public_key) as BufferSource,
+    publicKey as BufferSource,
     { name: "Ed25519" },
     false,
     ["verify"],

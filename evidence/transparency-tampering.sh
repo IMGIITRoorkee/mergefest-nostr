@@ -27,16 +27,9 @@ echo '$ python -m chaupal.transparency audit'
 "$python_bin" -m chaupal.transparency audit
 echo '$ python -m chaupal.transparency checkpoint save'
 "$python_bin" -m chaupal.transparency checkpoint save
-echo '$ sqlite3 relay.db "DELETE FROM events WHERE kind=1"  # simulated with Python sqlite3'
-"$python_bin" - <<'PY'
-import os
-import sqlite3
-
-db = sqlite3.connect(os.environ["CHAUPAL_DB"])
-db.execute("DELETE FROM events WHERE kind=1")
-db.commit()
-print("SQL DELETE completed; transparency_entries was not changed.")
-PY
+printf '%s\n' '$ sqlite3 "$CHAUPAL_DB" '\''DELETE FROM events WHERE kind=1;'\'''
+sqlite3 "$CHAUPAL_DB" 'DELETE FROM events WHERE kind=1;'
+echo 'SQL DELETE completed; transparency_entries was not changed.'
 echo '$ python -m chaupal.transparency audit'
 if "$python_bin" -m chaupal.transparency audit; then
   echo 'ERROR expected audit to report the missing database event'
@@ -47,16 +40,9 @@ fi
 echo '$ python -m chaupal.transparency checkpoint verify'
 "$python_bin" -m chaupal.transparency checkpoint verify
 echo 'The DB row is missing, but the signed log is unchanged; checkpoint verification passes.'
-echo '$ sqlite3 relay.db "UPDATE transparency_entries SET entry_json=entry_json||\"x\""  # simulated with Python sqlite3'
-"$python_bin" - <<'PY'
-import os
-import sqlite3
-
-db = sqlite3.connect(os.environ["CHAUPAL_DB"])
-db.execute("UPDATE transparency_entries SET entry_json=entry_json || 'x'")
-db.commit()
-print("SQL UPDATE altered the committed log leaf.")
-PY
+printf '%s\n' '$ sqlite3 "$CHAUPAL_DB" '\''UPDATE transparency_entries SET entry_json=entry_json || "x";'\'''
+sqlite3 "$CHAUPAL_DB" 'UPDATE transparency_entries SET entry_json=entry_json || "x";'
+echo 'SQL UPDATE altered the committed log leaf.'
 echo '$ python -m chaupal.transparency checkpoint verify'
 if "$python_bin" -m chaupal.transparency checkpoint verify; then
   echo 'ERROR expected checkpoint verification to detect log tampering'

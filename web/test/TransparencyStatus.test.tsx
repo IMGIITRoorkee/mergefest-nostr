@@ -66,7 +66,7 @@ describe("transparency status", () => {
             tree_size: 1,
             root_hash: root,
             timestamp: 1_700_000_002,
-            key_id: "key-id",
+            key_id: "aa".repeat(32),
             public_key: "11".repeat(32),
             signature: "22".repeat(64),
           },
@@ -90,5 +90,58 @@ describe("transparency status", () => {
     );
     expect(await screen.findByText("Included in relay's public log")).toBeInTheDocument();
     expect(screen.getByText(/Signed checkpoint:/)).toBeInTheDocument();
+  });
+
+  it("rejects a checkpoint key id that does not fingerprint its public key", async () => {
+    const root = "aa".repeat(32);
+    vi.stubGlobal("crypto", {
+      subtle: {
+        digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(0xaa).buffer),
+        importKey: vi.fn(),
+        verify: vi.fn(),
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        json: async () => ({
+          status: "included",
+          entry: {
+            event_id: "event-id",
+            event_commitment: root,
+            first_seen_at: 1_700_000_001,
+            created_at: 1_700_000_000,
+          },
+          index: 0,
+          tree_size: 1,
+          root,
+          proof: [],
+          checkpoint: {
+            tree_size: 1,
+            root_hash: root,
+            timestamp: 1_700_000_002,
+            key_id: "bb".repeat(32),
+            public_key: "11".repeat(32),
+            signature: "22".repeat(64),
+          },
+        }),
+      }),
+    );
+    render(
+      <TransparencyStatus
+        eventId="event-id"
+        createdAt={1_700_000_000}
+        event={{
+          id: "event-id",
+          pubkey: "33".repeat(32),
+          created_at: 1_700_000_000,
+          kind: 1,
+          tags: [],
+          content: "notice",
+          sig: "44".repeat(64),
+        }}
+      />,
+    );
+    expect(await screen.findByText("Log proof could not be verified")).toBeInTheDocument();
   });
 });

@@ -246,13 +246,32 @@ class MerkleTree:
     entries: list[bytes]
 
     def __init__(self, entries=()):
-        self.entries = [_bytes(entry) for entry in entries]
-        self._hashes = [leaf_hash(e) for e in self.entries]
+        self.entries = []
+        self._hashes = []
+        self._frontier: list[bytes | None] = []
+        for entry in entries:
+            self.append(entry)
 
     def append(self, entry: bytes | str | dict) -> int:
-        self.entries.append(_bytes(entry))
-        self._hashes.append(leaf_hash(self.entries[-1]))
-        return len(self._hashes) - 1
+        encoded = _bytes(entry)
+        index = len(self._hashes)
+        node = leaf_hash(encoded)
+        self.entries.append(encoded)
+        self._hashes.append(node)
+        occupied = index
+        level = 0
+        while occupied & 1:
+            left = self._frontier[level]
+            assert left is not None
+            node = node_hash(left, node)
+            self._frontier[level] = None
+            occupied >>= 1
+            level += 1
+        if level == len(self._frontier):
+            self._frontier.append(node)
+        else:
+            self._frontier[level] = node
+        return index
 
     @property
     def size(self) -> int:
@@ -260,7 +279,11 @@ class MerkleTree:
 
     @property
     def root_hash(self) -> bytes:
-        return _root(self._hashes)
+        root = None
+        for node in self._frontier:
+            if node is not None:
+                root = node if root is None else node_hash(node, root)
+        return root if root is not None else hashlib.sha256(b"").digest()
 
     @property
     def root(self) -> str:
@@ -342,7 +365,9 @@ class MerkleTree:
             ):
                 return False
             if old_size == 0:
-                return old == hashlib.sha256(b"").digest()
+                if old != hashlib.sha256(b"").digest() or p:
+                    return False
+                return new == old if new_size == 0 else True
             if old_size == new_size:
                 return not p and old == new
             fn, sn = old_size - 1, new_size - 1
