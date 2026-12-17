@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
@@ -12,13 +13,32 @@ type Props = {
   handle?: string;
 };
 
+function validHttpsUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function Post({ event, profile, handle, children, context }: Props) {
   const name = profile?.name || handle || shortKey(event.pubkey);
+  const picture = validHttpsUrl(profile?.picture);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showPicture = picture !== undefined && picture !== failedUrl;
 
   return (
     <article className="post">
       <div className="avatar" aria-hidden="true">
-        {name.charAt(0).toUpperCase()}
+        {showPicture ? (
+          <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
+        ) : (
+          name.charAt(0).toUpperCase()
+        )}
       </div>
       <div className="post-body">
         <header className="post-header">
