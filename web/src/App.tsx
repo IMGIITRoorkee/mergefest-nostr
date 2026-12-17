@@ -1,14 +1,22 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
+import { FollowingFeed } from "./components/FollowingFeed";
 import { Join } from "./components/Join";
+import { RelaySettings } from "./components/RelaySettings";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
+import { publishToRelays, useMyRelays } from "./lib/myRelays";
+import { RelayPool } from "./lib/pool";
 import { RELAY_URL, useRelay } from "./lib/relay";
+import { normalizeRelayUrl, readRelays, writeRelays } from "./lib/relayList";
+
+const OUR_URL = normalizeRelayUrl(RELAY_URL) ?? RELAY_URL;
 
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
@@ -18,8 +26,30 @@ export default function App() {
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
+  const [pool] = useState(() => new RelayPool());
+  const [view, setView] = useState<"campus" | "following" | "relays">("campus");
+
+  // The pool shares our relay's connection instead of opening a second one.
+  useEffect(() => pool.setMain(OUR_URL, relay), [pool, relay]);
+  useEffect(() => () => pool.closeAll(), [pool]);
 
   const pubkey = secretKey ? publicKeyOf(secretKey) : null;
+  const myRelays = useMyRelays(pool, OUR_URL, pubkey);
+  const myWriteRelays = writeRelays(myRelays.relays);
+  const myReadRelays = readRelays(myRelays.relays);
+  // With other write relays, posting still works while our relay is down.
+  const canPost = status === "connected" || myWriteRelays.length > 1;
+
+  /** Posts go to all your write relays; this resolves as soon as one of them accepts. */
+  function publishPost(event: Event) {
+    return publishToRelays(pool, myWriteRelays, event);
+  }
+
+  function retry(event: Event, urls: string[]) {
+    publishToRelays(pool, urls, event).catch(() => {
+      // The status under the post already says which relays failed.
+    });
+  }
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
   const myRole = pubkey ? roles.get(pubkey) : undefined;
   const allowEvents = canHostEvents(myRole);
@@ -59,6 +89,13 @@ export default function App() {
             >
               {editingProfile ? "Close profile" : "Edit profile"}
             </button>
+            <button
+              type="button"
+              className="link"
+              onClick={() => setView((v) => (v === "relays" ? "campus" : "relays"))}
+            >
+              Relays
+            </button>
             <button type="button" className="link" onClick={logOut}>
               Log out
             </button>
@@ -82,27 +119,70 @@ export default function App() {
                     onClose={() => setEditingProfile(false)}
                   />
                 )}
-                <Composer
-                  key={editingEvent ? editingEvent.id : "new"}
-                  relay={relay}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  canCreateEvents={allowEvents}
-                  editingEvent={editingEvent}
-                  onCancelEdit={() => setEditingEvent(null)}
-                />
-                <Feed
-                  relay={relay}
-                  handles={handles}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  currentPubkey={pubkey}
-                  canCreateEvents={allowEvents}
-                  onEditEvent={(ev) => {
-                    setEditingEvent(ev);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                />
+                {view === "relays" ? (
+                  <RelaySettings
+                    relays={myRelays.relays}
+                    ourUrl={OUR_URL}
+                    onSave={(entries) => myRelays.save(entries, secretKey)}
+                    onClose={() => setView("campus")}
+                  />
+                ) : (
+                  <>
+                    <Composer
+                      key={editingEvent ? editingEvent.id : "new"}
+                      relay={relay}
+                      secretKey={secretKey}
+                      connected={canPost}
+                      publishPost={publishPost}
+                      canCreateEvents={allowEvents}
+                      editingEvent={editingEvent}
+                      onCancelEdit={() => setEditingEvent(null)}
+                    />
+                    <nav className="feed-tabs" aria-label="Feeds">
+                      <button
+                        type="button"
+                        className={view === "campus" ? "tab active" : "tab"}
+                        aria-pressed={view === "campus"}
+                        onClick={() => setView("campus")}
+                      >
+                        Campus
+                      </button>
+                      <button
+                        type="button"
+                        className={view === "following" ? "tab active" : "tab"}
+                        aria-pressed={view === "following"}
+                        onClick={() => setView("following")}
+                      >
+                        Following
+                      </button>
+                    </nav>
+                    {view === "following" && pubkey ? (
+                      <FollowingFeed
+                        pool={pool}
+                        ourUrl={OUR_URL}
+                        pubkey={pubkey}
+                        readRelays={myReadRelays}
+                        handles={handles}
+                        onRetry={retry}
+                      />
+                    ) : (
+                      <Feed
+                        relay={relay}
+                        handles={handles}
+                        secretKey={secretKey}
+                        connected={canPost}
+                        publishPost={publishPost}
+                        onRetry={retry}
+                        currentPubkey={pubkey}
+                        canCreateEvents={allowEvents}
+                        onEditEvent={(ev) => {
+                          setEditingEvent(ev);
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                      />
+                    )}
+                  </>
+                )}
               </>
             )}
           </Admin>

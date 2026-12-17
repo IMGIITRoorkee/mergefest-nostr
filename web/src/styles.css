@@ -540,3 +540,87 @@ button.link.report {
   font-size: 0.85rem;
   padding: 6px 0;
 }
+
+.relay-status {
+  margin-top: 8px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.relay-status summary {
+  cursor: pointer;
+}
+
+.relay-status ul,
+.relay-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.relay-status li {
+  overflow-wrap: anywhere;
+}
+
+.relay-accepted span {
+  color: var(--tick);
+}
+
+.relay-refused span,
+.relay-offline span,
+.relay-timeout span {
+  color: var(--error);
+}
+
+.relay-settings h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.relay-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.relay-list code {
+  overflow-wrap: anywhere;
+}
+
+.relay-controls {
+  display: inline-flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.relay-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.relay-add input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+}
+
+.feed-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.post-via {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
