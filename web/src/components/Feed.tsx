@@ -8,7 +8,8 @@ import {
   upsertFeedItem,
   type CalendarEvent,
 } from "../lib/events";
-import type { Handles } from "../lib/handles";
+import { sanitizeProfile } from "../lib/displayName";
+import type { Handles, Roles } from "../lib/handles";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
@@ -35,6 +36,7 @@ function readHiddenLikes(): Set<string> {
 type Props = {
   relay: Relay;
   handles: Handles;
+  roles?: Roles;
   currentPubkey?: string | null;
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
@@ -175,6 +177,7 @@ export function Feed(props: Props) {
 function PostList({
   relay,
   handles,
+  roles,
   currentPubkey,
   canCreateEvents,
   onEditEvent,
@@ -422,7 +425,7 @@ function PostList({
             <EventCard
               key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
               event={calendarEvent}
-              profile={profiles[event.pubkey]}
+              profile={sanitizeProfile(event.pubkey, profiles[event.pubkey], handles, profiles, roles)}
               handle={handles.get(event.pubkey)}
               canEdit={canEdit}
               onEdit={onEditEvent}
@@ -437,7 +440,7 @@ function PostList({
         return rows.map(({ event, depth, parent, missing }) => {
           const author =
             parent &&
-            (profiles[parent.pubkey]?.name ||
+            (sanitizeProfile(parent.pubkey, profiles[parent.pubkey], handles, profiles, roles)?.name ||
               handles.get(parent.pubkey) ||
               shortKey(parent.pubkey));
           const raw = countLikes(allLikes, event.id, viewerPubkey);
@@ -453,7 +456,7 @@ function PostList({
             >
               <Post
                 event={event}
-                profile={profiles[event.pubkey]}
+                profile={sanitizeProfile(event.pubkey, profiles[event.pubkey], handles, profiles, roles)}
                 handle={handles.get(event.pubkey)}
                 likeCount={likeCount}
                 likedByMe={likedByMe}

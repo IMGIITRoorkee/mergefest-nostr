@@ -13,7 +13,7 @@ import sqlite3
 import time
 
 from .filters import matches
-from .handles import lookalike
+from .handles import display_name_problem, lookalike
 
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
@@ -387,6 +387,43 @@ class Store:
                 (pubkey, handle, role, int(time.time())),
             )
 
+
+    def protected_display_names(self, exclude_pubkey: str | None = None) -> list[str]:
+        """Reserved handles, official handles, and official current profile names."""
+        names: list[str] = [
+            row["handle"]
+            for row in self.db.execute("SELECT handle FROM reserved_handles")
+        ]
+        if exclude_pubkey:
+            official_rows = self.db.execute(
+                "SELECT pubkey, handle FROM members "
+                "WHERE role IN ('club', 'bhawan', 'department') AND pubkey != ?",
+                (exclude_pubkey,),
+            ).fetchall()
+        else:
+            official_rows = self.db.execute(
+                "SELECT pubkey, handle FROM members "
+                "WHERE role IN ('club', 'bhawan', 'department')"
+            ).fetchall()
+        for row in official_rows:
+            names.append(row["handle"])
+            profile_row = self.db.execute(
+                "SELECT raw FROM events WHERE pubkey = ? AND kind = 0 "
+                "ORDER BY created_at DESC, id ASC LIMIT 1",
+                (row["pubkey"],),
+            ).fetchone()
+            if profile_row:
+                try:
+                    data = json.loads(profile_row["raw"])
+                    content = json.loads(data.get("content", "{}"))
+                    if isinstance(content, dict) and isinstance(content.get("name"), str):
+                        names.append(content["name"])
+                except (ValueError, TypeError):
+                    pass
+        return names
+
+    def check_profile_name(self, pubkey: str, name: str) -> str | None:
+        return display_name_problem(name, self.protected_display_names(exclude_pubkey=pubkey))
     def _check_protected_handle(self, handle: str) -> None:
         rows = self.db.execute(
             "SELECT handle FROM reserved_handles UNION "
