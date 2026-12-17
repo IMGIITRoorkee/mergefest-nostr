@@ -3,10 +3,12 @@
 Client to relay:
     ["EVENT", <event>]                 publish this event
     ["REQ", <sub id>, <filter>, ...]   send me matching events, then keep sending new ones
+    ["COUNT", <query id>, <filter>, ...]   count matching events once (NIP-45)
     ["CLOSE", <sub id>]                stop that subscription
 
 Relay to client:
     ["EVENT", <sub id>, <event>]       an event for one of your subscriptions
+    ["COUNT", <query id>, {"count": n}]   the number of distinct matching events
     ["EOSE", <sub id>]                 those were all the saved events; new ones follow
     ["OK", <event id>, <true|false>, <message>]   whether your EVENT was accepted
     ["CLOSED", <sub id>, <message>]    the relay ended your subscription
@@ -15,6 +17,7 @@ Relay to client:
 
 import json
 import secrets
+import sqlite3
 
 from fastapi import WebSocket, WebSocketDisconnect
 
@@ -79,6 +82,8 @@ class Relay:
         kind = message[0]
         if kind == "EVENT" and len(message) == 2:
             await self.on_event(client, message[1])
+        elif kind == "COUNT":
+            await self.on_count(client, message[1] if len(message) > 1 else "", message[2:])
         elif kind == "REQ" and len(message) >= 3:
             await self.on_req(client, message[1], message[2:])
         elif kind == "CLOSE" and len(message) == 2:
@@ -122,6 +127,29 @@ class Relay:
         await client.send("OK", event_id, True, "")
         if event["kind"] != REPORT_KIND:
             await self.broadcast(event)
+
+    async def on_count(self, client: Client, query_id: object, filters: list) -> None:
+        # A count is a one-shot request, independent of live subscriptions.
+        if not isinstance(query_id, str) or not 1 <= len(query_id) <= 64:
+            label = query_id if isinstance(query_id, str) else ""
+            await client.send("CLOSED", label, "invalid: query id must be 1 to 64 characters")
+            return
+        if not filters:
+            await client.send("CLOSED", query_id, "invalid: expected at least one filter")
+            return
+        for filter_ in filters:
+            problem = check_filter(filter_)
+            if problem:
+                await client.send("CLOSED", query_id, f"invalid: {problem}")
+                return
+        try:
+            count = self.store.count(filters)
+        except TimeoutError:
+            await client.send("CLOSED", query_id, "error: count timed out")
+        except (sqlite3.Error, OverflowError, ValueError):
+            await client.send("CLOSED", query_id, "error: could not execute count")
+        else:
+            await client.send("COUNT", query_id, {"count": count})
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
