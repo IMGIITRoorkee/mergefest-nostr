@@ -1,0 +1,115 @@
+import json
+import random
+import sqlite3
+
+import pytest
+
+from chaupal.filters import check_filter, matches
+from chaupal.store import Store
+
+
+def note(i, tags, kind=1):
+    return {"id": f"{i:064x}", "pubkey": "a" * 64, "created_at": i, "kind": kind, "tags": tags}
+
+
+def test_tag_semantics_and_limit(store):
+    older = note(1, [["e", "x"], ["E", "Z"]])
+    newer = note(2, [["e", "x", "ignored"], ["e", "x"], ["e", "y"], ["E", "Z"]])
+    for event in (older, newer, note(3, [[], ["e"], ["emoji", "x"], ["é", "x"]])):
+        store.add_event(event)
+    assert store.db.execute("SELECT count(*) FROM event_tags").fetchone()[0] == 5
+    assert check_filter({"#é": ["x"]})
+    assert store.query([{"#e": ["x", "y"], "#E": ["Z"]}], 2) == [newer, older]
+    assert store.query([{"#e": ["ignored"]}, {"#E": ["x"]}, {"#e": []}], 10) == []
+    assert store.query([{"#e": ["x"], "limit": 0}], 10) == []
+    assert store.query([{"#e": ["x"]}], 1) == [newer]
+    store.set_hidden(newer["id"], True)
+    assert store.query([{"#e": ["x"]}], 1) == [older]
+
+
+def test_matches_random_filters(store):
+    rng = random.Random(33)
+    letters = ["t", "e", "E", "p"]
+    values = ["quiz", "club", "", "a'b", "📢"]
+    events = []
+    for i in range(3000):
+        tags = [[rng.choice(letters), rng.choice(values)] for _ in range(rng.randrange(6))]
+        event = note(i, tags, rng.choice([1, 7]))
+        event["pubkey"] = f"{rng.randrange(6):064x}"
+        store.add_event(event)
+        events.append(event)
+    for _ in range(2000):
+        f = {
+            k: rng.sample(values, rng.randrange(4))
+            for k in rng.sample(["#" + letter for letter in letters], rng.randint(1, 3))
+        }
+        if rng.random() < 0.5:
+            f["since"] = rng.randrange(3000)
+        if rng.random() < 0.5:
+            f["kinds"] = [rng.choice([1, 7])]
+        if rng.random() < 0.5:
+            f["authors"] = [rng.choice(events)["pubkey"]]
+        limit = rng.choice([0, 5, 3000])
+        expected = [event for event in reversed(events) if matches(f, event)]
+        assert store.query([f], limit) == expected[:limit], f
+
+
+def test_replacement_rejection_removal_and_ephemeral_events(store):
+    old = note(1, [["t", "old"]], 3)
+    new = note(2, [["t", "new"]], 3)
+    assert store.add_event(old)
+    assert store.add_event(new)
+    assert not store.add_event(old)
+    assert not store.add_event(new)
+    assert store.add_event(note(3, [["t", "old"]], 20000))
+    assert not store.query([{"#t": ["old"]}], 10)
+    assert store.query([{"#t": ["new"]}], 10) == [new]
+    store.db.execute("DELETE FROM events WHERE id = ?", (new["id"],))
+    assert not store.db.execute("SELECT * FROM event_tags").fetchall()
+
+
+def test_backfill_rolls_back_then_retries(tmp_path, monkeypatch):
+    path = str(tmp_path / "existing.db")
+    events = [note(i, [["t", "quiz"]]) for i in range(4)]
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE events (id TEXT PRIMARY KEY, pubkey, created_at, kind, raw, replacement_key)"
+    )
+    db.execute("PRAGMA user_version = 1")
+    for event in events:
+        db.execute(
+            "INSERT INTO events VALUES (:id, :pubkey, :created_at, :kind, :raw, NULL)",
+            {**event, "raw": json.dumps(event)},
+        )
+    db.commit()
+    db.close()
+
+    insert = Store._insert_tags
+
+    def interrupt(self, event):
+        insert(self, event)
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "_insert_tags", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            Store(path)
+    db = sqlite3.connect(path)
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='event_tags'").fetchone()
+    db.close()
+
+    for _ in range(2):
+        store = Store(path)
+        assert store.query([{"#t": ["quiz"]}], 10) == events[::-1]
+        store.close()
+
+
+def test_tag_query_uses_index(store):
+    sql = []
+    store.db.set_trace_callback(sql.append)
+    store.query([{"#t": ["quiz"]}], 500)
+    store.db.set_trace_callback(None)
+    plan = [r[3] for r in store.db.execute("EXPLAIN QUERY PLAN " + sql[0])]
+    assert any("tags_lookup" in step for step in plan), plan
+    assert not any("SCAN events" in step for step in plan), plan
