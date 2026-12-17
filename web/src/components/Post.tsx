@@ -7,6 +7,7 @@ import { splitHashtags } from "../lib/hashtags";
 type Props = {
   event: Event;
   children?: React.ReactNode;
+  context?: string;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
@@ -21,6 +22,7 @@ export function Post({
   profile,
   handle,
   children,
+  context,
   likeCount = 0,
   likedByMe = false,
   canLike = false,
@@ -65,6 +67,7 @@ export function Post({
             {formatTime(event.created_at)}
           </time>
         </header>
+        {context && <div className="reply-context">{context}</div>}
         <p className="post-content">
           {splitHashtags(event.content).map(({ text, tag }, index) =>
             tag ? (
@@ -90,9 +93,9 @@ export function Post({
             </span>
             <span>{likeCount}</span>
           </button>
+          {children}
           {likeError && <span className="error">{likeError}</span>}
         </footer>
-        {children}
       </div>
     </article>
   );

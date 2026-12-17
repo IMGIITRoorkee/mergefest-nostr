@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { finalizeEvent, type Relay } from "nostr-tools";
+import { finalizeEvent, type Event, type Relay } from "nostr-tools";
 import {
   addDaysToIsoDate,
   istDateTimeToUnix,
@@ -9,12 +9,14 @@ import {
   type CalendarKind,
 } from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
+import { replyTags } from "../lib/threads";
 
 type Props = {
   relay: Relay;
   secretKey: Uint8Array;
   /** Whether the relay is connected. Without it you can write, but not post. */
   connected: boolean;
+  reply?: { parent: Event; close: () => void };
   canCreateEvents?: boolean;
   editingEvent?: CalendarEvent | null;
   onCancelEdit?: () => void;
@@ -78,6 +80,7 @@ export function Composer({
   relay,
   secretKey,
   connected,
+  reply,
   canCreateEvents = false,
   editingEvent = null,
   onCancelEdit,
@@ -112,17 +115,23 @@ export function Composer({
   async function submitPost(e: FormEvent) {
     e.preventDefault();
     const content = text.trim();
-    if (!content || !connected) return;
+    if (sending || !content || !connected) return;
 
     setSending(true);
     setError("");
     try {
       const event = finalizeEvent(
-        { kind: 1, created_at: Math.floor(Date.now() / 1000), tags: hashtagTags(content), content },
+        {
+          kind: 1,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content)],
+          content,
+        },
         secretKey,
       );
       await relay.publish(event);
       setText("");
+      reply?.close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -253,8 +262,9 @@ export function Composer({
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="What's happening on campus?"
-            aria-label="New post"
+            placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
+            aria-label={reply ? "New reply" : "New post"}
+            readOnly={sending}
             rows={3}
           />
           {!connected && (
@@ -264,8 +274,13 @@ export function Composer({
           )}
           <div className="composer-footer">
             {error && <p className="error">{error}</p>}
+            {reply && (
+              <button type="button" className="link" disabled={sending} onClick={reply.close}>
+                Cancel
+              </button>
+            )}
             <button type="submit" disabled={sending || !connected || !text.trim()}>
-              {sending ? "Posting…" : "Post"}
+              {sending ? "Posting…" : reply ? "Send reply" : "Post"}
             </button>
           </div>
         </form>

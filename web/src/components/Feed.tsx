@@ -8,8 +8,10 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import type { Handles } from "../lib/handles";
-import { publicKeyOf } from "../lib/keys";
+import { groupThreads } from "../lib/threads";
+import { publicKeyOf, shortKey } from "../lib/keys";
 import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import { Composer } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
@@ -36,11 +38,12 @@ type Props = {
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
+  connected?: boolean;
 };
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
-// fine, because addPost skips the ones it has.
+// fine, because upsertFeedItem skips the ones it has.
 const OVERLAP_SECONDS = 60;
 
 // nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
@@ -96,10 +99,12 @@ function PostList({
   canCreateEvents,
   onEditEvent,
   secretKey,
+  connected,
   tag,
   refresh,
 }: Props & { tag: string; refresh: () => void }) {
   const [items, setItems] = useState<Event[]>([]);
+  const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
   const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
@@ -248,6 +253,15 @@ function PostList({
     });
   }
 
+  function toggleThread(id: string) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   async function toggleLike(post: Event) {
     if (!secretKey || !viewerPubkey) return;
     const { likedByMe } = countLikes(Object.values(likesById), post.id, viewerPubkey);
@@ -269,10 +283,14 @@ function PostList({
   if (items.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
 
   const allLikes = Object.values(likesById);
+  // Only notes participate in threads. Keep calendar cards in their original feed positions.
+  const groups = groupThreads(items.filter((item) => item.kind === 1));
+  const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
   return (
     <section className="feed" aria-label="Posts">
-      {items.map((event) => {
+      {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
+      {items.flatMap((event) => {
         const calendarEvent = parseCalendarEvent(event);
         if (calendarEvent) {
           const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
@@ -287,25 +305,94 @@ function PostList({
             />
           );
         }
-        const raw = countLikes(allLikes, event.id, viewerPubkey);
-        const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-        const likedByMe = raw.likedByMe && !hidden;
-        const count = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
-        return (
-          <Post
-            key={`${event.id}:${viewerPubkey ?? ""}`}
-            event={event}
-            profile={profiles[event.pubkey]}
-            handle={handles.get(event.pubkey)}
-            likeCount={count}
-            likedByMe={likedByMe}
-            canLike={Boolean(secretKey)}
-            onLike={toggleLike}
-          >
-            {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
-          </Post>
-        );
+        const rows = threads.get(event.id);
+        if (!rows) return [];
+        const rootId = rows[0].event.id;
+        const expanded = !collapsed.has(rootId);
+        const count = rows.length - 1;
+        return rows.map(({ event, depth, parent, missing }) => {
+          const author =
+            parent &&
+            (profiles[parent.pubkey]?.name ||
+              handles.get(parent.pubkey) ||
+              shortKey(parent.pubkey));
+          const raw = countLikes(allLikes, event.id, viewerPubkey);
+          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
+          const likedByMe = raw.likedByMe && !hidden;
+          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+          return (
+            <div
+              key={`${event.id}:${viewerPubkey ?? ""}`}
+              hidden={depth > 0 && !expanded}
+              className={depth ? "thread-reply" : undefined}
+              style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
+            >
+              <Post
+                event={event}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                likeCount={likeCount}
+                likedByMe={likedByMe}
+                canLike={Boolean(secretKey)}
+                onLike={toggleLike}
+                context={
+                  missing
+                    ? "In reply to a post outside this feed"
+                    : author
+                      ? "↳ Replying to " + author
+                      : undefined
+                }
+              >
+                <div className="reply-actions">
+                  {secretKey && (
+                    <Reply
+                      relay={relay}
+                      connected={connected ?? relay.connected}
+                      secretKey={secretKey}
+                      event={event}
+                      expand={() => {
+                        if (!expanded) toggleThread(rootId);
+                      }}
+                    />
+                  )}
+                  {depth === 0 && count > 0 && (
+                    <button
+                      type="button"
+                      className="link"
+                      aria-expanded={expanded}
+                      onClick={() => toggleThread(rootId)}
+                    >
+                      {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+                    </button>
+                  )}
+                </div>
+                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+              </Post>
+            </div>
+          );
+        });
       })}
     </section>
+  );
+}
+
+function Reply({
+  event,
+  expand,
+  ...props
+}: React.ComponentProps<typeof Composer> & { event: Event; expand: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (open) return <Composer {...props} reply={{ parent: event, close: () => setOpen(false) }} />;
+  return (
+    <button
+      type="button"
+      className="link"
+      onClick={() => {
+        expand();
+        setOpen(true);
+      }}
+    >
+      Reply
+    </button>
   );
 }
