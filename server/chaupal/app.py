@@ -132,7 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def change_visibility(post_id: str, hidden: bool):
         if not store.set_hidden(post_id, hidden):
             raise HTTPException(404, "post not found")
-        await relay.visibility_changed()
+        relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
 
     @admin.post("/posts/{post_id}/hide")
@@ -153,8 +153,6 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 40, 52, 98],
-=======
         "supported_nips": [1, 5, 11, 40, 52, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
