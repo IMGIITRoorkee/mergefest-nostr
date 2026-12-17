@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from chaupal.handles import display_name_problem, lookalike
 

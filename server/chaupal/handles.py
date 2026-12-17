@@ -1,4 +1,4 @@
-﻿"""Comparison rules for self-service signup and profile display names."""
+"""Comparison rules for self-service signup and profile display names."""
 
 import re
 import unicodedata
@@ -164,7 +164,7 @@ def display_name_problem(name: str, protected_names: list[str]) -> str | None:
     if any(ch in _FAKE_TICKS for ch in name):
         return "display name cannot contain verification tick symbols"
 
-    for i, ch in enumerate(name):
+    for i, _ch in enumerate(name):
         if _is_disallowed_invisible(name, i):
             return "display name cannot contain invisible or text-reversing characters"
 

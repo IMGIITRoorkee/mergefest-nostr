@@ -251,8 +251,9 @@ def test_hidden_post_survives_restart_and_republish(settings, store, member_key)
 
 def test_relay_rejects_impostor_profile_name_and_allows_official(app, store, member_key):
     import json
-    from fastapi.testclient import TestClient
+
     from coincurve import PrivateKey
+    from fastapi.testclient import TestClient
 
     dept_key = PrivateKey()
     dept_pubkey = dept_key.public_key.format(compressed=True)[1:].hex()
@@ -260,13 +261,15 @@ def test_relay_rejects_impostor_profile_name_and_allows_official(app, store, mem
 
     with TestClient(app).websocket_connect("/") as ws:
         # Official account can set its own profile name
-        official_profile = sign_event(dept_key.to_hex(), 0, json.dumps({"name": "Department of Mathematics"})
+        official_profile = sign_event(
+            dept_key.to_hex(), 0, json.dumps({"name": "Department of Mathematics"})
         )
         send(ws, "EVENT", official_profile)
         assert receive(ws) == ["OK", official_profile["id"], True, ""]
 
         # Official account can also update its own name
-        official_update = sign_event(dept_key.to_hex(),
+        official_update = sign_event(
+            dept_key.to_hex(),
             0,
             json.dumps({"name": "Department of Mathematics"}),
             created_at=official_profile["created_at"] + 1,
@@ -297,6 +300,7 @@ def test_relay_rejects_impostor_profile_name_and_allows_official(app, store, mem
 
 def test_relay_handles_malformed_profile_without_error(app, member_key):
     import json
+
     from fastapi.testclient import TestClient
 
     with TestClient(app).websocket_connect("/") as ws:
@@ -306,8 +310,6 @@ def test_relay_handles_malformed_profile_without_error(app, member_key):
         assert receive(ws)[:3] == ["OK", bad_json["id"], True]
 
         # Non-string name field
-        non_string = sign_event(
-            member_key, 0, json.dumps({"name": 12345}), created_at=11
-        )
+        non_string = sign_event(member_key, 0, json.dumps({"name": 12345}), created_at=11)
         send(ws, "EVENT", non_string)
         assert receive(ws)[:3] == ["OK", non_string["id"], True]

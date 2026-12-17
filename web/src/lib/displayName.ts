@@ -3,26 +3,79 @@ import type { Profile } from "./posts";
 
 const HOMOGLYPHS: Record<string, string> = {
   // Cyrillic lowercase
-  "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
-  "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0458": "j", "\u0455": "s",
-  "\u04bb": "h", "\u04cf": "i", "\u0432": "b", "\u043c": "m", "\u043d": "h",
-  "\u0442": "t", "\u043a": "k",
+  "\u0430": "a",
+  "\u0435": "e",
+  "\u043e": "o",
+  "\u0440": "p",
+  "\u0441": "c",
+  "\u0443": "y",
+  "\u0445": "x",
+  "\u0456": "i",
+  "\u0458": "j",
+  "\u0455": "s",
+  "\u04bb": "h",
+  "\u04cf": "i",
+  "\u0432": "b",
+  "\u043c": "m",
+  "\u043d": "h",
+  "\u0442": "t",
+  "\u043a": "k",
   // Cyrillic uppercase
-  "\u0410": "a", "\u0412": "b", "\u0415": "e", "\u041a": "k", "\u041c": "m",
-  "\u041d": "h", "\u041e": "o", "\u0420": "p", "\u0421": "c", "\u0422": "t",
-  "\u0425": "x", "\u0406": "i", "\u0408": "j", "\u0405": "s",
+  "\u0410": "a",
+  "\u0412": "b",
+  "\u0415": "e",
+  "\u041a": "k",
+  "\u041c": "m",
+  "\u041d": "h",
+  "\u041e": "o",
+  "\u0420": "p",
+  "\u0421": "c",
+  "\u0422": "t",
+  "\u0425": "x",
+  "\u0406": "i",
+  "\u0408": "j",
+  "\u0405": "s",
   // Greek
-  "\u03b1": "a", "\u03bf": "o", "\u03c1": "p", "\u03b5": "e", "\u03b9": "i",
-  "\u03ba": "k", "\u03bd": "v", "\u03c4": "t", "\u03c5": "u", "\u03c7": "x",
-  "\u0391": "a", "\u0392": "b", "\u0395": "e", "\u0396": "z", "\u0397": "h",
-  "\u0399": "i", "\u039a": "k", "\u039c": "m", "\u039d": "n", "\u039f": "o",
-  "\u03a1": "p", "\u03a4": "t", "\u03a5": "y", "\u03a7": "x",
+  "\u03b1": "a",
+  "\u03bf": "o",
+  "\u03c1": "p",
+  "\u03b5": "e",
+  "\u03b9": "i",
+  "\u03ba": "k",
+  "\u03bd": "v",
+  "\u03c4": "t",
+  "\u03c5": "u",
+  "\u03c7": "x",
+  "\u0391": "a",
+  "\u0392": "b",
+  "\u0395": "e",
+  "\u0396": "z",
+  "\u0397": "h",
+  "\u0399": "i",
+  "\u039a": "k",
+  "\u039c": "m",
+  "\u039d": "n",
+  "\u039f": "o",
+  "\u03a1": "p",
+  "\u03a4": "t",
+  "\u03a5": "y",
+  "\u03a7": "x",
 };
 
 const SHAPES: Record<string, string> = {
-  "-": "", "_": "", ".": "",
-  m: "rn", l: "i", "0": "o", "1": "i", "2": "z",
-  "3": "e", "4": "a", "5": "s", "7": "t", "8": "b",
+  "-": "",
+  _: "",
+  ".": "",
+  m: "rn",
+  l: "i",
+  "0": "o",
+  "1": "i",
+  "2": "z",
+  "3": "e",
+  "4": "a",
+  "5": "s",
+  "7": "t",
+  "8": "b",
 };
 
 const FAKE_TICKS = /[\u2713\u2714\u2611\u2705\u237b\u2717]/u;
@@ -55,7 +108,10 @@ function hasDisallowedInvisible(name: string): boolean {
 }
 
 export function normalizeDisplayName(name: string): string {
-  const nfd = name.normalize("NFKC").normalize("NFD").replace(/\p{Mn}/gu, "");
+  const nfd = name
+    .normalize("NFKC")
+    .normalize("NFD")
+    .replace(/\p{Mn}/gu, "");
   let cleaned = "";
   for (const ch of nfd) {
     if (BIDI_CHARS.test(ch) || INVISIBLE_FORMAT.test(ch) || CONTROL.test(ch)) continue;
@@ -107,10 +163,12 @@ export function sanitizeProfile(
   const candidate = normalizeDisplayName(profile.name);
   if (!candidate) return profile;
   const protectedNames = protectedNamesFor(pubkey, handles, profiles, roles);
-  if (protectedNames.some((p) => {
-    const target = normalizeDisplayName(p);
-    return target.length > 0 && candidate === target;
-  })) {
+  if (
+    protectedNames.some((p) => {
+      const target = normalizeDisplayName(p);
+      return target.length > 0 && candidate === target;
+    })
+  ) {
     return { ...profile, name: undefined };
   }
   return profile;

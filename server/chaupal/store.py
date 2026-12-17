@@ -387,12 +387,10 @@ class Store:
                 (pubkey, handle, role, int(time.time())),
             )
 
-
     def protected_display_names(self, exclude_pubkey: str | None = None) -> list[str]:
         """Reserved handles, official handles, and official current profile names."""
         names: list[str] = [
-            row["handle"]
-            for row in self.db.execute("SELECT handle FROM reserved_handles")
+            row["handle"] for row in self.db.execute("SELECT handle FROM reserved_handles")
         ]
         if exclude_pubkey:
             official_rows = self.db.execute(
@@ -402,8 +400,7 @@ class Store:
             ).fetchall()
         else:
             official_rows = self.db.execute(
-                "SELECT pubkey, handle FROM members "
-                "WHERE role IN ('club', 'bhawan', 'department')"
+                "SELECT pubkey, handle FROM members WHERE role IN ('club', 'bhawan', 'department')"
             ).fetchall()
         for row in official_rows:
             names.append(row["handle"])
@@ -424,6 +421,7 @@ class Store:
 
     def check_profile_name(self, pubkey: str, name: str) -> str | None:
         return display_name_problem(name, self.protected_display_names(exclude_pubkey=pubkey))
+
     def _check_protected_handle(self, handle: str) -> None:
         rows = self.db.execute(
             "SELECT handle FROM reserved_handles UNION "

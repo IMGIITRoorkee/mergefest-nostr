@@ -36,7 +36,13 @@ describe("sanitizeProfile", () => {
       "Dev \u2713",
     ];
     for (const name of tricky) {
-      const result = sanitizeProfile(IMPOSTOR_PK, { name, createdAt: 50 }, handles, profiles, roles);
+      const result = sanitizeProfile(
+        IMPOSTOR_PK,
+        { name, createdAt: 50 },
+        handles,
+        profiles,
+        roles,
+      );
       expect(result?.name).toBeUndefined();
     }
   });
@@ -55,7 +61,13 @@ describe("sanitizeProfile", () => {
       "\u0936\u094d\u200c\u0930\u0940",
     ];
     for (const name of allowed) {
-      const result = sanitizeProfile(IMPOSTOR_PK, { name, createdAt: 50 }, handles, profiles, roles);
+      const result = sanitizeProfile(
+        IMPOSTOR_PK,
+        { name, createdAt: 50 },
+        handles,
+        profiles,
+        roles,
+      );
       expect(result?.name).toBe(name);
     }
   });
