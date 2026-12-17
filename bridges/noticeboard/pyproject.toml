@@ -1,0 +1,9 @@
+# Settings for the checks only. The bridge runs in the server's environment, which already
+# has everything it needs, so there is no second list of dependencies here.
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+extend = "../../server/pyproject.toml"
