@@ -1,35 +1,46 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { finalizeEvent, Relay, verifyEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, Relay, verifyEvent } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { Feed } from "../src/components/Feed";
 import { Report } from "../src/components/Report";
 import { Admin } from "../src/components/Admin";
-import { newSecretKey } from "../src/lib/keys";
-import { signReport } from "../src/lib/reports";
+import { signReport, adminRequest } from "../src/lib/reports";
+import { extensionSigner, storedKeySigner } from "../src/lib/signer";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const post = finalizeEvent(
   { kind: 1, content: "Example", tags: [], created_at: 1 },
-  newSecretKey(),
+  generateSecretKey(),
 );
 
-it.each(["spam", "impersonation", "profanity", "other"] as const)("signs a %s report", (reason) => {
-  const report = signReport(post, reason, newSecretKey());
-  expect(report.kind).toBe(1984);
-  expect(verifyEvent(JSON.parse(JSON.stringify(report)))).toBe(true);
-  expect(report.tags).toEqual(
-    reason === "impersonation"
-      ? [
-          ["e", post.id],
-          ["p", post.pubkey, reason],
-        ]
-      : [
-          ["e", post.id, reason],
-          ["p", post.pubkey],
-        ],
-  );
-});
+function extensionFor(secretKey = generateSecretKey()) {
+  window.nostr = {
+    getPublicKey: async () => (await import("nostr-tools")).getPublicKey(secretKey),
+    signEvent: async (template) => finalizeEvent(template, secretKey),
+  };
+  return extensionSigner();
+}
+
+it.each(["spam", "impersonation", "profanity", "other"] as const)(
+  "signs a %s report",
+  async (reason) => {
+    const report = await signReport(post, reason, storedKeySigner(generateSecretKey()));
+    expect(report.kind).toBe(1984);
+    expect(verifyEvent(JSON.parse(JSON.stringify(report)))).toBe(true);
+    expect(report.tags).toEqual(
+      reason === "impersonation"
+        ? [
+            ["e", post.id],
+            ["p", post.pubkey, reason],
+          ]
+        : [
+            ["e", post.id, reason],
+            ["p", post.pubkey],
+          ],
+    );
+  },
+);
 
 it("lets a reporter retry after rejection and maps Abuse to profanity", async () => {
   const relay = new Relay("ws://localhost:8000");
@@ -37,7 +48,7 @@ it("lets a reporter retry after rejection and maps Abuse to profanity", async ()
     .spyOn(relay, "publish")
     .mockRejectedValueOnce(new Error())
     .mockResolvedValue("");
-  render(<Report relay={relay} post={post} secretKey={newSecretKey()} />);
+  render(<Report relay={relay} post={post} signer={storedKeySigner(generateSecretKey())} />);
   fireEvent.click(screen.getByText("Report"));
   fireEvent.change(screen.getByLabelText("Report reason"), { target: { value: "profanity" } });
   fireEvent.click(screen.getByText("Send report"));
@@ -89,7 +100,7 @@ it("loads the admin queue and signs the hide request for the selected post", asy
     .mockResolvedValueOnce(Response.json([{ ...summary, hidden: true }]));
   vi.stubGlobal("fetch", request);
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(generateSecretKey())}>
       Feed
     </Admin>,
   );
@@ -107,4 +118,57 @@ it("loads the admin queue and signs the hide request for the selected post", asy
       ["method", "POST"],
     ]),
   );
+});
+
+it("signs report events through an extension signer", async () => {
+  const signer = extensionFor();
+  const report = await signReport(post, "spam", signer);
+  expect(verifyEvent(JSON.parse(JSON.stringify(report)))).toBe(true);
+});
+
+it("sends extension-signed authorization for admin requests", async () => {
+  const signer = extensionFor();
+  const request = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", request);
+  const response = await adminRequest(signer, "reports");
+  expect(response.ok).toBe(true);
+  const [url, options] = request.mock.calls[0];
+  const event = JSON.parse(atob(options.headers.Authorization.split(" ")[1]));
+  expect(verifyEvent(event)).toBe(true);
+  expect(event.tags).toEqual(
+    expect.arrayContaining([
+      ["u", url],
+      ["method", "GET"],
+    ]),
+  );
+});
+
+it("shows the report action for an extension signer", () => {
+  const relay = new Relay("ws://localhost:8000");
+  vi.spyOn(relay, "connected", "get").mockReturnValue(true);
+  const subscribe = vi
+    .spyOn(relay, "subscribe")
+    .mockImplementation((filters, params) => relay.prepareSubscription(filters, params));
+  render(<Feed relay={relay} handles={new Map()} signer={extensionFor()} />);
+  act(() => {
+    subscribe.mock.calls[0][1].onevent?.(post);
+    subscribe.mock.calls[0][1].oneose?.();
+  });
+  expect(screen.getByRole("button", { name: "Report" })).toBeInTheDocument();
+});
+
+it("does not prompt an extension signer for admin authorization until Admin tools is clicked", async () => {
+  const signer = extensionFor();
+  const signEvent = vi.spyOn(window.nostr!, "signEvent");
+  const request = vi.fn().mockResolvedValue(Response.json([]));
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} signer={signer}>
+      Feed
+    </Admin>,
+  );
+  expect(signEvent).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Admin tools" }));
+  await screen.findByText("No reported posts.");
+  expect(signEvent).toHaveBeenCalledOnce();
 });

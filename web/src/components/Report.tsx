@@ -1,17 +1,18 @@
 import { useState } from "react";
 import type { Event, Relay } from "nostr-tools";
 import { reasons, signReport } from "../lib/reports";
+import type { Signer } from "../lib/signer";
 
-type Props = { post: Event; relay: Relay; secretKey: Uint8Array };
+type Props = { post: Event; relay: Relay; signer: Signer };
 
-export function Report({ post, relay, secretKey }: Props) {
+export function Report({ post, relay, signer }: Props) {
   const [state, setState] = useState<"closed" | "open" | "sending" | "sent" | "failed">("closed");
   const [reason, setReason] = useState<keyof typeof reasons>("spam");
 
   async function send() {
     setState("sending");
     try {
-      await relay.publish(signReport(post, reason, secretKey));
+      await relay.publish(await signReport(post, reason, signer));
       setState("sent");
     } catch {
       setState("failed");

@@ -28,7 +28,6 @@ export default function App() {
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
-  const secretKey = signer?.kind === "stored" ? loadSecretKey() : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
   const allowEvents = canHostEvents(pubkey ? roles.get(pubkey) : undefined);
 
@@ -54,7 +53,7 @@ export default function App() {
   }, [signer]);
 
   useEffect(() => {
-    if (loadSecretKey() || !extensionWasChosen()) return;
+    if (signer || !extensionWasChosen()) return;
     let cancelled = false;
     let attempts = 0;
     const checkExtension = () => {
@@ -69,7 +68,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [signer]);
 
   function rememberSigner(next: Signer, key?: Uint8Array) {
     setPubkey(null);
@@ -113,7 +112,7 @@ export default function App() {
         <Feed
           relay={relay}
           handles={handles}
-          secretKey={secretKey}
+          signer={signer}
           currentPubkey={pubkey}
           canCreateEvents={allowEvents}
           onEditEvent={(ev) => {
@@ -145,13 +144,9 @@ export default function App() {
       <main>
         {error && <p className="error">{error}</p>}
         {signer ? (
-          secretKey ? (
-            <Admin key={pubkey} secretKey={secretKey} handles={handles}>
-              {content}
-            </Admin>
-          ) : (
-            content
-          )
+          <Admin key={pubkey} signer={signer} handles={handles}>
+            {content}
+          </Admin>
         ) : (
           <>
             <Join relay={relay} onReady={rememberSigner} />
