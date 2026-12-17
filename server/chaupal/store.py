@@ -5,7 +5,7 @@ import re
 import sqlite3
 import time
 
-from .filters import matches
+from .filters import is_tag_letter
 from .handles import lookalike
 
 REPORT_KIND = 1984
@@ -65,8 +65,10 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
+            self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
             self._index_replacements()
+            self._index_tags()
         except Exception:
             self.db.close()
             raise
@@ -96,6 +98,39 @@ class Store:
                     self.db.execute("DELETE FROM events WHERE id = ?", (event["id"],))
             self.db.execute("PRAGMA user_version = 1")
 
+    def _index_tags(self) -> None:
+        # Publish the table, its contents and the migration version atomically.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+                return
+            self.db.execute(
+                """CREATE TABLE event_tags (
+                    event_id TEXT NOT NULL REFERENCES events(id)
+                        ON DELETE CASCADE ON UPDATE CASCADE,
+                    letter TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    tagged_at INTEGER NOT NULL,
+                    PRIMARY KEY (event_id, letter, value)
+                ) WITHOUT ROWID"""
+            )
+            for row in self.db.execute("SELECT raw FROM events"):
+                self._insert_tags(json.loads(row["raw"]))
+            self.db.execute(
+                "CREATE INDEX tags_lookup ON event_tags (letter, value, tagged_at DESC, event_id)"
+            )
+            self.db.execute("PRAGMA user_version = 2")
+
+    def _insert_tags(self, event: dict) -> None:
+        self.db.executemany(
+            "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
+            (
+                (event["id"], tag[0], tag[1], event["created_at"])
+                for tag in event["tags"]
+                if len(tag) >= 2 and is_tag_letter(tag[0])
+            ),
+        )
+
     def close(self) -> None:
         self.db.close()
 
@@ -105,6 +140,7 @@ class Store:
         """Return whether this is a new event accepted by the store."""
         if 20000 <= event["kind"] < 30000:
             return True
+        key = _replacement_key(event)
         with self.db:
             cursor = self.db.execute(
                 """
@@ -118,10 +154,16 @@ class Store:
                 {
                     **event,
                     "raw": json.dumps(event, ensure_ascii=False),
-                    "key": _replacement_key(event),
+                    "key": key,
                 },
             )
-        return cursor.rowcount == 1
+            if not cursor.rowcount:
+                return False
+            if key is not None:
+                # ON UPDATE moved the previous version's tags to the new ID.
+                self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
+            self._insert_tags(event)
+        return True
 
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
@@ -136,8 +178,8 @@ class Store:
         return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
 
     def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
-        # SQL narrows things down by id, author, kind and time. Tag filters ("#t" and so on)
-        # are checked in Python afterwards by matches().
+        source = "events"
+        order = "created_at DESC"
         where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
         params = [REPORT_KIND]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
@@ -153,18 +195,30 @@ class Store:
             where.append("created_at <= ?")
             params.append(filter_["until"])
 
-        sql = "SELECT raw FROM events WHERE " + " AND ".join(where)
-        sql += " ORDER BY created_at DESC"
+        for key, values in filter_.items():
+            if not key.startswith("#"):
+                continue
+            if not values:
+                return []
+            if source == "events" and len(values) == 1:
+                # A single pair occurs at most once per event. Read the index
+                # newest first so even a popular tag can stop at LIMIT.
+                source = "event_tags JOIN events ON id = event_id"
+                order = "tagged_at DESC, event_id"
+                where.append("letter = ? AND value = ?")
+            else:
+                # Membership avoids duplicate events when several values match.
+                slots = ", ".join("?" for _ in values)
+                where.append(
+                    "id IN (SELECT event_id FROM event_tags "
+                    f"WHERE letter = ? AND value IN ({slots}))"
+                )
+            params.extend([key[1:], *values])
 
-        limit = min(filter_.get("limit", max_limit), max_limit)
-        results = []
-        for row in self.db.execute(sql, params):
-            if len(results) >= limit:
-                break
-            event = json.loads(row["raw"])
-            if matches(filter_, event):
-                results.append(event)
-        return results
+        sql = f"SELECT raw FROM {source} WHERE " + " AND ".join(where)
+        sql += f" ORDER BY {order} LIMIT ?"
+        params.append(min(filter_.get("limit", max_limit), max_limit))
+        return [json.loads(row["raw"]) for row in self.db.execute(sql, params)]
 
     # --------------------------------------------------------------- moderation
 
