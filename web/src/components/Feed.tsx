@@ -9,6 +9,9 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import type { Handles } from "../lib/handles";
+import { groupThreads } from "../lib/threads";
+import { shortKey } from "../lib/keys";
+import { Composer } from "./Composer";
 import { parseProfile, type Profile } from "../lib/posts";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
@@ -21,6 +24,7 @@ type Props = {
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
+  connected?: boolean;
 };
 
 const PAGE_SIZE = 200;
@@ -160,11 +164,13 @@ function PostList({
   canCreateEvents,
   onEditEvent,
   secretKey,
+  connected,
   tag,
   pageSize,
   refresh,
 }: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
   const [items, setItems] = useState<Event[]>([]);
+  const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -283,13 +289,27 @@ function PostList({
     });
   }, [relay, tag, until, paging, pageSize]);
 
+  function toggleThread(id: string) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   if (loading) return <p className="muted">Loading posts…</p>;
   if (items.length === 0 && until === null)
     return <p className="muted">No posts yet. Say hello!</p>;
 
+  // Only notes participate in threads. Keep calendar cards in their original feed positions.
+  const groups = groupThreads(items.filter((item) => item.kind === 1));
+  const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
+
   return (
     <section className="feed" aria-label="Posts">
-      {items.map((event) => {
+      {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
+      {items.flatMap((event) => {
         const calendarEvent = parseCalendarEvent(event);
         if (calendarEvent) {
           const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
@@ -304,16 +324,64 @@ function PostList({
             />
           );
         }
-        return (
-          <Post
-            key={event.id}
-            event={event}
-            profile={profiles[event.pubkey]}
-            handle={handles.get(event.pubkey)}
-          >
-            {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
-          </Post>
-        );
+        const rows = threads.get(event.id);
+        if (!rows) return [];
+        const rootId = rows[0].event.id;
+        const expanded = !collapsed.has(rootId);
+        const count = rows.length - 1;
+        return rows.map(({ event, depth, parent, missing }) => {
+          const author =
+            parent &&
+            (profiles[parent.pubkey]?.name ||
+              handles.get(parent.pubkey) ||
+              shortKey(parent.pubkey));
+          return (
+            <div
+              key={event.id}
+              hidden={depth > 0 && !expanded}
+              className={depth ? "thread-reply" : undefined}
+              style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
+            >
+              <Post
+                event={event}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                context={
+                  missing
+                    ? "In reply to a post outside this feed"
+                    : author
+                      ? "↳ Replying to " + author
+                      : undefined
+                }
+              >
+                <div className="reply-actions">
+                  {secretKey && (
+                    <Reply
+                      relay={relay}
+                      connected={connected ?? relay.connected}
+                      secretKey={secretKey}
+                      event={event}
+                      expand={() => {
+                        if (!expanded) toggleThread(rootId);
+                      }}
+                    />
+                  )}
+                  {depth === 0 && count > 0 && (
+                    <button
+                      type="button"
+                      className="link"
+                      aria-expanded={expanded}
+                      onClick={() => toggleThread(rootId)}
+                    >
+                      {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+                    </button>
+                  )}
+                </div>
+                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+              </Post>
+            </div>
+          );
+        });
       })}
       {until !== null && (
         <button
@@ -331,5 +399,26 @@ function PostList({
         </button>
       )}
     </section>
+  );
+}
+
+function Reply({
+  event,
+  expand,
+  ...props
+}: React.ComponentProps<typeof Composer> & { event: Event; expand: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (open) return <Composer {...props} reply={{ parent: event, close: () => setOpen(false) }} />;
+  return (
+    <button
+      type="button"
+      className="link"
+      onClick={() => {
+        expand();
+        setOpen(true);
+      }}
+    >
+      Reply
+    </button>
   );
 }
