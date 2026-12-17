@@ -11,6 +11,19 @@ def _flag(name: str, default: bool) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise SystemExit(f'{name} must be a whole number above 0, not "{raw}"') from None
+    if value <= 0:
+        raise SystemExit(f'{name} must be a whole number above 0, not "{raw}"')
+    return value
+
+
 @dataclass
 class Settings:
     # Where the SQLite database lives.
@@ -43,11 +56,7 @@ class Settings:
             name=os.environ.get("CHAUPAL_NAME", cls.name),
             description=os.environ.get("CHAUPAL_DESCRIPTION", cls.description),
             open_join=_flag("CHAUPAL_OPEN_JOIN", cls.open_join),
-            max_message_bytes=int(
-                os.environ.get("CHAUPAL_MAX_MESSAGE_BYTES", cls.max_message_bytes)
-            ),
-            max_limit=int(os.environ.get("CHAUPAL_MAX_LIMIT", cls.max_limit)),
-            max_future_seconds=int(
-                os.environ.get("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds)
-            ),
+            max_message_bytes=_positive_int("CHAUPAL_MAX_MESSAGE_BYTES", cls.max_message_bytes),
+            max_limit=_positive_int("CHAUPAL_MAX_LIMIT", cls.max_limit),
+            max_future_seconds=_positive_int("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds),
         )
