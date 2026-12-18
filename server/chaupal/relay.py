@@ -226,7 +226,16 @@ class Relay:
             or not isinstance(response[3], str)
         ):
             raise ScheduledPublishRetry("upstream relay returned a malformed or mismatched OK")
-        return response[2]
+        if response[2]:
+            return True
+        # After a crash between upstream acceptance and local completion, a retry
+        # can receive NIP-01's explicit duplicate rejection for this same event ID.
+        # Treat only that protocol signal as confirmation; policy/validation
+        # rejections and arbitrary negative OK reasons remain terminal failures.
+        reason = response[3].strip()
+        if reason.lower().startswith("duplicate:") and reason.partition(":")[2].strip():
+            return True
+        return False
 
     async def serve(self, websocket: WebSocket) -> None:
         """Look after one connection until it ends. Its two tasks never outlive this call."""

@@ -13,9 +13,9 @@ connection to Chaupal and is not an upstream destination.
 
 Issue #46's design discussion says the worker should send the exact signed event
 to a public Nostr relay and retry the same event after a crash. It does not choose
-the destination. The current server configuration has no upstream-relay setting.
-`uvicorn[standard]` installs `websockets` transitively, but the application does
-not use it as an outbound Nostr client.
+the destination. The implementation now uses an explicit upstream-relay setting
+and `websockets` as an outbound Nostr client. A production destination still must
+be selected by deployment configuration; no live relay has been tested.
 
 ## Recommendation
 
@@ -71,14 +71,15 @@ table until its scheduled time.
 
 ## Relay response and state behavior
 
-Each publication attempt should use a unique WebSocket connection (or a carefully
-managed single publisher connection with strict request correlation). Send one
+Each publication attempt uses a unique WebSocket connection. Send one
 `["EVENT", event]` frame and wait for an `OK` frame whose event ID exactly matches
 the stored event ID.
 
-- **Positive `OK`:** Mark the scheduled item published only when `OK` has
-  `accepted: true` for that ID. A response message such as “duplicate” still
-  represents success if the relay accepts the same event ID as already known.
+- **Positive `OK`:** Mark the scheduled item published when `OK` has
+  `accepted: true` for that ID.
+- **Explicit duplicate `OK`:** A matching event ID with `accepted: false` and a
+  nonempty `duplicate:` reason is confirmation that the relay already knows the
+  event. This narrow rule recovers a prior accepted attempt after local crash.
 - **Negative `OK`:** Treat explicit validation, authorization, or policy rejection
   as terminal and mark rejected with a safe, bounded error category/message for
   the author's history. Do not retry an unchanged event forever when the relay
@@ -95,8 +96,8 @@ the stored event ID.
 - **Crash recovery:** Existing scheduler leases recover abandoned `publishing`
   rows. On retry, send the exact same stored signed event, with the same event ID.
   If the relay accepted it before Chaupal crashed, Nostr event-ID deduplication
-  should make the retry harmless; the accepting relay should answer positively
-  or report it as already known. This is at-least-once network delivery with
+  makes the retry harmless; the relay may answer positively or with the explicit
+  duplicate response described above. This is at-least-once network delivery with
   idempotent event identity, not a cross-system exactly-once transaction.
 
 The current scheduler treats an explicit false result (a matching negative `OK`)
@@ -196,3 +197,14 @@ separate and may be in the future up to the configured 30-day horizon. The
 scheduler will not intentionally publish before `publish_at`. Very short lead
 times are currently accepted; whether to require a 15-minute minimum lead is a
 product decision for maintainers.
+# Delivery guarantee
+
+Upstream delivery is **at least once**, with retries carrying the exact same
+browser-signed event and event ID. Chaupal cannot atomically commit a transaction
+with an independent relay: a process can lose its lease after the upstream accepted
+the event but before Chaupal records completion. A matching upstream `OK` with an
+explicit nonempty `duplicate:` reason is therefore treated as confirmation on retry.
+Other negative `OK` responses remain rejections. The local event insert and feed row
+are committed together and are idempotent, so one scheduled event produces at most
+one local insertion and one feed row. This does not claim exactly-once delivery to
+the upstream relay.

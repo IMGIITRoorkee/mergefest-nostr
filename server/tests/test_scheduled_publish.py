@@ -43,6 +43,44 @@ def test_negative_ok_is_not_publication_success(store, settings, member_key):
     asyncio.run(run())
 
 
+def test_explicit_duplicate_ok_for_matching_event_is_recovery_success(store, settings, member_key):
+    event = sign_event(member_key, 1, "retry after upstream acceptance", created_at=1000)
+    settings.scheduler_clock_synchronized = True
+
+    async def run():
+        async def handler(socket):
+            assert json.loads(await socket.recv()) == ["EVENT", event]
+            await socket.send(json.dumps(["OK", event["id"], False, "duplicate: already have it"]))
+
+        async with serve(handler, "127.0.0.1", 0) as server:
+            settings.upstream_relay_url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            assert await Relay(store, settings).publish_scheduled(event)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "reason", ["blocked: policy", "duplicate:", "duplicate", "invalid: bad sig"]
+)
+def test_only_explicit_nonempty_duplicate_reason_is_recovery_success(
+    store, settings, member_key, reason
+):
+    event = sign_event(member_key, 1, "non duplicate rejection", created_at=1000)
+    settings.scheduler_clock_synchronized = True
+
+    async def run():
+        async def handler(socket):
+            await socket.recv()
+            await socket.send(json.dumps(["OK", event["id"], False, reason]))
+
+        async with serve(handler, "127.0.0.1", 0) as server:
+            settings.upstream_relay_url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            result = await Relay(store, settings).publish_scheduled(event)
+            assert result is False
+
+    asyncio.run(run())
+
+
 def test_retry_sends_identical_event_id_and_signed_payload(store, settings, member_key):
     event = sign_event(member_key, 1, "retry identity", created_at=1000)
     received = []
