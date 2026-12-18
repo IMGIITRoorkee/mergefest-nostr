@@ -541,6 +541,16 @@ button.link.report {
   cursor: pointer;
 }
 
+.transparency-warning {
+  margin: 0.5rem 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #b42318;
+  border-radius: 6px;
+  color: #8a1c13;
+  background: #fff4f2;
+  font-size: 0.88rem;
+}
+
 .transparency-details {
   display: grid;
   gap: 0.3rem;

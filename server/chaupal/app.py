@@ -76,31 +76,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
 
     @app.get("/api/transparency/head")
-    async def transparency_head():
+    async def transparency_head(request: Request):
+        from_size = request.query_params.get("from_size")
+        if from_size is not None:
+            try:
+                old_size = int(from_size)
+            except ValueError as error:
+                raise HTTPException(400, "from_size must be a non-negative integer") from error
+            try:
+                return store.tree_head_with_consistency_proof(old_size) or {"status": "awaiting"}
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
         return store.latest_tree_head() or {"status": "awaiting"}
-
-    @app.get("/api/transparency/keys")
-    async def transparency_keys():
-        return {
-            "transitions": [
-                dict(row)
-                for row in store.db.execute(
-                    "SELECT old_key_id,new_key_id,new_public_key,timestamp,signature "
-                    "FROM signing_key_transitions ORDER BY timestamp"
-                )
-            ]
-        }
 
     @app.get("/api/transparency/{event_id}")
     async def transparency_proof(event_id: str):
         proof = store.transparency_proof(event_id)
         if proof is None:
-            deletion = store.db.execute(
-                "SELECT deletion_event_id,author_pubkey FROM deleted_events WHERE event_id=?",
-                (event_id,),
-            ).fetchone()
-            if deletion:
-                return {"status": "deleted", "deleted_by": dict(deletion)}
             legacy = store.db.execute(
                 "SELECT 1 FROM legacy_events WHERE event_id=?", (event_id,)
             ).fetchone()
@@ -205,16 +197,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def reports():
         return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
 
-    async def change_visibility(post_id: str, hidden: bool, request: Request, reason: str | None):
+    async def change_visibility(post_id: str, hidden: bool, request: Request):
         actor, _ = pubkey_from_header(
             request.headers.get("authorization"), str(request.url), request.method, exact_url=True
         )
         if not actor or actor not in settings.admins:
             raise HTTPException(403, "admin access required")
-        if not reason:
-            raise HTTPException(400, "moderation reason is required")
         try:
-            changed = store.set_hidden(post_id, hidden, actor, reason)
+            changed = store.set_hidden(post_id, hidden, actor)
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         if not changed:
@@ -224,19 +214,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @admin.post("/posts/{post_id}/hide")
     async def hide(post_id: str, request: Request):
-        return await change_visibility(post_id, True, request, None)
-
-    @admin.post("/posts/{post_id}/hide/{reason}")
-    async def hide_with_reason(post_id: str, reason: str, request: Request):
-        return await change_visibility(post_id, True, request, reason)
+        return await change_visibility(post_id, True, request)
 
     @admin.post("/posts/{post_id}/unhide")
     async def unhide(post_id: str, request: Request):
-        return await change_visibility(post_id, False, request, None)
-
-    @admin.post("/posts/{post_id}/unhide/{reason}")
-    async def unhide_with_reason(post_id: str, reason: str, request: Request):
-        return await change_visibility(post_id, False, request, reason)
+        return await change_visibility(post_id, False, request)
 
     app.include_router(admin)
     return app
@@ -266,9 +248,7 @@ async def checkpoint_loop(store: Store, settings: Settings, stop: asyncio.Event)
                 >= settings.transparency_checkpoint_seconds
             )
             if count and (due_by_size or due_by_time):
-                store.save_tree_head(
-                    signing_key, os.getenv("CHAUPAL_TRANSPARENCY_PREVIOUS_SIGNING_KEY")
-                )
+                store.save_tree_head(signing_key)
         except Exception:
             logger.exception("transparency checkpoint creation failed")
 

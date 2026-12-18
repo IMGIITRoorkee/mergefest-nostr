@@ -48,13 +48,6 @@ def _crash_inside_checkpoint_worker(path, seed, queue, gate):
     store.close()
 
 
-def _save_checkpoint_worker(path, seed, previous_seed, queue):
-    store = Store(path)
-    head = store.save_tree_head(seed, previous_seed)
-    queue.put(head)
-    store.close()
-
-
 def _process(ctx, target, *args):
     process = ctx.Process(target=target, args=args)
     process.start()
@@ -143,34 +136,6 @@ def test_process_restart_rolls_back_interrupted_checkpoint_transaction(tmp_path)
         assert restarted.transparency_audit() == []
         head = restarted.save_tree_head(secrets.token_hex(32))
         assert head["tree_size"] == 1
-        assert restarted.transparency_audit() == []
-    finally:
-        restarted.close()
-
-
-def test_rotation_across_process_restarts_has_auditable_transition(tmp_path):
-    ctx = multiprocessing.get_context("spawn")
-    path = str(tmp_path / "rotation-processes.db")
-    _seed_log(path)
-    old_seed = secrets.token_hex(32)
-    new_seed = secrets.token_hex(32)
-
-    first = ctx.Queue()
-    worker = _process(ctx, _save_checkpoint_worker, path, old_seed, None, first)
-    old_head = first.get(timeout=20)
-    _join_ok(worker)
-
-    second = ctx.Queue()
-    worker = _process(ctx, _save_checkpoint_worker, path, new_seed, old_seed, second)
-    new_head = second.get(timeout=20)
-    _join_ok(worker)
-
-    restarted = Store(path)
-    try:
-        assert old_head["key_id"] != new_head["key_id"]
-        assert (
-            restarted.db.execute("SELECT count(*) FROM signing_key_transitions").fetchone()[0] == 1
-        )
         assert restarted.transparency_audit() == []
     finally:
         restarted.close()

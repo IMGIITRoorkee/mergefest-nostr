@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { verifyEvent } from "nostr-tools";
 import type { Event } from "nostr-tools";
 import { RELAY_URL } from "../lib/relay";
 
@@ -10,7 +11,6 @@ type Proof = {
     first_seen_at: number;
     created_at: number;
     type?: string;
-    reason?: string;
     pubkey?: string;
     index?: number;
   };
@@ -23,15 +23,7 @@ type Proof = {
     proof?: string[];
     checkpoint?: NonNullable<Proof["checkpoint"]>;
   }>;
-  deleted_by?: { deletion_event_id: string; author_pubkey: string };
-  checkpoint?: {
-    tree_size: number;
-    root_hash: string;
-    timestamp: number;
-    key_id: string;
-    signature: string;
-    public_key: string;
-  };
+  checkpoint?: { tree_size: number; root_hash: string; timestamp: number; event: Event };
   timestamp_discrepancy?: boolean;
   index?: number;
   tree_size?: number;
@@ -39,6 +31,11 @@ type Proof = {
   proof?: string[];
   event_commitment?: string;
 };
+
+type TreeHead = { tree_size: number; root_hash: string; timestamp: number; event: Event };
+const LAST_CHECKED_HEAD = "chaupal:transparency:last-tree-head";
+const TREE_HEAD_KIND = 30078;
+const TREE_HEAD_TAG = "chaupal-transparency-head";
 
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
@@ -71,6 +68,96 @@ function concat(...values: Uint8Array[]): Uint8Array {
   return result;
 }
 
+function verifyTreeHead(head: TreeHead): boolean {
+  try {
+    const { event } = head;
+    return (
+      Number.isSafeInteger(head.tree_size) &&
+      head.tree_size >= 0 &&
+      Number.isSafeInteger(head.timestamp) &&
+      /^[0-9a-f]{64}$/i.test(head.root_hash) &&
+      event.kind === TREE_HEAD_KIND &&
+      event.created_at === head.timestamp &&
+      event.tags.length === 2 &&
+      event.tags[0]?.[0] === "d" &&
+      event.tags[0]?.[1] === `${TREE_HEAD_TAG}:${head.tree_size}:${head.root_hash}` &&
+      event.tags[1]?.[0] === "t" &&
+      event.tags[1]?.[1] === TREE_HEAD_TAG &&
+      verifyEvent({ ...event }) &&
+      stable(JSON.parse(event.content)) ===
+        stable({
+          version: 1,
+          tree_size: head.tree_size,
+          root_hash: head.root_hash,
+          timestamp: head.timestamp,
+        })
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function verifyConsistency(
+  oldSize: number,
+  newSize: number,
+  oldRoot: string,
+  newRoot: string,
+  proof: string[],
+): Promise<boolean> {
+  const oldHash = fromHex(oldRoot);
+  const newHash = fromHex(newRoot);
+  const nodes = proof.map(fromHex);
+  if (
+    !Number.isSafeInteger(oldSize) ||
+    !Number.isSafeInteger(newSize) ||
+    oldSize < 0 ||
+    oldSize > newSize ||
+    oldHash.length !== 32 ||
+    newHash.length !== 32 ||
+    nodes.some((node) => node.length !== 32)
+  )
+    return false;
+  if (oldSize === 0) {
+    const empty = await sha256(new Uint8Array());
+    return oldHash.every((byte, index) => byte === empty[index]) && nodes.length === 0;
+  }
+  if (oldSize === newSize) return nodes.length === 0 && oldRoot === newRoot;
+  let fn = oldSize - 1;
+  let sn = newSize - 1;
+  while (fn & 1) {
+    fn >>= 1;
+    sn >>= 1;
+  }
+  let fr: Uint8Array;
+  let sr: Uint8Array;
+  let offset = 0;
+  if (fn === 0) fr = sr = oldHash;
+  else {
+    if (!nodes.length) return false;
+    fr = sr = nodes[0];
+    offset = 1;
+  }
+  for (; offset < nodes.length; offset++) {
+    const node = nodes[offset];
+    if (sn === 0) return false;
+    if ((fn & 1) === 1 || fn === sn) {
+      fr = await sha256(concat(new Uint8Array([1]), node, fr));
+      sr = await sha256(concat(new Uint8Array([1]), node, sr));
+      while (fn !== 0 && (fn & 1) === 0) {
+        fn >>= 1;
+        sn >>= 1;
+      }
+    } else sr = await sha256(concat(new Uint8Array([1]), sr, node));
+    fn >>= 1;
+    sn >>= 1;
+  }
+  return (
+    sn === 0 &&
+    fr.every((byte, index) => byte === oldHash[index]) &&
+    sr.every((byte, index) => byte === newHash[index])
+  );
+}
+
 async function verify(proof: Proof, event?: Event): Promise<boolean> {
   if (
     !proof.entry ||
@@ -92,26 +179,18 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
     !Number.isSafeInteger(proof.checkpoint.timestamp) ||
     proof.checkpoint.root_hash !== proof.root ||
     !/^[0-9a-f]{64}$/i.test(proof.root) ||
-    !/^[0-9a-f]{64}$/i.test(proof.checkpoint.public_key) ||
-    !/^[0-9a-f]{128}$/i.test(proof.checkpoint.signature) ||
-    !/^[0-9a-f]{64}$/i.test(proof.checkpoint.key_id)
+    !proof.checkpoint.event
   )
     return false;
   if (event && event.id !== proof.entry.event_id) return false;
   if (
     isModeration &&
-    (!proof.entry.type ||
-      !["moderation-hide", "moderation-unhide"].includes(proof.entry.type) ||
-      (proof.entry.reason !== undefined &&
-        !["spam", "harassment", "privacy", "other", "restored"].includes(proof.entry.reason)))
+    (!proof.entry.type || !["moderation-hide", "moderation-unhide"].includes(proof.entry.type))
   )
     return false;
   let commitment: string;
   if (isModeration) {
-    const material =
-      proof.entry.reason === undefined
-        ? `moderation:${proof.entry.pubkey}:${proof.entry.event_id}:${proof.entry.type === "moderation-hide"}:${proof.entry.index}`
-        : `moderation:${proof.entry.pubkey}:${proof.entry.event_id}:${proof.entry.type === "moderation-hide"}:${proof.entry.reason}:${proof.entry.index}`;
+    const material = `moderation:${proof.entry.pubkey}:${proof.entry.event_id}:${proof.entry.type === "moderation-hide"}:${proof.entry.index}`;
     commitment = Array.from(await sha256(new TextEncoder().encode(material)), (byte) =>
       byte.toString(16).padStart(2, "0"),
     ).join("");
@@ -156,36 +235,93 @@ async function verify(proof: Proof, event?: Event): Promise<boolean> {
     proof.checkpoint.root_hash !== proof.root
   )
     return false;
-  const publicKey = fromHex(proof.checkpoint.public_key);
-  const keyId = Array.from(await sha256(publicKey), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  if (keyId !== proof.checkpoint.key_id.toLowerCase()) return false;
-  const payload = new TextEncoder().encode(
-    stable({
-      version: 1,
-      tree_size: proof.checkpoint.tree_size,
-      root_hash: proof.checkpoint.root_hash,
-      timestamp: proof.checkpoint.timestamp,
-    }),
-  );
-  const key = await crypto.subtle.importKey(
-    "raw",
-    publicKey as BufferSource,
-    { name: "Ed25519" },
-    false,
-    ["verify"],
-  );
-  return crypto.subtle.verify(
-    "Ed25519",
-    key,
-    fromHex(proof.checkpoint.signature) as BufferSource,
-    payload as BufferSource,
-  );
+  const headEvent = proof.checkpoint.event;
+  try {
+    return (
+      verifyEvent({ ...headEvent }) &&
+      headEvent.kind === 30078 &&
+      headEvent.created_at === proof.checkpoint.timestamp &&
+      headEvent.tags[0]?.[0] === "d" &&
+      headEvent.tags[0]?.[1] ===
+        `chaupal-transparency-head:${proof.checkpoint.tree_size}:${proof.checkpoint.root_hash}` &&
+      headEvent.tags[1]?.[0] === "t" &&
+      headEvent.tags[1]?.[1] === "chaupal-transparency-head" &&
+      JSON.parse(headEvent.content).tree_size === proof.checkpoint.tree_size &&
+      JSON.parse(headEvent.content).root_hash === proof.checkpoint.root_hash &&
+      JSON.parse(headEvent.content).timestamp === proof.checkpoint.timestamp
+    );
+  } catch {
+    return false;
+  }
 }
 
 function apiBase() {
   return RELAY_URL.replace(/^ws:/, "http:").replace(/^wss:/, "https:");
+}
+
+async function checkSavedHead(setWarning: (message: string) => void): Promise<void> {
+  let saved: TreeHead | null = null;
+  try {
+    const raw = localStorage.getItem(LAST_CHECKED_HEAD);
+    if (raw) {
+      saved = JSON.parse(raw) as TreeHead;
+      if (!verifyTreeHead(saved)) {
+        setWarning(
+          "This browser's saved transparency checkpoint is invalid; comparison is paused.",
+        );
+        return;
+      }
+    }
+    const url = new URL(`${apiBase()}/api/transparency/head`);
+    if (saved) url.searchParams.set("from_size", String(saved.tree_size));
+    const response = await fetch(url.toString());
+    if (!response.ok) throw new Error("tree-head request failed");
+    const result = (await response.json()) as
+      TreeHead | { head: TreeHead; consistency_proof: string[] } | { status: string };
+    if ("status" in result && result.status === "awaiting") return;
+    const head = saved ? (result as { head: TreeHead }).head : (result as TreeHead);
+    if (!verifyTreeHead(head)) {
+      setWarning("The relay returned a tree head this browser couldn't verify.");
+      return;
+    }
+    if (saved && head.tree_size < saved.tree_size) {
+      setWarning(
+        `The relay's tree head rolled back from ${saved.tree_size} to ${head.tree_size} entries.`,
+      );
+      return;
+    }
+    if (saved && head.tree_size === saved.tree_size && head.root_hash !== saved.root_hash) {
+      setWarning(`The relay reported conflicting roots at ${head.tree_size} entries.`);
+      return;
+    }
+    if (saved && head.tree_size > saved.tree_size) {
+      const consistency = result as { consistency_proof: string[] };
+      if (
+        !Array.isArray(consistency.consistency_proof) ||
+        !(await verifyConsistency(
+          saved.tree_size,
+          head.tree_size,
+          saved.root_hash,
+          head.root_hash,
+          consistency.consistency_proof,
+        ))
+      ) {
+        setWarning("The new tree head does not extend this browser's saved checkpoint.");
+        return;
+      }
+    }
+    const latestRaw = localStorage.getItem(LAST_CHECKED_HEAD);
+    const latest = latestRaw ? (JSON.parse(latestRaw) as TreeHead) : null;
+    if (latest && latest.tree_size > head.tree_size) return;
+    if (latest && latest.tree_size === head.tree_size && latest.root_hash !== head.root_hash) {
+      setWarning(`The relay reported conflicting roots at ${head.tree_size} entries.`);
+      return;
+    }
+    localStorage.setItem(LAST_CHECKED_HEAD, JSON.stringify(head));
+    setWarning("");
+  } catch {
+    setWarning("Could not compare the relay's tree head with this browser's saved checkpoint.");
+  }
 }
 
 export function TransparencyStatus({
@@ -198,8 +334,10 @@ export function TransparencyStatus({
   event?: Event;
 }) {
   const [proof, setProof] = useState<Proof | null>(null);
+  const [lineageWarning, setLineageWarning] = useState("");
   useEffect(() => {
     let active = true;
+    void checkSavedHead((message) => active && setLineageWarning(message));
     fetch(`${apiBase()}/api/transparency/${eventId}`)
       .then((response) => response.json() as Promise<Proof>)
       .then(async (result) => {
@@ -222,70 +360,71 @@ export function TransparencyStatus({
     };
   }, [eventId, event]);
 
-  if (!proof || proof.status === "unsupported" || proof.status === "missing") return null;
+  if (!proof || proof.status === "unsupported" || proof.status === "missing")
+    return lineageWarning ? (
+      <p className="transparency-warning" role="alert">
+        {lineageWarning}
+      </p>
+    ) : null;
   const label =
-    proof.status === "deleted"
-      ? "Removed by author's NIP-09 deletion"
-      : proof.status === "legacy"
-        ? "Published before transparency logging began"
-        : proof.status === "pending"
-          ? "Awaiting signed log checkpoint"
-          : proof.status === "included"
-            ? proof.entry?.type === "deletion"
-              ? "NIP-09 deletion included in relay's public log"
-              : "Included in relay's public log"
-            : proof.status === "inconsistent"
-              ? "Relay log history is inconsistent"
-              : "Log proof could not be verified";
-  const summary = proof.entry?.type?.startsWith("moderation-")
-    ? "Moderation decision included in relay's public log"
-    : label;
+    proof.status === "legacy"
+      ? "Not in a signed log; published before logging began"
+      : proof.status === "pending"
+        ? "Not in a signed log yet"
+        : proof.status === "included"
+          ? `In the relay's public log since ${new Date(
+              (proof.entry?.first_seen_at ?? createdAt) * 1000,
+            )
+              .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+              .toLowerCase()}`
+          : "The relay couldn't prove this post is in its log";
   return (
-    <details className="transparency-status">
-      <summary>{summary}</summary>
-      {proof.entry && (
-        <div className="transparency-details">
-          <span>Author timestamp: {new Date(createdAt * 1000).toLocaleString()}</span>
-          <span>
-            Relay first seen: {new Date(proof.entry.first_seen_at * 1000).toLocaleString()}
-          </span>
-          {proof.timestamp_discrepancy && (
-            <strong role="status">Author timestamp differs from relay's first-seen time</strong>
-          )}
-          {proof.entry.type?.startsWith("moderation-") && (
-            <span>
-              {proof.entry.type === "moderation-hide" ? "Hidden" : "Restored"} · reason:{" "}
-              {proof.entry.reason ?? "not recorded in legacy entry"} · moderator:{" "}
-              {proof.entry.pubkey}
-            </span>
-          )}
-          {proof.moderations?.map((moderation, index) => (
-            <span key={`${moderation.entry.created_at}:${index}`}>
-              {moderation.status === "included" ? "Verified" : "Pending checkpoint"} · moderation{" "}
-              {moderation.entry.type === "moderation-hide" ? "hide" : "restore"} · reason:{" "}
-              {moderation.entry.reason ?? "not recorded in legacy entry"} · moderator:{" "}
-              {moderation.entry.pubkey}
-            </span>
-          ))}
-          {proof.checkpoint && (
-            <span>
-              Signed checkpoint: {proof.checkpoint.tree_size} entries ·{" "}
-              {new Date(proof.checkpoint.timestamp * 1000).toLocaleString()}
-            </span>
-          )}
-          <span>
-            Inclusion shows the relay committed to this event; it does not prove the post is true.
-          </span>
-        </div>
+    <>
+      {lineageWarning && (
+        <p className="transparency-warning" role="alert">
+          {lineageWarning}
+        </p>
       )}
-      {proof.deleted_by && (
-        <div className="transparency-details">
-          <span>
-            Relay accepted deletion from author {proof.deleted_by.author_pubkey} · event{" "}
-            {proof.deleted_by.deletion_event_id}
-          </span>
-        </div>
-      )}
-    </details>
+      <details className="transparency-status">
+        <summary>{label}</summary>
+        {proof.entry && (
+          <div className="transparency-details">
+            <span>Author timestamp: {new Date(createdAt * 1000).toLocaleString()}</span>
+            <span>
+              Relay first seen: {new Date(proof.entry.first_seen_at * 1000).toLocaleString()}
+            </span>
+            {proof.timestamp_discrepancy && (
+              <strong role="status">Author timestamp differs from relay's first-seen time</strong>
+            )}
+            {proof.entry.type?.startsWith("moderation-") && (
+              <span>
+                {proof.entry.type === "moderation-hide" ? "Hide" : "Restore"} · admin key:{" "}
+                {proof.entry.pubkey}
+              </span>
+            )}
+            {proof.moderations?.map((moderation, index) => (
+              <span key={`${moderation.entry.created_at}:${index}`}>
+                {moderation.status === "included"
+                  ? `In relay's public log since ${new Date(moderation.entry.first_seen_at * 1000)
+                      .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+                      .toLowerCase()}`
+                  : "Not in a signed log yet"}{" "}
+                · moderation {moderation.entry.type === "moderation-hide" ? "hide" : "restore"} ·
+                admin key: {moderation.entry.pubkey}
+              </span>
+            ))}
+            {proof.checkpoint && (
+              <span>
+                Signed checkpoint: {proof.checkpoint.tree_size} entries ·{" "}
+                {new Date(proof.checkpoint.timestamp * 1000).toLocaleString()}
+              </span>
+            )}
+            <span>
+              Inclusion shows the relay committed to this event; it does not prove the post is true.
+            </span>
+          </div>
+        )}
+      </details>
+    </>
   );
 }

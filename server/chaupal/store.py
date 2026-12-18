@@ -18,7 +18,6 @@ from .handles import lookalike
 from .transparency import MerkleTree, canonical_entry
 
 REPORT_KIND = 1984
-MODERATION_REASONS = frozenset({"spam", "harassment", "privacy", "other", "restored"})
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 
 ROLES = ("student", "club", "bhawan", "department")
@@ -75,17 +74,6 @@ CREATE TABLE IF NOT EXISTS signed_tree_heads (
     key_id TEXT NOT NULL, signature TEXT NOT NULL, public_key TEXT NOT NULL,
     PRIMARY KEY(tree_size, root_hash, key_id, timestamp)
 );
-CREATE TABLE IF NOT EXISTS deleted_events (
-    event_id TEXT PRIMARY KEY, deletion_event_id TEXT NOT NULL, author_pubkey TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS pending_deletions (
-    event_id TEXT NOT NULL, deletion_event_id TEXT NOT NULL, author_pubkey TEXT NOT NULL,
-    PRIMARY KEY(event_id,deletion_event_id)
-);
-CREATE TABLE IF NOT EXISTS signing_key_transitions (
-    old_key_id TEXT PRIMARY KEY, new_key_id TEXT NOT NULL, new_public_key TEXT NOT NULL,
-    timestamp INTEGER NOT NULL, signature TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS legacy_events (event_id TEXT PRIMARY KEY);
 """
 
@@ -118,18 +106,9 @@ def _replacement_key(event: dict) -> str | None:
 
 def _moderation_commitment(entry: dict) -> str:
     hidden = entry.get("type") == "moderation-hide"
-    if entry.get("reason") is None:
-        # Compatibility for moderation leaves written before reason categories were added.
-        material = (
-            f"moderation:{entry.get('pubkey')}:{entry.get('event_id')}:{hidden}:"
-            f"{entry.get('index')}"
-        )
-    else:
-        material = (
-            f"moderation:{entry.get('pubkey')}:{entry.get('event_id')}:{hidden}:"
-            f"{entry.get('reason')}:{entry.get('index')}"
-        )
-    return hashlib.sha256(material.encode()).hexdigest()
+    return hashlib.sha256(
+        f"moderation:{entry.get('pubkey')}:{entry.get('event_id')}:{hidden}:{entry.get('index')}".encode()
+    ).hexdigest()
 
 
 class Store:
@@ -245,21 +224,6 @@ class Store:
             return self._add_event_in_transaction(event)
 
     def _add_event_in_transaction(self, event: dict) -> bool:
-        pending = self.db.execute(
-            "SELECT deletion_event_id,author_pubkey FROM pending_deletions WHERE event_id=?",
-            (event["id"],),
-        ).fetchall()
-        if pending:
-            for request in pending:
-                if request["author_pubkey"] == event["pubkey"]:
-                    self.db.execute(
-                        "INSERT OR IGNORE INTO deleted_events "
-                        "(event_id,deletion_event_id,author_pubkey) VALUES(?,?,?)",
-                        (event["id"], request["deletion_event_id"], event["pubkey"]),
-                    )
-            self.db.execute("DELETE FROM pending_deletions WHERE event_id=?", (event["id"],))
-        if self.was_deleted(event["id"]):
-            return False
         if 20000 <= event["kind"] < 30000:
             self._add_to_feed(event=event)
             return True
@@ -301,26 +265,6 @@ class Store:
                 (next_index, event["id"], encoded, now, entry["event_commitment"]),
             )
 
-        if event["kind"] == 5:
-            for tag in event.get("tags", []):
-                if len(tag) < 2 or tag[0] != "e":
-                    continue
-                target = self.db.execute(
-                    "SELECT pubkey FROM events WHERE id=?", (tag[1],)
-                ).fetchone()
-                if target is None:
-                    self.db.execute(
-                        "INSERT OR IGNORE INTO pending_deletions "
-                        "(event_id,deletion_event_id,author_pubkey) VALUES(?,?,?)",
-                        (tag[1], event["id"], event["pubkey"]),
-                    )
-                elif target["pubkey"] == event["pubkey"]:
-                    self.db.execute(
-                        "INSERT OR IGNORE INTO deleted_events "
-                        "(event_id,deletion_event_id,author_pubkey) VALUES(?,?,?)",
-                        (tag[1], event["id"], event["pubkey"]),
-                    )
-                    self.db.execute("DELETE FROM events WHERE id=?", (tag[1],))
         return True
 
     # -------------------------------------------------------------------- feed
@@ -388,12 +332,6 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
-    def was_deleted(self, event_id: str) -> bool:
-        return (
-            self.db.execute("SELECT 1 FROM deleted_events WHERE event_id=?", (event_id,)).fetchone()
-            is not None
-        )
-
     def transparency_tree(self) -> MerkleTree:
         return MerkleTree(
             row["entry_json"]
@@ -403,6 +341,8 @@ class Store:
         )
 
     def transparency_proof(self, event_id: str) -> dict | None:
+        from .transparency import stored_tree_head
+
         rows = self.db.execute(
             "SELECT entry_index,entry_json FROM transparency_entries ORDER BY entry_index"
         ).fetchall()
@@ -425,7 +365,7 @@ class Store:
         ]
         index = (regular_indices or matches)[0]
         head = self.db.execute(
-            "SELECT * FROM signed_tree_heads WHERE tree_size<=? "
+            "SELECT * FROM signed_tree_heads WHERE key_id=public_key AND tree_size<=? "
             "ORDER BY tree_size DESC,timestamp DESC LIMIT 1",
             (len(rows),),
         ).fetchone()
@@ -436,12 +376,6 @@ class Store:
                 for i in moderation_indices
             ]
         }
-        deletion = self.db.execute(
-            "SELECT deletion_event_id,author_pubkey FROM deleted_events WHERE event_id=?",
-            (event_id,),
-        ).fetchone()
-        if deletion:
-            related["deleted_by"] = dict(deletion)
         if not head or index >= head["tree_size"]:
             return {
                 "status": "pending",
@@ -462,7 +396,7 @@ class Store:
                         "tree_size": tree.size,
                         "root": tree.root,
                         "proof": tree.inclusion_proof(moderation_index),
-                        "checkpoint": {"version": 1, **dict(head)},
+                        "checkpoint": stored_tree_head(dict(head)),
                     }
                 )
             else:
@@ -492,7 +426,7 @@ class Store:
             "tree_size": tree.size,
             "root": tree.root,
             "proof": tree.inclusion_proof(index),
-            "checkpoint": {"version": 1, **dict(head)},
+            "checkpoint": stored_tree_head(dict(head)),
             **related,
         }
 
@@ -518,21 +452,11 @@ class Store:
             ):
                 problems.append(f"LOG_ENTRY_MODIFIED index={row['entry_index']}")
             if moderation:
-                hidden = entry.get("type") == "moderation-hide"
-                reason = entry.get("reason")
                 expected = _moderation_commitment(entry)
-                if (
-                    entry.get("type") not in ("moderation-hide", "moderation-unhide")
-                    or (
-                        reason is not None
-                        and (
-                            reason not in MODERATION_REASONS
-                            or (hidden and reason == "restored")
-                            or (not hidden and reason != "restored")
-                        )
-                    )
-                    or expected != entry.get("event_commitment")
-                ):
+                if entry.get("type") not in (
+                    "moderation-hide",
+                    "moderation-unhide",
+                ) or expected != entry.get("event_commitment"):
                     problems.append(f"MODERATION_ENTRY_MODIFIED index={row['entry_index']}")
                 continue
             seen.add(row["event_id"])
@@ -540,32 +464,22 @@ class Store:
                 "SELECT raw FROM events WHERE id=?", (row["event_id"],)
             ).fetchone()
             if not event_row:
-                if self.was_deleted(row["event_id"]):
-                    problems.append(
-                        f"AUTHORIZED_NIP09_DELETION {row['event_id']} "
-                        "(database copy removed; historical commitment retained)"
-                    )
-                else:
-                    entry = json.loads(row["entry_json"])
-                    superseded = False
-                    if entry.get("kind") in (31922, 31923):
-                        for current in self.db.execute(
-                            "SELECT raw FROM events WHERE pubkey=? AND kind=?",
-                            (entry["pubkey"], entry["kind"]),
-                        ):
-                            candidate = json.loads(current["raw"])
-                            d_tag = next(
-                                (
-                                    tag[1]
-                                    for tag in candidate["tags"]
-                                    if len(tag) > 1 and tag[0] == "d"
-                                ),
-                                "",
-                            )
-                            if entry.get("d_tag", "") == d_tag:
-                                superseded = True
-                    label = "SUPERSEDED_CALENDAR_VERSION" if superseded else "MISSING_FROM_DATABASE"
-                    problems.append(f"{label} {row['event_id']} (historical commitment retained)")
+                entry = json.loads(row["entry_json"])
+                superseded = False
+                if entry.get("kind") in (31922, 31923):
+                    for current in self.db.execute(
+                        "SELECT raw FROM events WHERE pubkey=? AND kind=?",
+                        (entry["pubkey"], entry["kind"]),
+                    ):
+                        candidate = json.loads(current["raw"])
+                        d_tag = next(
+                            (tag[1] for tag in candidate["tags"] if len(tag) > 1 and tag[0] == "d"),
+                            "",
+                        )
+                        if entry.get("d_tag", "") == d_tag:
+                            superseded = True
+                label = "SUPERSEDED_CALENDAR_VERSION" if superseded else "MISSING_FROM_DATABASE"
+                problems.append(f"{label} {row['event_id']} (historical commitment retained)")
             else:
                 digest = hashlib.sha256(
                     json.dumps(
@@ -597,12 +511,14 @@ class Store:
         ]
         if indices != list(range(len(indices))):
             problems.append("LOG_REORDERED_OR_MISSING_ENTRY")
-        from .transparency import verify_key_transition, verify_tree_head
+        from .transparency import stored_tree_head, verify_tree_head
 
         previous = None
-        for head in self.db.execute("SELECT * FROM signed_tree_heads ORDER BY tree_size,timestamp"):
-            data = dict(head)
-            if not data.get("public_key") or not verify_tree_head(data):
+        for head in self.db.execute(
+            "SELECT * FROM signed_tree_heads WHERE key_id=public_key ORDER BY tree_size,timestamp"
+        ):
+            data = stored_tree_head(dict(head))
+            if not verify_tree_head(data):
                 problems.append(f"INVALID_CHECKPOINT size={head['tree_size']}")
             prefix = MerkleTree(
                 row["entry_json"]
@@ -626,26 +542,10 @@ class Store:
                         f"INCONSISTENT_CHECKPOINTS {previous['tree_size']}->{head['tree_size']}"
                     )
             previous = data
-        keys = {
-            row["key_id"]: row["public_key"]
-            for row in self.db.execute("SELECT key_id,public_key FROM signed_tree_heads")
-        }
-        for transition in self.db.execute("SELECT * FROM signing_key_transitions"):
-            item = dict(transition)
-            if (
-                item["old_key_id"] not in keys
-                or item["new_key_id"] not in keys
-                or not verify_key_transition(item, keys[item["old_key_id"]])
-            ):
-                problems.append(
-                    f"INVALID_KEY_TRANSITION {item['old_key_id']}->{item['new_key_id']}"
-                )
         return problems
 
-    def save_tree_head(
-        self, signing_key_hex: str, previous_signing_key_hex: str | None = None
-    ) -> dict:
-        from .transparency import sign_key_transition, sign_tree_head
+    def save_tree_head(self, signing_key_hex: str) -> dict:
+        from .transparency import sign_tree_head
 
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -657,30 +557,8 @@ class Store:
                 previous
                 and previous["tree_size"] == head["tree_size"]
                 and previous["root_hash"] == head["root_hash"]
-                and previous["key_id"] == head["key_id"]
             ):
                 return previous
-            if previous and previous["key_id"] != head["key_id"]:
-                if not previous_signing_key_hex:
-                    raise ValueError(
-                        "key rotation requires CHAUPAL_TRANSPARENCY_PREVIOUS_SIGNING_KEY"
-                    )
-                transition = sign_key_transition(
-                    previous_signing_key_hex, head["public_key"], head["timestamp"]
-                )
-                if transition["old_key_id"] != previous["key_id"]:
-                    raise ValueError("previous key does not match the latest signed tree head")
-                self.db.execute(
-                    "INSERT INTO signing_key_transitions "
-                    "(old_key_id,new_key_id,new_public_key,timestamp,signature) VALUES(?,?,?,?,?)",
-                    (
-                        transition["old_key_id"],
-                        transition["new_key_id"],
-                        transition["new_public_key"],
-                        transition["timestamp"],
-                        transition["signature"],
-                    ),
-                )
             self.db.execute(
                 "INSERT OR IGNORE INTO signed_tree_heads "
                 "(tree_size,root_hash,timestamp,key_id,signature,public_key) VALUES(?,?,?,?,?,?)",
@@ -688,19 +566,43 @@ class Store:
                     head["tree_size"],
                     head["root_hash"],
                     head["timestamp"],
-                    head["key_id"],
-                    head["signature"],
-                    head["public_key"],
+                    head["event"]["pubkey"],
+                    head["event"]["sig"],
+                    head["event"]["pubkey"],
                 ),
             )
+        if not self.add_event(head["event"]):
+            raise RuntimeError("could not publish signed tree-head event")
         return head
 
     def latest_tree_head(self) -> dict | None:
+        from .transparency import stored_tree_head
+
         row = self.db.execute(
             "SELECT * FROM signed_tree_heads "
+            "WHERE key_id=public_key "
             "ORDER BY tree_size DESC,timestamp DESC,rowid DESC LIMIT 1"
         ).fetchone()
-        return {"version": 1, **dict(row)} if row else None
+        return stored_tree_head(dict(row)) if row else None
+
+    def tree_head_with_consistency_proof(self, old_size: int) -> dict | None:
+        head = self.latest_tree_head()
+        if not head:
+            return None
+        if old_size < 0:
+            raise ValueError("old tree size must not be negative")
+        if old_size > head["tree_size"]:
+            proof = []
+        else:
+            prefix = MerkleTree(
+                row["entry_json"]
+                for row in self.db.execute(
+                    "SELECT entry_json FROM transparency_entries ORDER BY entry_index LIMIT ?",
+                    (head["tree_size"],),
+                )
+            )
+            proof = prefix.consistency_proof(old_size)
+        return {"head": head, "consistency_proof": proof}
 
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters, newest first."""
@@ -716,7 +618,6 @@ class Store:
         where = [
             "kind != ?",
             "id NOT IN (SELECT id FROM hidden_posts)",
-            "id NOT IN (SELECT event_id FROM deleted_events)",
         ]
         params = [REPORT_KIND]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
@@ -759,17 +660,10 @@ class Store:
             0
         ]
 
-    def set_hidden(
-        self, post_id: str, hidden: bool, actor: str = "unknown", reason: str | None = None
-    ) -> bool:
+    def set_hidden(self, post_id: str, hidden: bool, actor: str = "unknown") -> bool:
         """Return False for unknown IDs and events that aren't posts.
 
         Otherwise the visibility version changes, and the feed tells every process."""
-        reason = reason or ("other" if hidden else "restored")
-        if reason not in MODERATION_REASONS or (hidden and reason == "restored"):
-            raise ValueError("invalid moderation reason")
-        if not hidden and reason != "restored":
-            raise ValueError("unhide reason must be restored")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if not self.db.execute(
@@ -786,7 +680,7 @@ class Store:
             timestamp = int(time.time())
             entry_type = "moderation-hide" if hidden else "moderation-unhide"
             commitment = hashlib.sha256(
-                f"moderation:{actor}:{post_id}:{hidden}:{reason}:{index}".encode()
+                f"moderation:{actor}:{post_id}:{hidden}:{index}".encode()
             ).hexdigest()
             control = {
                 "schema": "chaupal-transparency-entry",
@@ -796,7 +690,6 @@ class Store:
                 "event_id": post_id,
                 "kind": 1,
                 "pubkey": actor,
-                "reason": reason,
                 "created_at": timestamp,
                 "first_seen_at": timestamp,
                 "event_commitment": commitment,

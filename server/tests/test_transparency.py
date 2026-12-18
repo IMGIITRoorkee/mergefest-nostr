@@ -154,7 +154,7 @@ def test_calendar_replacement_retains_both_commitments(tmp_path):
     store.close()
 
 
-def test_nip09_deletion_keeps_commitments(tmp_path):
+def test_nip09_event_is_logged_but_does_not_delete_target(tmp_path):
     store = Store(str(tmp_path / "delete.db"))
     secret = secrets.token_hex(32)
     _dept(store, secret)
@@ -162,11 +162,13 @@ def test_nip09_deletion_keeps_commitments(tmp_path):
     assert store.add_event(post)
     deletion = sign_event(secret, 5, "", [["e", post["id"]]])
     assert store.add_event(deletion)
-    assert not store.has_event(post["id"])
-    assert not store.add_event(post)
+    assert store.has_event(post["id"])
     assert store.transparency_tree().size == 2
-    assert store.transparency_proof(post["id"])["deleted_by"]["deletion_event_id"] == deletion["id"]
-    assert any("AUTHORIZED_NIP09_DELETION" in issue for issue in store.transparency_audit())
+    deletion_entry = store.db.execute(
+        "SELECT entry_json FROM transparency_entries WHERE event_id=?", (deletion["id"],)
+    ).fetchone()
+    assert json.loads(deletion_entry["entry_json"])["type"] == "deletion"
+    assert store.transparency_audit() == []
     store.close()
 
 
@@ -176,7 +178,7 @@ def test_signed_tree_head_verification_detects_tampering():
     for changed in (
         {**head, "tree_size": 9},
         {**head, "root_hash": secrets.token_hex(32)},
-        {**head, "signature": "00" * 64},
+        {**head, "event": {**head["event"], "sig": "00" * 64}},
     ):
         assert not verify_tree_head(changed)
 
@@ -186,7 +188,7 @@ def test_audit_detects_corrupted_persisted_checkpoint(tmp_path):
     head = store.save_tree_head(secrets.token_hex(32))
     store.db.execute(
         "UPDATE signed_tree_heads SET signature=? WHERE key_id=?",
-        ("00" * 64, head["key_id"]),
+        ("00" * 64, head["event"]["pubkey"]),
     )
     store.db.commit()
     assert any("INVALID_CHECKPOINT" in issue for issue in store.transparency_audit())
@@ -208,93 +210,43 @@ def test_store_recovers_persisted_log_after_restart(tmp_path):
     reopened.close()
 
 
-def test_signing_key_rotation_requires_and_records_old_key_transition(tmp_path):
-    store = Store(str(tmp_path / "rotation.db"))
-    old_seed, new_seed = secrets.token_hex(32), secrets.token_hex(32)
-    store.save_tree_head(old_seed)
-    try:
-        store.save_tree_head(new_seed)
-        raise AssertionError("rotation without old-key proof must fail")
-    except ValueError as error:
-        assert "PREVIOUS_SIGNING_KEY" in str(error)
-    store.save_tree_head(new_seed, old_seed)
-    transition = store.db.execute("SELECT * FROM signing_key_transitions").fetchone()
-    assert transition is not None
-    assert store.latest_tree_head()["key_id"] == transition["new_key_id"]
-    assert store.transparency_audit() == []
-    store.close()
-
-
-def test_deletion_request_prevents_later_acceptance_of_its_author_event(tmp_path):
+def test_kind5_does_not_change_acceptance_of_its_target(tmp_path):
     store = Store(str(tmp_path / "future-delete.db"))
     secret = secrets.token_hex(32)
     _dept(store, secret)
     post = sign_event(secret, 1, "published later")
     deletion = sign_event(secret, 5, "", [["e", post["id"]]])
     assert store.add_event(deletion)
-    assert not store.add_event(post)
-    assert not store.has_event(post["id"])
-    assert (
-        store.db.execute(
-            "SELECT deletion_event_id FROM deleted_events WHERE event_id=?", (post["id"],)
-        ).fetchone()[0]
-        == deletion["id"]
-    )
+    assert store.add_event(post)
+    assert store.has_event(post["id"])
+    assert store.transparency_tree().size == 2
     store.close()
 
 
-def test_moderation_reasons_are_committed_and_audited(tmp_path):
-    store = Store(str(tmp_path / "moderation-reasons.db"))
+def test_moderation_actions_are_committed_and_audited(tmp_path):
+    store = Store(str(tmp_path / "moderation-actions.db"))
     secret = secrets.token_hex(32)
     _dept(store, secret)
     post = sign_event(secret, 1, "moderated")
     assert store.add_event(post)
 
-    assert store.set_hidden(post["id"], True, post["pubkey"], "harassment")
+    assert store.set_hidden(post["id"], True, post["pubkey"])
     entry = json.loads(
         store.db.execute(
             "SELECT entry_json FROM transparency_entries ORDER BY entry_index DESC LIMIT 1"
         ).fetchone()[0]
     )
-    assert entry["reason"] == "harassment"
     assert entry["pubkey"] == post["pubkey"]
+    assert entry["event_id"] == post["id"]
+    assert entry["type"] == "moderation-hide"
     assert store.transparency_audit() == []
 
     store.db.execute(
         "UPDATE transparency_entries SET entry_json=? WHERE entry_index=?",
-        (json.dumps({**entry, "reason": "privacy"}), entry["index"]),
+        (json.dumps({**entry, "pubkey": "0" * 64}), entry["index"]),
     )
     store.db.commit()
     assert any("MODERATION_ENTRY_MODIFIED" in problem for problem in store.transparency_audit())
-    store.close()
-
-
-def test_reasonless_legacy_moderation_entry_remains_compatible(tmp_path):
-    store = Store(str(tmp_path / "legacy-moderation.db"))
-    actor = secrets.token_hex(32)
-    target = "f" * 64
-    commitment = hashlib.sha256(f"moderation:{actor}:{target}:True:0".encode()).hexdigest()
-    entry = {
-        "schema": "chaupal-transparency-entry",
-        "version": 1,
-        "index": 0,
-        "type": "moderation-hide",
-        "event_id": target,
-        "kind": 1,
-        "pubkey": actor,
-        "created_at": 100,
-        "first_seen_at": 100,
-        "event_commitment": commitment,
-    }
-    encoded = json.dumps(entry, sort_keys=True, separators=(",", ":"))
-    store.db.execute(
-        "INSERT INTO transparency_entries "
-        "(entry_index,event_id,entry_json,first_seen_at,event_hash) VALUES(?,?,?,?,?)",
-        (0, "moderation:0", encoded, 100, commitment),
-    )
-    store.db.commit()
-    assert store.transparency_audit() == []
-    assert store.transparency_proof(target)["entry"].get("reason") is None
     store.close()
 
 

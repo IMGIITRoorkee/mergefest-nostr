@@ -3,13 +3,6 @@ import type { Handles } from "../lib/handles";
 import { adminRequest, reasons, type Summary } from "../lib/reports";
 import { Post } from "./Post";
 
-const moderationReasons = {
-  spam: "Spam",
-  harassment: "Harassment",
-  privacy: "Privacy",
-  other: "Other",
-};
-
 type Props = { secretKey: Uint8Array; handles: Handles; children: ReactNode };
 
 export function Admin({ secretKey, handles, children }: Props) {
@@ -18,7 +11,6 @@ export function Admin({ secretKey, handles, children }: Props) {
   const [reports, setReports] = useState<Summary[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [moderationReason, setModerationReason] = useState<keyof typeof moderationReasons>("spam");
 
   useEffect(() => {
     let active = true;
@@ -40,10 +32,9 @@ export function Admin({ secretKey, handles, children }: Props) {
     try {
       if (item) {
         const action = item.hidden ? "unhide" : "hide";
-        const reason = item.hidden ? "restored" : moderationReason;
         const response = await adminRequest(
           secretKey,
-          "posts/" + item.post.id + "/" + action + "/" + reason,
+          "posts/" + item.post.id + "/" + action,
           "POST",
         );
         if (!response.ok) throw new Error("Couldn’t " + action + " this post.");
@@ -113,25 +104,6 @@ export function Admin({ secretKey, handles, children }: Props) {
                   .join(", ")}
               </span>
               <span className="muted">{item.hidden ? "Hidden" : "Visible"}</span>
-              {!item.hidden && (
-                <label>
-                  Moderation reason
-                  <select
-                    aria-label={`Moderation reason for ${item.post.id}`}
-                    value={moderationReason}
-                    onChange={(event) =>
-                      setModerationReason(event.target.value as keyof typeof moderationReasons)
-                    }
-                    disabled={busy}
-                  >
-                    {Object.entries(moderationReasons).map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
               <button disabled={busy} onClick={() => update(item)}>
                 {item.hidden ? "Unhide" : "Hide"}
               </button>

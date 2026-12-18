@@ -9,6 +9,7 @@ from threading import Event
 import pytest
 
 from chaupal.events import public_key, sign_event
+from chaupal.transparency import MerkleTree
 
 JOIN_URL = "http://testserver/api/join"
 
@@ -42,7 +43,7 @@ def test_nostr_json(client, store):
     assert len(client.get("/.well-known/nostr.json").json()["names"]) == 2
 
 
-def test_transparency_http_proof_head_and_key_endpoints(client, store, new_key):
+def test_transparency_http_proof_and_nostr_head(client, store, new_key):
     secret = new_key()
     store.add_member(public_key(secret), "auditclub", "club")
     event = sign_event(secret, 1, "public notice")
@@ -54,32 +55,54 @@ def test_transparency_http_proof_head_and_key_endpoints(client, store, new_key):
     head = store.save_tree_head(seed)
     response = client.get(f"/api/transparency/{event['id']}").json()
     assert response["status"] == "included"
-    assert response["checkpoint"]["signature"] == head["signature"]
+    assert response["checkpoint"]["event"]["sig"] == head["event"]["sig"]
     assert client.get("/api/transparency/head").json() == head
-    assert client.get("/api/transparency/keys").json() == {"transitions": []}
     assert client.get(f"/api/transparency/{'f' * 64}").json() == {"status": "missing"}
 
-    assert store.set_hidden(event["id"], True, event["pubkey"], "privacy")
+    assert store.set_hidden(event["id"], True, event["pubkey"])
     store.save_tree_head(seed)
     response = client.get(f"/api/transparency/{event['id']}").json()
     assert response["moderations"][0]["status"] == "included"
-    assert response["moderations"][0]["entry"]["reason"] == "privacy"
+    assert response["moderations"][0]["entry"]["pubkey"] == event["pubkey"]
 
 
-def test_transparency_distinguishes_deleted_unlogged_student_post(client, store, new_key):
+def test_transparency_head_returns_consistency_proof(client, store, new_key):
+    secret = new_key()
+    store.add_member(public_key(secret), "treeclub", "club")
+    first = sign_event(secret, 1, "first logged event")
+    assert store.add_event(first)
+    seed = new_key()
+    old = store.save_tree_head(seed)
+    second = sign_event(secret, 1, "second logged event", created_at=first["created_at"] + 1)
+    assert store.add_event(second)
+    store.save_tree_head(seed)
+
+    response = client.get(f"/api/transparency/head?from_size={old['tree_size']}").json()
+    head = response["head"]
+    assert head["tree_size"] == old["tree_size"] + 1
+    assert MerkleTree.verify_consistency(
+        old["tree_size"],
+        head["tree_size"],
+        old["root_hash"],
+        head["root_hash"],
+        response["consistency_proof"],
+    )
+    assert client.get(f"/api/transparency/head?from_size={head['tree_size'] + 1}").json() == {
+        "head": head,
+        "consistency_proof": [],
+    }
+
+
+def test_kind5_does_not_delete_unlogged_student_post(client, store, new_key):
     secret = new_key()
     store.add_member(public_key(secret), "studentpost")
     post = sign_event(secret, 1, "student post")
     deletion = sign_event(secret, 5, "", [["e", post["id"]]])
     assert store.add_event(post)
     assert store.add_event(deletion)
-    assert client.get(f"/api/transparency/{post['id']}").json() == {
-        "status": "deleted",
-        "deleted_by": {
-            "deletion_event_id": deletion["id"],
-            "author_pubkey": post["pubkey"],
-        },
-    }
+    assert store.has_event(post["id"])
+    assert client.get(f"/api/transparency/{post['id']}").json() == {"status": "unsupported"}
+    assert client.get(f"/api/transparency/{deletion['id']}").json()["status"] == "pending"
 
 
 def test_join(client, store, new_key):
@@ -283,8 +306,7 @@ def test_admin_report_summary_and_visibility(client, store, settings, new_key, m
 
     check_summary(False)
     for action in ["hide", "hide", "unhide", "unhide"]:
-        reason = "restored" if action == "unhide" else "spam"
-        response = request("POST", f"/api/admin/posts/{post['id']}/{action}/{reason}")
+        response = request("POST", f"/api/admin/posts/{post['id']}/{action}")
         hidden = action == "hide"
         assert response.json() == {"id": post["id"], "hidden": hidden}
         assert store.query([{}], 10) == ([] if hidden else [post])
@@ -292,15 +314,17 @@ def test_admin_report_summary_and_visibility(client, store, settings, new_key, m
     profile = sign_event(member_key, 0, "{}")
     store.add_event(profile)
     for target in ["unknown", profile["id"]]:
-        assert request("POST", f"/api/admin/posts/{target}/hide/spam").status_code == 404
-    assert request("POST", f"/api/admin/posts/{post['id']}/hide").status_code == 400
-    assert request("POST", f"/api/admin/posts/{post['id']}/hide/not-a-reason").status_code == 400
-    assert request("POST", f"/api/admin/posts/{post['id']}/unhide/spam").status_code == 400
+        assert request("POST", f"/api/admin/posts/{target}/hide").status_code == 404
     entries = [
         json.loads(row[0])
         for row in store.db.execute("SELECT entry_json FROM transparency_entries")
     ]
-    assert any(entry.get("reason") == "spam" for entry in entries)
+    actions = [entry for entry in entries if entry.get("type", "").startswith("moderation-")]
+    assert len(actions) == 4
+    assert all(
+        entry["pubkey"] == public_key(admin) and entry["event_id"] == post["id"]
+        for entry in actions
+    )
 
 
 def test_visibility_updates_only_reach_web_feeds(client, settings, store, member_key):
@@ -320,8 +344,7 @@ def test_visibility_updates_only_reach_web_feeds(client, settings, store, member
         assert ws.receive_json() == ["EOSE", "ordinary"]
         version = subscribe(ws, "chaupal-feed:1")
         for action in ("hide", "unhide"):
-            reason = "spam" if action == "hide" else "restored"
-            path = f"/api/admin/posts/{post['id']}/{action}/{reason}"
+            path = f"/api/admin/posts/{post['id']}/{action}"
             token = auth_header(member_key, "http://testserver" + path)
             assert client.post(path, headers={"Authorization": token}).status_code == 200
             kind, target, updated = ws.receive_json()
