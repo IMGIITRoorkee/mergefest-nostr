@@ -37,7 +37,7 @@ from fastapi import WebSocket
 
 from .calendar import CALENDAR_KINDS
 from .config import Settings
-from .events import check_event
+from .events import check_event, is_text
 from .filters import check_filter, matches_any
 from .store import Store
 
@@ -57,7 +57,12 @@ log = logging.getLogger(__name__)
 
 
 def to_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    text = json.dumps(value, ensure_ascii=False)
+    if not is_text(text):
+        # Something echoed back half of an emoji. As \\u escapes it's still valid JSON,
+        # and it can be sent, so the client gets its answer instead of a closed socket.
+        text = json.dumps(value)
+    return text
 
 
 class Client:
@@ -231,8 +236,14 @@ class Relay:
             await client.room.wait()
             if message.get("text") is None:
                 client.answer("NOTICE", "error: send text messages, not binary")
-            else:
+                continue
+            try:
                 await self.handle(client, message["text"])
+            except Exception:
+                # A message no check caught. Log it for us, keep the connection and its
+                # other subscriptions open, and don't tell the client what went wrong.
+                log.exception("unexpected error handling a relay message")
+                client.answer("NOTICE", "error: could not handle that message")
 
     def drop(self, client: Client, reason: str) -> None:
         """Stop sending to a client. This never waits: serve() notices, and says goodbye."""
@@ -251,13 +262,18 @@ class Relay:
             await asyncio.wait_for(client.websocket.close(1013), GOODBYE_SECONDS)
 
     async def handle(self, client: Client, text: str) -> None:
-        if len(text.encode("utf-8")) > self.settings.max_message_bytes:
+        # "surrogatepass" so text that isn't valid UTF-8 is still measured instead of failing.
+        if len(text.encode("utf-8", "surrogatepass")) > self.settings.max_message_bytes:
             client.answer("NOTICE", "error: message is too big")
             return
         try:
             message = json.loads(text)
         except ValueError:
             client.answer("NOTICE", "error: message is not JSON")
+            return
+        except RecursionError:
+            # Thousands of nested brackets go deeper than Python will follow.
+            client.answer("NOTICE", "error: message is nested too deeply")
             return
         if not isinstance(message, list) or not message or not isinstance(message[0], str):
             client.answer("NOTICE", 'error: message must be a JSON array like ["REQ", ...]')
@@ -273,13 +289,18 @@ class Relay:
         elif kind == "REQ" and len(message) >= 3:
             await self.on_req(client, message[1], message[2:])
         elif kind == "CLOSE" and len(message) == 2:
+            if not isinstance(message[1], str):
+                client.answer("NOTICE", "error: subscription id must be a string")
+                return
             client.subscriptions.pop(message[1], None)
         else:
-            client.answer("NOTICE", f"error: can't handle this {kind} message")
+            # Only echo the type back if it's short; it's whatever the client sent.
+            name = kind if len(kind) <= 16 else kind[:16] + "…"
+            client.answer("NOTICE", f"error: can't handle this {name} message")
 
     def on_event(self, client: Client, event: object) -> None:
         event_id = event.get("id", "") if isinstance(event, dict) else ""
-        if not isinstance(event_id, str):
+        if not is_text(event_id) or len(event_id) > 64:
             event_id = ""
 
         problem = check_event(event, self.settings.max_future_seconds)
@@ -316,12 +337,17 @@ class Relay:
         self.wake()
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
-        if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
+        if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
             client.answer("NOTICE", "error: subscription id must be 1 to 64 characters")
             return
         for filter_ in filters:
             problem = check_filter(filter_)
             if problem:
+                # A REQ replaces any open subscription with the same id, so a broken one
+                # ends the old one too. Otherwise it would keep sending events after the
+                # client was told CLOSED.
+                client.subscriptions.pop(sub_id, None)
+                client.since.pop(sub_id, None)
                 client.answer("CLOSED", sub_id, f"invalid: {problem}")
                 return
 
