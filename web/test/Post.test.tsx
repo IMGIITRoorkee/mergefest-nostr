@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Event } from "nostr-tools";
 import { Post } from "../src/components/Post";
 
@@ -31,6 +31,54 @@ describe("Post", () => {
   it("shows HTML in a post as plain text", () => {
     render(<Post event={{ ...event, content: "<b>bold</b>" }} />);
     expect(screen.getByText("<b>bold</b>")).toBeInTheDocument();
+  });
+
+  it("keeps the like button read-only when logged out", () => {
+    const onLike = vi.fn();
+    render(<Post event={event} likeCount={5} canLike={false} onLike={onLike} />);
+
+    const button = screen.getByRole("button", { name: "Like (5)" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button);
+    expect(onLike).not.toHaveBeenCalled();
+  });
+
+  it("prevents duplicate publishes on rapid double-clicks and renders filled state once liked", async () => {
+    let resolvePublish!: () => void;
+    const onLike = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePublish = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <Post event={event} likeCount={3} likedByMe={false} canLike={true} onLike={onLike} />,
+    );
+
+    const button = screen.getByRole("button", { name: "Like (3)" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    expect(onLike).toHaveBeenCalledTimes(1);
+    expect(button).toBeDisabled();
+
+    resolvePublish();
+    await waitFor(() => expect(button).not.toBeDisabled());
+
+    rerender(<Post event={event} likeCount={4} likedByMe={true} canLike={true} onLike={onLike} />);
+    const likedButton = screen.getByRole("button", { name: "Unlike (4)" });
+    expect(likedButton).toHaveAttribute("aria-pressed", "true");
+    expect(likedButton).not.toBeDisabled();
+  });
+
+  it("shows the relay error when liking is refused", async () => {
+    const onLike = vi.fn().mockRejectedValue(new Error("blocked: members only"));
+    render(<Post event={event} likeCount={0} likedByMe={false} canLike={true} onLike={onLike} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Like (0)" }));
+    expect(await screen.findByText("blocked: members only")).toBeInTheDocument();
   });
 
   it("shows the profile picture when given an https URL", () => {

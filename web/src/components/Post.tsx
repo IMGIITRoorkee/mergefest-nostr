@@ -11,6 +11,10 @@ type Props = {
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
+  likeCount?: number;
+  likedByMe?: boolean;
+  canLike?: boolean;
+  onLike?: (post: Event) => Promise<void> | void;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -25,11 +29,37 @@ function validHttpsUrl(raw?: string): string | undefined {
   }
 }
 
-export function Post({ event, profile, handle, children, context }: Props) {
+export function Post({
+  event,
+  profile,
+  handle,
+  children,
+  context,
+  likeCount = 0,
+  likedByMe = false,
+  canLike = false,
+  onLike,
+}: Props) {
+  const [liking, setLiking] = useState(false);
+  const [likeError, setLikeError] = useState("");
+
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showPicture = picture !== undefined && picture !== failedUrl;
+
+  async function handleLike() {
+    if (!canLike || liking || !onLike) return;
+    setLiking(true);
+    setLikeError("");
+    try {
+      await onLike(event);
+    } catch (err) {
+      setLikeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLiking(false);
+    }
+  }
 
   return (
     <article className="post">
@@ -69,7 +99,23 @@ export function Post({ event, profile, handle, children, context }: Props) {
             ),
           )}
         </p>
-        {children}
+        <footer className="post-actions">
+          <button
+            type="button"
+            className={`like-button${likedByMe ? " liked" : ""}`}
+            aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
+            aria-pressed={likedByMe}
+            disabled={!canLike || liking}
+            onClick={handleLike}
+          >
+            <span className="like-icon" aria-hidden="true">
+              {likedByMe ? "♥" : "♡"}
+            </span>
+            <span>{likeCount}</span>
+          </button>
+          {children}
+          {likeError && <span className="error">{likeError}</span>}
+        </footer>
       </div>
     </article>
   );
