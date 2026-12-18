@@ -108,3 +108,48 @@ it("loads the admin queue and signs the hide request for the selected post", asy
     ]),
   );
 });
+
+it("bans the author of a reported post after confirming, and reloads the queue", async () => {
+  const summary = { post, reporter_count: 2, reasons: ["spam"], hidden: false };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([summary]))
+    .mockResolvedValueOnce(Response.json({ banned: post.pubkey }))
+    .mockResolvedValueOnce(Response.json([]));
+  vi.stubGlobal("fetch", request);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  await screen.findByText("2 reporters");
+  fireEvent.click(screen.getByText("Ban author"));
+  await waitFor(() => expect(screen.getByText("No reported posts.")).toBeInTheDocument());
+  expect(confirm).toHaveBeenCalled();
+  const [url, options] = request.mock.calls[2];
+  expect(url).toBe(window.location.origin + "/api/admin/bans/" + post.pubkey);
+  expect(options.method).toBe("POST");
+  confirm.mockRestore();
+});
+
+it("doesn't ban anyone if the admin says no", async () => {
+  const summary = { post, reporter_count: 1, reasons: ["spam"], hidden: false };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([summary]));
+  vi.stubGlobal("fetch", request);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  fireEvent.click(await screen.findByText("Ban author"));
+  expect(request).toHaveBeenCalledTimes(2);
+  confirm.mockRestore();
+});
