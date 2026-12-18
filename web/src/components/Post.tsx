@@ -1,10 +1,13 @@
 import { useState } from "react";
-import type { Event } from "nostr-tools";
+import { nip19, type Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
 import { splitHashtags } from "../lib/hashtags";
+import type { Handles } from "../lib/handles";
+import { splitReferences } from "../lib/mentions";
 
 type Props = {
+  handles?: Handles;
   event: Event;
   children?: React.ReactNode;
   context?: string;
@@ -31,6 +34,7 @@ function validHttpsUrl(raw?: string): string | undefined {
 
 export function Post({
   event,
+  handles,
   profile,
   handle,
   children,
@@ -89,13 +93,44 @@ export function Post({
         </header>
         {context && <div className="reply-context">{context}</div>}
         <p className="post-content">
-          {splitHashtags(event.content).map(({ text, tag }, index) =>
-            tag ? (
-              <a key={index} className="hashtag" href={"?tag=" + encodeURIComponent(tag)}>
-                {text}
+          {splitReferences(event.content).flatMap(({ text, reference }, part) =>
+            reference ? (
+              <a
+                key={`ref-${part}`}
+                className={
+                  reference.type === "event"
+                    ? "event-reference"
+                    : handles?.has(reference.key)
+                      ? "mention"
+                      : "mention unknown"
+                }
+                href={`nostr:${reference.text.replace(/^nostr:/i, "")}`}
+                title={
+                  reference.type === "profile" && !handles?.has(reference.key)
+                    ? `Not a member: ${reference.key}`
+                    : reference.key
+                }
+              >
+                {reference.type === "event"
+                  ? `${nip19.noteEncode(reference.key).slice(0, 11)}…${nip19.noteEncode(reference.key).slice(-4)}`
+                  : handles?.has(reference.key)
+                    ? `@${handles.get(reference.key)}`
+                    : shortKey(reference.key)}
               </a>
             ) : (
-              text
+              splitHashtags(text).map(({ text, tag }, index) =>
+                tag ? (
+                  <a
+                    key={`${part}-${index}`}
+                    className="hashtag"
+                    href={"?tag=" + encodeURIComponent(tag)}
+                  >
+                    {text}
+                  </a>
+                ) : (
+                  text
+                ),
+              )
             ),
           )}
         </p>

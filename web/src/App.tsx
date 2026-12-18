@@ -87,6 +87,7 @@ export default function App() {
                   relay={relay}
                   secretKey={secretKey}
                   connected={status === "connected"}
+                  handles={handles}
                   canCreateEvents={allowEvents}
                   editingEvent={editingEvent}
                   onCancelEdit={() => setEditingEvent(null)}

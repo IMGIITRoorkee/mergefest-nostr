@@ -11,8 +11,12 @@ import {
 import { hashtagTags } from "../lib/hashtags";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
+import type { Handles } from "../lib/handles";
+import { mentionTags } from "../lib/mentions";
+import { MentionInput } from "./MentionInput";
 
 type Props = {
+  handles?: Handles;
   relay: Relay;
   secretKey: Uint8Array;
   /** Whether the relay is connected. Without it you can write, but not post. */
@@ -102,6 +106,7 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 
 export function Composer({
   relay,
+  handles,
   secretKey,
   connected,
   reply,
@@ -175,7 +180,10 @@ export function Composer({
         {
           kind: 1,
           created_at: Math.floor(Date.now() / 1000),
-          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content)],
+          tags: [
+            ...mentionTags(content, reply ? replyTags(reply.parent) : []),
+            ...hashtagTags(content),
+          ],
           content,
         },
         secretKey,
@@ -320,9 +328,11 @@ export function Composer({
 
       {!showEventForm ? (
         <form onSubmit={submitPost}>
-          <textarea
+          <MentionInput
+            relay={relay}
+            handles={handles}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={setText}
             onKeyDown={handlePostKeyDown}
             placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
             aria-label={reply ? "New reply" : "New post"}
