@@ -78,7 +78,7 @@ const SHAPES: Record<string, string> = {
   "8": "b",
 };
 
-const FAKE_TICKS = /[\u2713\u2714\u2611\u2705\u{1f5f9}\u{1f5f8}\u237b\u2717]/u;
+const FAKE_TICKS = /[\u2713\u2714\u2611\u2705\u{1f5f9}\u{1f5f8}\u237b\u221a]/u;
 const BIDI_CHARS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 const JOINERS = new Set(["\u200c", "\u200d"]);
 const INVISIBLE_FORMAT = /\p{Cf}/u;

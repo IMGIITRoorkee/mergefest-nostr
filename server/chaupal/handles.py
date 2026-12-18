@@ -88,7 +88,7 @@ _HOMOGLYPHS = str.maketrans(
 )
 
 # Characters people use to fake a verification tick in their display name.
-_FAKE_TICKS = frozenset("✓✔☑✅🗹🗸⍻✓✗")
+_FAKE_TICKS = frozenset("✓✔☑✅🗹🗸⍻√")
 
 # Bidirectional controls that can reverse or hide text direction.
 _BIDI_CHARS = frozenset(
