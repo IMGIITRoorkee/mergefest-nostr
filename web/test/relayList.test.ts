@@ -4,6 +4,7 @@ import {
   newer,
   normalizeRelayUrl,
   parseRelayList,
+  relayUrlProblem,
   planOutbox,
   readRelays,
   relayListTags,
@@ -28,6 +29,16 @@ describe("relay lists", () => {
     expect(normalizeRelayUrl("ws://")).toBeNull();
   });
 
+  it("allows ws:// only for relays on this computer", () => {
+    expect(relayUrlProblem("wss://relay.example.com")).toBeNull();
+    expect(relayUrlProblem("ws://localhost:8001")).toBeNull();
+    expect(relayUrlProblem("ws://127.0.0.1:8001")).toBeNull();
+    expect(relayUrlProblem("ws://[::1]:8001")).toBeNull();
+    expect(relayUrlProblem("ws://192.168.1.5:8001")).toMatch(/Browsers block ws:\/\//);
+    expect(relayUrlProblem("ws://relay.example.com")).toMatch(/Use wss:\/\//);
+    expect(relayUrlProblem("http://relay.example.com")).toMatch(/starts with wss:\/\//);
+  });
+
   it("reads markers, skips junk and merges repeats", () => {
     const entries = parseRelayList(
       list([
@@ -37,6 +48,7 @@ describe("relay lists", () => {
         ["r", "not a relay"],
         ["r", "ws://localhost:8003", "nonsense"],
         ["p", "ws://localhost:8004"],
+        ["r", "ws://relay.example.com"],
         ["r", OUR],
       ]),
     );

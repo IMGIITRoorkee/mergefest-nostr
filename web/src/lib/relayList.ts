@@ -29,13 +29,28 @@ export function normalizeRelayUrl(input: string): string | null {
   }
 }
 
-/** The relays in a kind 10002 event. Broken and repeated entries are skipped. */
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Why this relay address can't be used, or null if it can. The site is served over https,
+ * and browsers block ws:// from an https page, so ws:// is only for relays on this computer.
+ */
+export function relayUrlProblem(input: string): string | null {
+  const url = normalizeRelayUrl(input);
+  if (!url) return "A relay address starts with wss:// (or ws:// for a relay on this computer).";
+  if (url.startsWith("ws://") && !LOCAL_HOSTS.has(new URL(url).hostname)) {
+    return "Use wss://. Browsers block ws:// relays on a secure (https) page; ws:// only works for relays on this computer (localhost).";
+  }
+  return null;
+}
+
+/** The relays in a kind 10002 event. Broken, repeated and unusable entries are skipped. */
 export function parseRelayList(event: Event): RelayEntry[] {
   const byUrl = new Map<string, RelayEntry>();
   for (const tag of event.tags) {
     if (tag[0] !== "r" || typeof tag[1] !== "string") continue;
     const url = normalizeRelayUrl(tag[1]);
-    if (!url) continue;
+    if (!url || relayUrlProblem(url)) continue;
     const marker = tag[2];
     const read = marker === undefined || marker === "" || marker === "read";
     const write = marker === undefined || marker === "" || marker === "write";

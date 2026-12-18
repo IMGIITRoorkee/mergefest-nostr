@@ -11,6 +11,7 @@ import { RelaySettings } from "./components/RelaySettings";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
+import { useAllowedRelays } from "./lib/allowedRelays";
 import { publishToRelays, useMyRelays } from "./lib/myRelays";
 import { RelayPool } from "./lib/pool";
 import { RELAY_URL, useRelay } from "./lib/relay";
@@ -37,6 +38,8 @@ export default function App() {
   const myRelays = useMyRelays(pool, OUR_URL, pubkey);
   const myWriteRelays = writeRelays(myRelays.relays);
   const myReadRelays = readRelays(myRelays.relays);
+  const { allowed, allow, forget } = useAllowedRelays(pubkey);
+  const trusted = [...myRelays.relays.map((entry) => entry.url), ...allowed];
   // With other write relays, posting still works while our relay is down.
   const canPost = status === "connected" || myWriteRelays.length > 1;
 
@@ -123,6 +126,8 @@ export default function App() {
                   <RelaySettings
                     relays={myRelays.relays}
                     ourUrl={OUR_URL}
+                    allowed={allowed}
+                    onForget={forget}
                     onSave={(entries) => myRelays.save(entries, secretKey)}
                     onClose={() => setView("campus")}
                   />
@@ -162,6 +167,8 @@ export default function App() {
                         ourUrl={OUR_URL}
                         pubkey={pubkey}
                         readRelays={myReadRelays}
+                        trusted={trusted}
+                        onAllow={allow}
                         handles={handles}
                         onRetry={retry}
                       />

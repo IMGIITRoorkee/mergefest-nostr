@@ -1,15 +1,23 @@
 import { useState, type FormEvent } from "react";
-import { normalizeRelayUrl, withOurRelay, type RelayEntry } from "../lib/relayList";
+import {
+  normalizeRelayUrl,
+  relayUrlProblem,
+  withOurRelay,
+  type RelayEntry,
+} from "../lib/relayList";
 
 type Props = {
   relays: RelayEntry[];
   ourUrl: string;
+  /** Other people's relays you allowed the Following feed to read from. */
+  allowed?: string[];
+  onForget?: (url: string) => void;
   onSave: (relays: RelayEntry[]) => Promise<void>;
   onClose: () => void;
 };
 
 /** Manage your NIP-65 relay list. Our relay is always in it, for reading and writing. */
-export function RelaySettings({ relays, ourUrl, onSave, onClose }: Props) {
+export function RelaySettings({ relays, ourUrl, allowed = [], onForget, onSave, onClose }: Props) {
   const [draft, setDraft] = useState<RelayEntry[]>(relays);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
@@ -24,9 +32,10 @@ export function RelaySettings({ relays, ourUrl, onSave, onClose }: Props) {
 
   function add(e: FormEvent) {
     e.preventDefault();
+    const problem = relayUrlProblem(url);
     const clean = normalizeRelayUrl(url);
-    if (!clean) {
-      setError("A relay address starts with ws:// or wss://");
+    if (problem || !clean) {
+      setError(problem ?? "That isn't a relay address.");
       return;
     }
     if (list.some((entry) => entry.url === clean)) {
@@ -122,6 +131,30 @@ export function RelaySettings({ relays, ourUrl, onSave, onClose }: Props) {
           Add
         </button>
       </form>
+      {allowed.length > 0 && (
+        <>
+          <h3>Other relays you allowed</h3>
+          <p className="muted">
+            The Following feed reads people you follow from these. They aren't in your list, and
+            nothing is posted to them.
+          </p>
+          <ul className="relay-list">
+            {allowed.map((url) => (
+              <li key={url}>
+                <code>{url}</code>
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`Stop using ${url}`}
+                  onClick={() => onForget?.(url)}
+                >
+                  Stop using
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <div className="composer-footer">
         {error && (
           <p role="alert" className="error">

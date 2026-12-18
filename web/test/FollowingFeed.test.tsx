@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { Event, Relay } from "nostr-tools";
 import { FollowingFeed } from "../src/components/FollowingFeed";
 import { RelayPool } from "../src/lib/pool";
@@ -49,7 +49,15 @@ describe("FollowingFeed", () => {
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
     render(
-      <FollowingFeed pool={pool} ourUrl={OUR} pubkey={ME} readRelays={[OUR]} handles={new Map()} />,
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR, B, C]}
+        onAllow={() => {}}
+        handles={new Map()}
+      />,
     );
     await flush();
     expect(screen.getByText("Loading who you follow…")).toBeInTheDocument();
@@ -108,7 +116,15 @@ describe("FollowingFeed", () => {
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
     render(
-      <FollowingFeed pool={pool} ourUrl={OUR} pubkey={ME} readRelays={[OUR]} handles={new Map()} />,
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR, B, C]}
+        onAllow={() => {}}
+        handles={new Map()}
+      />,
     );
     await flush();
     send(our, 3, [
@@ -133,10 +149,63 @@ describe("FollowingFeed", () => {
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
     render(
-      <FollowingFeed pool={pool} ourUrl={OUR} pubkey={ME} readRelays={[OUR]} handles={new Map()} />,
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR, B, C]}
+        onAllow={() => {}}
+        handles={new Map()}
+      />,
     );
     await flush();
     send(our, 3, []);
     expect(screen.getByText(/You don't follow anyone yet/)).toBeInTheDocument();
+  });
+
+  it("asks before reading from a relay you didn't add", async () => {
+    const pool = new RelayPool({ makeRelay: (url) => new FakeRelay(url) as unknown as Relay });
+    const our = new FakeRelay(OUR);
+    our.succeed();
+    pool.setMain(OUR, our as unknown as Relay);
+    const allowed: string[] = [];
+    const feed = () => (
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR, ...allowed]}
+        onAllow={(url) => allowed.push(url)}
+        handles={new Map()}
+      />
+    );
+    const { rerender } = render(feed());
+    await flush();
+    send(our, 3, [event(ME, 3, [["p", RIYA]])]);
+    await flush();
+    send(our, 10002, [
+      event(RIYA, 10002, [
+        ["r", "wss://tracker.example"],
+        ["r", "ws://tracker.example:7777"],
+      ]),
+    ]);
+    await flush();
+
+    // Nothing opened there yet; Riya is looked for on our relay meanwhile.
+    expect(at("wss://tracker.example/")).toHaveLength(0);
+    expect(sub(our, 1).filters[0].authors).toEqual([RIYA]);
+    // ws:// to another computer is skipped entirely, so only one question.
+    expect(screen.getAllByRole("group")).toHaveLength(1);
+    expect(screen.getByText(/1 person you follow posts on/)).toHaveTextContent("tracker.example");
+    expect(screen.getByText(/will see your IP address/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(allowed).toEqual(["wss://tracker.example/"]);
+    rerender(feed());
+    await flush();
+    expect(at("wss://tracker.example/")).toHaveLength(1);
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
   });
 });

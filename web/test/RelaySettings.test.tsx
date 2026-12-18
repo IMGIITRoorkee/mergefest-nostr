@@ -22,7 +22,10 @@ describe("RelaySettings", () => {
 
     const box = screen.getByLabelText("Relay address");
     await user.type(box, "localhost:8001{Enter}");
-    expect(screen.getByRole("alert")).toHaveTextContent("starts with ws:// or wss://");
+    expect(screen.getByRole("alert")).toHaveTextContent("starts with wss://");
+    await user.clear(box);
+    await user.type(box, "ws://relay.example.com{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent("Browsers block ws:// relays");
 
     await user.clear(box);
     await user.type(box, "WS://localhost:8001{Enter}");
@@ -58,5 +61,22 @@ describe("RelaySettings", () => {
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("No relay took the post.");
+  });
+
+  it("lists other relays you allowed, and lets you stop using them", async () => {
+    const user = userEvent.setup();
+    const onForget = vi.fn();
+    render(
+      <RelaySettings
+        relays={[]}
+        ourUrl={OUR}
+        allowed={["wss://tracker.example/"]}
+        onForget={onForget}
+        onSave={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Stop using wss://tracker.example/" }));
+    expect(onForget).toHaveBeenCalledWith("wss://tracker.example/");
   });
 });
