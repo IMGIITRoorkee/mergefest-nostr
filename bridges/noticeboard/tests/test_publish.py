@@ -2,6 +2,7 @@ import json
 import logging
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
@@ -81,6 +82,23 @@ def test_notice_from_the_noticeboard_reaches_the_relay(bridge, relay, noticeboar
     ]
 
 
+def test_notice_that_went_up_while_the_bridge_was_stopped_reaches_apps_that_caught_up(
+    bridge, relay, noticeboard, keys
+):
+    # The noticeboard's notices went up days ago, and the bridge was stopped all along.
+    relay.start()
+    noticeboard.start()
+    for handle, key in keys.items():
+        relay.add_member(handle, key)
+    # An app that catches up now asks only for posts dated after it last synced, less a minute.
+    synced = int(time.time())
+    bridge.check_feed()
+    bridge.publish()
+    assert len(relay.since(synced - 60)) == 3
+    plan = next(post for post in relay.posts() if post["content"].startswith("Mid-sem"))
+    assert plan["content"].endswith("Posted on the noticeboard on 14 Dec 2026 at 10:00 IST")
+
+
 def test_refused_post_does_not_block_others_and_is_tried_again(bridge, relay, keys, logs):
     relay.start()
     relay.add_member("maths-dept", keys["maths-dept"])
@@ -96,7 +114,7 @@ def test_refused_post_does_not_block_others_and_is_tried_again(bridge, relay, ke
 
     relay.add_member("physics-dept", keys["physics-dept"])
     bridge.publish()
-    assert titles(relay.posts()) == ["Notice a", "Notice b", "Correction: Notice a"]
+    assert titles(relay.posts()) == ["Notice b", "Notice a", "Correction: Notice a"]
 
 
 # --------------------------------------------------------------------- crashes
@@ -321,8 +339,8 @@ def test_relay_restart_is_caught_up_in_order(bridge, relay, keys):
     assert titles(relay.posts()) == [
         "Notice a",
         "Notice b",
-        "Notice c",
         "Correction: Notice b",
+        "Notice c",
     ]
     assert bridge.queue.pending() == []
 

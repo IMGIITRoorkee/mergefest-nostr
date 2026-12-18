@@ -1,3 +1,4 @@
+import json
 import secrets
 import socket
 import threading
@@ -49,9 +50,14 @@ def relay(tmp_path):
     """A stopped relay. Its database outlives a restart."""
     server = Server(lambda: create_relay(Settings(db_path=str(tmp_path / "relay.db"))))
     server.url = f"ws://127.0.0.1:{server.port}"
-    server.posts = lambda: sorted(
-        server.app.state.store.query([{"kinds": [1]}], 500), key=lambda e: e["created_at"]
-    )
+    # In the order the relay stored them: posts sent in the same second share a date.
+    server.posts = lambda: [
+        json.loads(row[0])
+        for row in server.app.state.store.db.execute(
+            "SELECT raw FROM events WHERE kind = 1 ORDER BY rowid"
+        )
+    ]
+    server.since = lambda since: server.app.state.store.query([{"kinds": [1], "since": since}], 500)
     server.add_member = lambda handle, key: server.app.state.store.add_member(
         public_key(key), handle, "department"
     )

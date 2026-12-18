@@ -11,7 +11,7 @@ from bridge import Bridge, Queue, load_keys
 
 NOW = 1781500000
 TIME = "2026-06-14T10:00:00+05:30"
-UNIX_TIME = 1781411400
+POSTED = "Posted on the noticeboard on 14 Jun 2026 at 10:00 IST"
 
 
 def notice(id_="n1", **change):
@@ -49,16 +49,18 @@ def test_new_notice_is_signed_by_its_department(bridge, keys):
     assert check_event(event) is None
     assert event["pubkey"] == public_key(keys["maths-dept"])
     assert event["kind"] == 1
-    assert event["created_at"] == UNIX_TIME
     assert event["content"] == (
         "Tutorial moved\n\nTutorial 5 is in room 102.\n\nhttps://notices.example/tutorial-5.pdf"
+        f"\n\n{POSTED}"
     )
     assert not [tag for tag in event["tags"] if tag[0] == "e"]
 
 
 def test_notice_without_a_pdf_is_posted(bridge):
     collect(bridge, notice(pdf=None))
-    assert queued(bridge)[0]["content"] == "Tutorial moved\n\nTutorial 5 is in room 102."
+    assert (
+        queued(bridge)[0]["content"] == f"Tutorial moved\n\nTutorial 5 is in room 102.\n\n{POSTED}"
+    )
 
 
 def test_seeing_a_notice_again_queues_nothing(bridge):
@@ -98,8 +100,10 @@ def test_notices_are_queued_by_time_then_id(bridge):
     assert titles(bridge) == ["First", "Second", "Third"]
 
 
-def test_notice_from_the_future_is_dated_now(bridge):
-    collect(bridge, notice(time="2030-01-01T00:00:00+05:30"))
+@pytest.mark.parametrize("time", [TIME, "2030-01-01T00:00:00+05:30"])
+def test_post_is_dated_when_the_bridge_first_sees_the_notice(bridge, time):
+    # Not when it went up: an app that caught up in between asks only for newer posts.
+    collect(bridge, notice(time=time))
     assert queued(bridge)[0]["created_at"] == NOW
 
 
@@ -129,7 +133,9 @@ def test_correction_shows_the_notice_time(bridge):
     # Otherwise a correction to only the time would look the same as the first post.
     collect(bridge, notice())
     collect(bridge, notice(time="2026-06-14T12:00:00+05:30"))
-    assert "Notice dated 14 Jun 2026, 12:00 IST" in queued(bridge)[1]["content"]
+    assert queued(bridge)[1]["content"].endswith(
+        "Posted on the noticeboard on 14 Jun 2026 at 12:00 IST"
+    )
 
 
 def test_every_correction_points_at_the_first_post(bridge):

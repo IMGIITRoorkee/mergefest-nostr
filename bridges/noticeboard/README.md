@@ -68,6 +68,8 @@ It holds signed posts but no secret keys.
 
 **Posts each notice once.** A post is signed and saved before it's sent, and only that saved copy is ever sent. If the bridge stops before noting that the relay accepted a post, it sends the same post again, and the relay answers `duplicate` and keeps one copy.
 
+**Dates posts when it first sees the notice.** So a notice that went up while the bridge was stopped still reaches apps that caught up in the meantime, which only ask for posts newer than what they have. The post ends with the noticeboard's own time, like "Posted on the noticeboard on 14 Dec 2026 at 10:00 IST".
+
 **Corrects edited notices.** If the department, title, text, PDF link or time changes, it posts a new note starting "Correction:", with an `e` tag for the first post. If the department changed, the new department signs it. The bridge only sees the noticeboard once a minute, so two quick edits become one correction.
 
 **Waits out an outage.** If the feed or the relay is down, it tries again after 1 minute, then 2, 4, 8 and at most 15. The other one carries on as normal, and saved posts go out in order afterwards. To try straight away, restart the bridge.
@@ -84,7 +86,7 @@ Run one bridge for each `bridge.db`.
 
 ## What it doesn't do yet
 
-**Late posts keep the notice's time.** A post is dated when its notice went up, not when it reached Chaupal. So if the bridge or the relay was down for a while, the post appears below newer ones. Also, the web app only fetches posts dated after its last sync, so anyone whose app reconnected in the meantime won't see the post until they reload. A post the relay refused also keeps its first date when it goes out later. Corrections are dated when they're made, so they don't have this problem.
+**Posts held up by the relay keep their first date.** A post is dated when it's signed and saved, and changing the date would mean signing a new post, so it could appear twice. So if the relay was down or refused a post for a while, the post appears below newer ones when it finally goes out, and anyone whose app reconnected in the meantime won't see it until they reload.
 
 **Taken-down notices stay up.** If a notice is removed from the noticeboard, the bridge does nothing and its post stays on Chaupal. The relay can't delete posts yet.
 

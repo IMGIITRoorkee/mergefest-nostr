@@ -102,22 +102,21 @@ def event_message(event: dict) -> str:
 
 def make_event(notice: Notice, secret: str, now: int, first_id: str | None) -> dict:
     """Sign a post. With first_id it's a correction to that post."""
-    # The relay refuses posts from the future.
-    created_at = min(int(notice.time.timestamp()), now)
     title = notice.title
     # Two notices with the same words and time would otherwise get the same event id.
     tags = [["notice", notice.id]]
     parts = [notice.text]
     if notice.pdf:
         parts.append(str(notice.pdf))
+    parts.append(f"Posted on the noticeboard on {notice.time.astimezone(IST):%d %b %Y at %H:%M %Z}")
     if first_id:
-        created_at = now
         title = f"Correction: {title}"
-        parts.append(f"Notice dated {notice.time.astimezone(IST):%d %b %Y, %H:%M %Z}")
         # "mention", because the web app folds away replies and people should see this.
         tags.append(["e", first_id, "", "mention"])
 
-    event = sign_event(secret, 1, "\n\n".join([title, *parts]), tags, created_at)
+    # Dated now, not when the notice went up: after a reconnect the web app asks only for
+    # posts newer than what it has, so an older date would hide a notice that arrived late.
+    event = sign_event(secret, 1, "\n\n".join([title, *parts]), tags, now)
     if len(event_message(event).encode()) > Settings.max_message_bytes:
         raise ValueError("it is too big for the relay")
     return event
