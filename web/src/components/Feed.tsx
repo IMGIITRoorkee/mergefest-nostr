@@ -16,6 +16,7 @@ import { Composer } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
+import { RelayStatus } from "./RelayStatus";
 
 const POST_KIND = 1;
 const PROFILE_KIND = 0;
@@ -40,6 +41,10 @@ type Props = {
   onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
   connected?: boolean;
+  /** Sends a post or reply to all your write relays. */
+  publishPost?: (event: Event) => Promise<unknown>;
+  /** Sends your post again to the relays that didn't take it. */
+  onRetry?: (event: Event, urls: string[]) => void;
 };
 
 const PAGE_SIZE = 200;
@@ -180,6 +185,8 @@ function PostList({
   onEditEvent,
   secretKey,
   connected,
+  publishPost,
+  onRetry,
   tag,
   pageSize,
   refresh,
@@ -472,6 +479,7 @@ function PostList({
                     <Reply
                       relay={relay}
                       connected={connected ?? relay.connected}
+                      publishPost={publishPost}
                       secretKey={secretKey}
                       event={event}
                       expand={() => {
@@ -490,6 +498,7 @@ function PostList({
                     </button>
                   )}
                 </div>
+                {currentPubkey === event.pubkey && <RelayStatus event={event} onRetry={onRetry} />}
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
               </Post>
             </div>
