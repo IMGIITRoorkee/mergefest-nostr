@@ -542,7 +542,9 @@ button.link.report {
 }
 
 .relay-status {
-  margin-top: 8px;
+  /* Its own line under the like and reply buttons. */
+  flex-basis: 100%;
+  order: 10;
   font-size: 0.85rem;
   color: var(--muted);
 }
@@ -621,6 +623,7 @@ button.link.report {
 }
 
 .post-via {
+  order: 9;
   font-size: 0.8rem;
   color: var(--muted);
 }
