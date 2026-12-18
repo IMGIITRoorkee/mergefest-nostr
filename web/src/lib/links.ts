@@ -35,8 +35,14 @@ export function splitLinks(content: string) {
     } catch {
       continue;
     }
+    const honest = link.toLowerCase().startsWith(`${url.protocol}//${url.host}`);
+    const linktext = linkLabel(link, url);
     if (match.index > start) parts.push({ text: content.slice(start, match.index) });
-    parts.push({ text: linkLabel(link, url), href: link });
+    if (honest) {
+      parts.push({ text: linktext, href: link });
+    } else {
+      parts.push({ text: linktext });
+    }
     start = match.index + link.length;
   }
   if (start < content.length) parts.push({ text: content.slice(start) });

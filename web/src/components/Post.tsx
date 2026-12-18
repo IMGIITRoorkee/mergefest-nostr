@@ -106,7 +106,7 @@ export function Post({
           {children}
           {likeError && <span className="error">{likeError}</span>}
         </footer>
-      </div >
-    </article >
+      </div>
+    </article>
   );
 }

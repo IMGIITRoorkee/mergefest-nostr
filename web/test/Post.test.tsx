@@ -117,7 +117,7 @@ describe("Post", () => {
     expect(container.querySelector(".avatar img")).toBeNull();
     expect(container.querySelector(".avatar")?.textContent).toBe("Q");
   });
-  
+
   const showCustom = (content: string) => render(<Post event={{ ...event, content }} />);
   const hrefs = () => screen.queryAllByRole("link").map((a) => a.getAttribute("href"));
 
@@ -160,8 +160,9 @@ describe("Post", () => {
     expect(link.textContent!.length).toBeLessThan(60);
   });
 
-  it("keeps hyphens", () => {
-    showCustom("https://my-site.com/a-b");
+  it("keeps hyphens and no clickable link for dishonest links", () => {
+    showCustom("https://my-site.com/a-b https://google.com@evil.example/login");
     expect(hrefs()[0]).toBe("https://my-site.com/a-b");
+    expect(hrefs().length).toBe(1);
   });
 });
