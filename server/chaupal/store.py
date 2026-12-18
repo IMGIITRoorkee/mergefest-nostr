@@ -1,7 +1,14 @@
-"""Everything the relay saves, in one SQLite file: events and members."""
+"""Everything the relay saves, in one SQLite file: events and members.
+
+Several relay processes can share the file. The `feed` table is how they hear about each
+other's new events: every event that should go out to subscribers gets a row there, in the
+same transaction that saves it, and each process reads the rows it hasn't seen yet (see
+relay.py). Hiding or unhiding a post adds a row too, so every process can tell its feeds.
+"""
 
 import json
 import re
+import secrets
 import sqlite3
 import time
 
@@ -39,7 +46,31 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS reserved_handles (
     handle TEXT PRIMARY KEY NOT NULL
 );
+
+-- Each row is either a new event to send to subscribers, or a new visibility version after
+-- a post was hidden or unhidden. Rows are deleted after a few minutes.
+CREATE TABLE IF NOT EXISTS feed (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    added_at REAL NOT NULL,
+    event TEXT,
+    visibility TEXT
+);
+
+-- Small values every process shares: the visibility version, and the last feed row deleted.
+CREATE TABLE IF NOT EXISTS relay_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
+
+# How long to wait for another process that is writing, before giving up.
+BUSY_SECONDS = 5
+# How long feed rows are kept. A process that hasn't read them by then has fallen behind.
+FEED_KEEP_SECONDS = 5 * 60
+# Switching a new database to WAL needs it to itself for a moment, and the busy timeout doesn't
+# cover that. When several processes start together, they take turns.
+WAL_TRIES = 50
+WAL_RETRY_SECONDS = 0.1
 
 
 def check_handle(handle: str) -> None:
@@ -61,15 +92,33 @@ def _replacement_key(event: dict) -> str | None:
 
 class Store:
     def __init__(self, path: str):
-        # The relay runs in one thread, so one connection is enough.
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        # Each process runs the relay in one thread, so one connection is enough. Other
+        # processes may be writing too, so wait for them instead of failing.
+        self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
+            self._use_wal()
             self.db.executescript(SCHEMA)
             self._index_replacements()
+            with self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
+                    (secrets.token_hex(16),),
+                )
         except Exception:
             self.db.close()
             raise
+
+    def _use_wal(self) -> None:
+        """WAL lets processes read while another one writes."""
+        for attempt in range(WAL_TRIES):
+            try:
+                self.db.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error) or attempt == WAL_TRIES - 1:
+                    raise
+                time.sleep(WAL_RETRY_SECONDS)
 
     def _index_replacements(self) -> None:
         with self.db:
@@ -102,10 +151,17 @@ class Store:
     # ------------------------------------------------------------------ events
 
     def add_event(self, event: dict) -> bool:
-        """Return whether this is a new event accepted by the store."""
-        if 20000 <= event["kind"] < 30000:
-            return True
+        """Return whether this is a new event accepted by the store.
+
+        New events also go in the feed, so every process sends them to its subscribers.
+        Ephemeral events (20000 to 29999) only go in the feed, and reports never do.
+        """
         with self.db:
+            # Take the write lock now, so the feed's order is the order events were saved in.
+            self.db.execute("BEGIN IMMEDIATE")
+            if 20000 <= event["kind"] < 30000:
+                self._add_to_feed(event=event)
+                return True
             cursor = self.db.execute(
                 """
                 INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
@@ -121,7 +177,70 @@ class Store:
                     "key": _replacement_key(event),
                 },
             )
+            if cursor.rowcount == 1 and event["kind"] != REPORT_KIND:
+                self._add_to_feed(event=event)
         return cursor.rowcount == 1
+
+    # -------------------------------------------------------------------- feed
+
+    def _add_to_feed(self, event: dict | None = None, visibility: str | None = None) -> None:
+        self.db.execute(
+            "INSERT INTO feed (added_at, event, visibility) VALUES (?, ?, ?)",
+            (time.time(), event and json.dumps(event, ensure_ascii=False), visibility),
+        )
+
+    def latest_seq(self) -> int:
+        """The newest row in the feed, or 0."""
+        row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'feed'").fetchone()
+        return row[0] if row else 0
+
+    def feed_since(self, seq: int, limit: int = 1000) -> list[tuple[int, dict | None, str | None]]:
+        """Feed rows after `seq`, oldest first: (seq, event, None) or (seq, None, visibility)."""
+        rows = self.db.execute(
+            "SELECT seq, event, visibility FROM feed WHERE seq > ? ORDER BY seq LIMIT ?",
+            (seq, limit),
+        )
+        return [
+            (row["seq"], row["event"] and json.loads(row["event"]), row["visibility"])
+            for row in rows
+        ]
+
+    def prune_feed(self, keep_seconds: float = FEED_KEEP_SECONDS) -> None:
+        """Delete old feed rows, and remember the last one deleted."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT max(seq) FROM feed WHERE added_at < ?", (time.time() - keep_seconds,)
+            ).fetchone()
+            if row[0] is None:
+                return
+            self.db.execute("DELETE FROM feed WHERE seq <= ?", (row[0],))
+            self.db.execute(
+                "INSERT INTO relay_state VALUES ('pruned', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                " WHERE CAST(excluded.value AS INTEGER) > CAST(relay_state.value AS INTEGER)",
+                (str(row[0]),),
+            )
+
+    def pruned_upto(self) -> int:
+        """Feed rows up to this one were deleted. A process that hadn't read them missed them."""
+        row = self.db.execute("SELECT value FROM relay_state WHERE key = 'pruned'").fetchone()
+        return int(row[0]) if row else 0
+
+    def snapshot(self, filters: list[dict], max_limit: int) -> tuple[int, str, list[dict]]:
+        """Saved events matching the filters, and the feed's newest row and the visibility
+        version at that same moment. Events in the feed after that row aren't in the results,
+        so a new subscription sends each event once: saved, or live from the feed."""
+        # One read transaction sees the database as it was when it started, whatever other
+        # processes write meanwhile.
+        self.db.execute("BEGIN")
+        try:
+            seq = self.latest_seq()
+            version = self.visibility_version()
+            events = self.query(filters, max_limit)
+        finally:
+            self.db.commit()
+        return seq, version, events
 
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
@@ -174,9 +293,18 @@ class Store:
             is not None
         )
 
+    def visibility_version(self) -> str:
+        """Changes whenever a post is hidden or unhidden, so the web app knows to reload."""
+        return self.db.execute("SELECT value FROM relay_state WHERE key = 'visibility'").fetchone()[
+            0
+        ]
+
     def set_hidden(self, post_id: str, hidden: bool) -> bool:
-        """Return False for unknown IDs and events that aren't posts."""
+        """Return False for unknown IDs and events that aren't posts.
+
+        Otherwise the visibility version changes, and the feed tells every process."""
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             if not self.db.execute(
                 "SELECT 1 FROM events WHERE id = ? AND kind = 1", (post_id,)
             ).fetchone():
@@ -185,6 +313,9 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
             else:
                 self.db.execute("DELETE FROM hidden_posts WHERE id = ?", (post_id,))
+            version = secrets.token_hex(16)
+            self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
+            self._add_to_feed(visibility=version)
         return True
 
     def reported_posts(self) -> list[dict]:
