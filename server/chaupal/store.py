@@ -163,7 +163,7 @@ class Store:
                     PRIMARY KEY (event_id, letter, value)
                 ) WITHOUT ROWID"""
             )
-            for row in self.db.execute("SELECT raw FROM events"):
+            for row in self.db.execute("SELECT raw FROM events WHERE kind != ?", (REPORT_KIND,)):
                 self._insert_tags(json.loads(row["raw"]))
             self.db.execute(
                 "CREATE INDEX tags_lookup ON event_tags (letter, value, tagged_at DESC, event_id)"
@@ -218,8 +218,8 @@ class Store:
             if key is not None:
                 # ON UPDATE moved the previous version's tags to the new ID.
                 self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
-            self._insert_tags(event)
             if event["kind"] != REPORT_KIND:
+                self._insert_tags(event)
                 self._add_to_feed(event=event)
         return True
 
@@ -294,7 +294,7 @@ class Store:
         for filter_ in filters:
             for event in self._query_one(filter_, max_limit):
                 found[event["id"]] = event
-        return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
+        return sorted(found.values(), key=lambda e: (-e["created_at"], e["id"]))
 
     def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
         where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
@@ -305,30 +305,38 @@ class Store:
                     return []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
-        if "since" in filter_:
-            where.append("created_at >= ?")
-            params.append(filter_["since"])
-        if "until" in filter_:
-            where.append("created_at <= ?")
-            params.append(filter_["until"])
-
         tags = [(k[1:], v) for k, v in filter_.items() if k.startswith("#")]
         tags.sort(key=lambda pair: len(pair[1]))
         limit = min(filter_.get("limit", max_limit), max_limit)
         if not limit or any(not values for _, values in tags):
             return []
 
-        # Lead with the shortest tag list. Each value has a newest-first index
-        # range. UNION merges them in order, removing duplicates before LIMIT.
-        # Bound the number of SELECTs and use IN for larger lists.
-        lead = None
-        if tags and len(tags[0][1]) <= 16:
-            lead = tags.pop(0)
+        # For an author or ID lookup, probe the tag primary key for each candidate.
+        # Otherwise merge the shortest list of ordered tag ranges, deduplicating
+        # before LIMIT. Bound the number of UNION branches for long value lists.
+        by_event = "authors" in filter_ or "ids" in filter_
+        lead = tags.pop(0) if tags and not by_event and len(tags[0][1]) <= 16 else None
+        # tags_lookup can stop at these bounds only on its own timestamp column.
+        timestamp = "tagged_at" if lead else "created_at"
+        if "since" in filter_:
+            where.append(f"{timestamp} >= ?")
+            params.append(filter_["since"])
+        if "until" in filter_:
+            where.append(f"{timestamp} <= ?")
+            params.append(filter_["until"])
+
         for letter, values in tags:
             slots = ", ".join("?" for _ in values)
-            where.append(
-                f"id IN (SELECT event_id FROM event_tags WHERE letter = ? AND value IN ({slots}))"
-            )
+            if by_event:
+                where.append(
+                    "EXISTS (SELECT 1 FROM event_tags WHERE event_id = events.id "
+                    f"AND letter = ? AND value IN ({slots}))"
+                )
+            else:
+                where.append(
+                    "id IN (SELECT event_id FROM event_tags "
+                    f"WHERE letter = ? AND value IN ({slots}))"
+                )
             params.extend([letter, *values])
 
         predicate = " AND ".join(where)
@@ -342,7 +350,7 @@ class Store:
             sql += " ORDER BY tagged_at DESC, event_id LIMIT ?"
             params = [arg for value in values for arg in (letter, value, *params)]
         else:
-            sql = f"SELECT raw FROM events WHERE {predicate} ORDER BY created_at DESC LIMIT ?"
+            sql = f"SELECT raw FROM events WHERE {predicate} ORDER BY created_at DESC, id LIMIT ?"
         return [json.loads(row["raw"]) for row in self.db.execute(sql, [*params, limit])]
 
     # --------------------------------------------------------------- moderation

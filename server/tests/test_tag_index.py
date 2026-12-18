@@ -76,7 +76,7 @@ def test_backfill_rolls_back_then_retries(tmp_path, monkeypatch):
         "CREATE TABLE events (id TEXT PRIMARY KEY, pubkey, created_at, kind, raw, replacement_key)"
     )
     db.execute("PRAGMA user_version = 1")
-    for event in events:
+    for event in [*events, note(4, [["t", "quiz"]], 1984)]:
         db.execute(
             "INSERT INTO events VALUES (:id, :pubkey, :created_at, :kind, :raw, NULL)",
             {**event, "raw": json.dumps(event)},
@@ -101,6 +101,7 @@ def test_backfill_rolls_back_then_retries(tmp_path, monkeypatch):
 
     for _ in range(2):
         store = Store(path)
+        assert store.db.execute("SELECT count(*) FROM event_tags").fetchone()[0] == len(events)
         assert store.query([{"#t": ["quiz"]}], 10) == events[::-1]
         store.close()
 
@@ -142,3 +143,47 @@ def test_multi_value_index_orders_and_deduplicates_before_limit(store):
         store.add_event(event)
     for extras in ([], ["unused"] * 600):
         assert store.query([{"#t": ["common", "quiz", *extras]}], 2) == [third, second]
+
+
+def test_tag_time_bounds_are_inclusive_index_ranges(store):
+    events = [note(i, [["t", "common"]]) for i in range(5)]
+    for event in events:
+        store.add_event(event)
+    sql = []
+    store.db.set_trace_callback(sql.append)
+    found = store.query([{"#t": ["common"], "since": 1, "until": 3}], 10)
+    store.db.set_trace_callback(None)
+    assert found == events[3:0:-1]
+    plan = [r[3] for r in store.db.execute("EXPLAIN QUERY PLAN " + sql[0])]
+    assert any("tags_lookup" in step and step.count("tagged_at") == 2 for step in plan), plan
+
+
+def test_author_query_probes_tags_by_event(store):
+    one = note(1, [["t", "common"]])
+    two = note(2, [["t", "common"], ["t", "quiz"]])
+    other = {**note(3, [["t", "common"]]), "pubkey": "b" * 64}
+    for event in (one, two, other):
+        store.add_event(event)
+    f = {"authors": [one["pubkey"]], "#t": ["common", "quiz"]}
+    sql = []
+    store.db.set_trace_callback(sql.append)
+    assert store.query([f], 10) == [two, one]
+    store.db.set_trace_callback(None)
+    plan = [r[3] for r in store.db.execute("EXPLAIN QUERY PLAN " + sql[0])]
+    assert any("events_pubkey" in step for step in plan), plan
+    assert any("PRIMARY KEY (event_id=" in step for step in plan), plan
+
+
+def test_reports_do_not_get_indexed(store):
+    report = note(1, [["e", "post"]], 1984)
+    assert store.add_event(report)
+    assert store.has_event(report["id"])
+    assert not store.db.execute("SELECT * FROM event_tags").fetchall()
+
+
+def test_equal_times_use_lowest_id_before_limit_and_across_filters(store):
+    a, b = [dict(note(i, [["t", "common"]]), created_at=10) for i in (1, 2)]
+    for event in (b, a):
+        store.add_event(event)
+    assert store.query([{"#t": ["common"], "authors": [a["pubkey"]]}], 1) == [a]
+    assert store.query([{"ids": [b["id"]]}, {"ids": [a["id"]]}], 2) == [a, b]
