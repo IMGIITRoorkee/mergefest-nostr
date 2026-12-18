@@ -108,8 +108,37 @@ def test_backfill_rolls_back_then_retries(tmp_path, monkeypatch):
 def test_tag_query_uses_index(store):
     sql = []
     store.db.set_trace_callback(sql.append)
-    store.query([{"#t": ["quiz"]}], 500)
+    store.query([{"#t": ["common", "quiz"]}], 500)
     store.db.set_trace_callback(None)
     plan = [r[3] for r in store.db.execute("EXPLAIN QUERY PLAN " + sql[0])]
     assert any("tags_lookup" in step for step in plan), plan
     assert not any("SCAN events" in step for step in plan), plan
+
+
+def test_failed_feed_write_rolls_back_replacement_and_tags(store):
+    old = note(1, [["t", "old"]], 3)
+    new = note(2, [["t", "new"]], 3)
+    assert store.add_event(old)
+    store.db.execute("""
+        CREATE TRIGGER fail_feed AFTER INSERT ON feed
+        BEGIN SELECT RAISE(ABORT, 'feed failed'); END
+    """)
+    with pytest.raises(sqlite3.IntegrityError, match="feed failed"):
+        store.add_event(new)
+    assert store.query([{"#t": ["old"]}], 10) == [old]
+    assert store.query([{"#t": ["new"]}], 10) == []
+    assert [event for _, event, _ in store.feed_since(0)] == [old]
+    store.db.execute("DROP TRIGGER fail_feed")
+    assert store.add_event(new)
+    assert store.query([{"#t": ["new"]}], 10) == [new]
+    assert [event for _, event, _ in store.feed_since(0)] == [old, new]
+
+
+def test_multi_value_index_orders_and_deduplicates_before_limit(store):
+    first = note(1, [["t", "quiz"]])
+    second = note(2, [["t", "common"]])
+    third = note(3, [["t", "common"], ["t", "quiz"]])
+    for event in (first, second, third):
+        store.add_event(event)
+    for extras in ([], ["unused"] * 600):
+        assert store.query([{"#t": ["common", "quiz", *extras]}], 2) == [third, second]

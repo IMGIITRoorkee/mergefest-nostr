@@ -7,6 +7,7 @@ import { hashtagTags } from "../src/lib/hashtags";
 import { newSecretKey } from "../src/lib/keys";
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
 
@@ -49,6 +50,7 @@ describe("hashtags", () => {
 });
 
 function renderFeed() {
+  vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 500 } }));
   const close = vi.fn();
   const relay = new Relay("ws://localhost:8000");
   // The feed ignores EOSE from a relay that isn't connected.
@@ -107,13 +109,13 @@ describe("tag feed", () => {
     expect(screen.getByRole("article")).toHaveTextContent(content);
     fireEvent.click(link);
     expect(window.location.search).toBe("?tag=quiz");
-    expect(close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
-    expect(subscribe.mock.calls[1][0][0]["#t"]).toEqual(["quiz"]);
+    expect(subscribe.mock.calls[2][0][0]["#t"]).toEqual(["quiz"]);
 
     window.history.back();
-    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(3));
-    expect(subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
-    expect(close).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(4));
+    expect(subscribe.mock.calls[3][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+    expect(close).toHaveBeenCalledTimes(3);
   });
 });

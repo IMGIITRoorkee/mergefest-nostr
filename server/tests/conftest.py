@@ -22,7 +22,9 @@ def app(settings):
 
 @pytest.fixture
 def client(app):
-    return TestClient(app)
+    # Inside "with", all its connections share one event loop, as they do on a real server.
+    with TestClient(app) as client:
+        yield client
 
 
 @pytest.fixture

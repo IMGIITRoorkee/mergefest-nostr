@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { finalizeEvent, type Event, type Relay } from "nostr-tools";
 import {
   addDaysToIsoDate,
@@ -10,6 +10,7 @@ import {
 } from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
 import { replyTags } from "../lib/threads";
+import { publicKeyOf } from "../lib/keys";
 
 type Props = {
   relay: Relay;
@@ -32,6 +33,29 @@ const MANAGED_EVENT_TAGS = new Set([
   "location",
   "t",
 ]);
+
+/** Where an account's unsent post is kept. Keyed by public key; the secret key is never stored. */
+export function draftStorageKey(pubkey: string) {
+  return `chaupal:draft:${pubkey}`;
+}
+
+// Storage can throw (private mode, quota, disabled). A lost draft is better than a broken composer.
+function readDraft(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeDraft(key: string, value: string) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore: see readDraft.
+  }
+}
 
 function initialEventFields(editingEvent: CalendarEvent | null) {
   if (!editingEvent) {
@@ -87,7 +111,30 @@ export function Composer({
 }: Props) {
   const initial = initialEventFields(editingEvent);
   const [mode, setMode] = useState<"post" | "event">(initial.mode);
-  const [text, setText] = useState("");
+  const draftKey = draftStorageKey(publicKeyOf(secretKey));
+  const [text, setText] = useState(() => (reply ? "" : readDraft(draftKey)));
+  const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
+  if (loadedDraftKey !== draftKey) {
+    // Switched accounts: show that account's draft, not the previous one's.
+    setLoadedDraftKey(draftKey);
+    if (!reply) setText(readDraft(draftKey));
+  }
+
+  // What this tab last saved or loaded. Another tab may have saved something newer since.
+  const savedRef = useRef("");
+  useEffect(() => {
+    // A reply is its own short-lived box: it neither loads nor overwrites the post draft.
+    if (reply || loadedDraftKey !== draftKey) return;
+    if (text) {
+      writeDraft(draftKey, text);
+    } else {
+      // Emptying the box removes the draft only if it is still the one this tab saved, so
+      // posting here never deletes a newer draft typed in another tab.
+      const stored = readDraft(draftKey);
+      if (stored === "" || stored === savedRef.current) writeDraft(draftKey, "");
+    }
+    savedRef.current = text;
+  }, [draftKey, loadedDraftKey, reply, text]);
 
   // Event fields (NIP-52)
   const [eventKind, setEventKind] = useState<CalendarKind>(initial.eventKind);
@@ -101,6 +148,8 @@ export function Composer({
 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  // State updates are async, so a fast double submit could slip past `sending`.
+  const sendingRef = useRef(false);
 
   function resetEventForm() {
     setTitle("");
@@ -114,9 +163,11 @@ export function Composer({
 
   async function submitPost(e: FormEvent) {
     e.preventDefault();
-    const content = text.trim();
-    if (sending || !content || !connected) return;
+    const submitted = text;
+    const content = submitted.trim();
+    if (!content || !connected || sendingRef.current) return;
 
+    sendingRef.current = true;
     setSending(true);
     setError("");
     try {
@@ -130,13 +181,23 @@ export function Composer({
         secretKey,
       );
       await relay.publish(event);
-      setText("");
+      // Only forget the draft once the relay has accepted the post, and only if the box still
+      // holds what was posted: text typed while waiting is a newer draft and stays.
+      setText((current) => (current === submitted ? "" : current));
       reply?.close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
+  }
+
+  function handlePostKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    // Ctrl/Cmd+Enter posts; plain Enter stays a newline. Skip while an IME is composing text.
+    if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    e.currentTarget.form?.requestSubmit();
   }
 
   async function submitEvent(e: FormEvent) {
@@ -262,6 +323,7 @@ export function Composer({
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={handlePostKeyDown}
             placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
             aria-label={reply ? "New reply" : "New post"}
             readOnly={sending}
