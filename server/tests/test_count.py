@@ -128,3 +128,50 @@ def test_timeout_clears_progress_handler_and_keeps_socket(client, store, monkeyp
         assert len(store.query([{}], 500)) == 500
         ws.send_json(["COUNT", "q", {}])
         assert ws.receive_json() == ["COUNT", "q", {"count": 500}]
+
+
+def test_count_burst_is_limited_per_connection(client, monkeypatch):
+    from chaupal import relay
+
+    # Hold the window open even on slow CI machines.
+    monkeypatch.setattr(relay, "COUNT_WINDOW_SECONDS", 60)
+    with client.websocket_connect("/") as ws, client.websocket_connect("/") as other:
+        for i in range(100):
+            ws.send_json(["COUNT", str(i), {}])
+        for i in range(100):
+            reply = ws.receive_json()
+            if i < relay.COUNT_BURST:
+                assert reply == ["COUNT", str(i), {"count": 0}]
+            else:
+                assert reply[:2] == ["CLOSED", str(i)]
+                assert reply[2].startswith("rate-limited:")
+        other.send_json(["COUNT", "q", {}])
+        assert other.receive_json() == ["COUNT", "q", {"count": 0}]
+        ws.send_json(["REQ", "q", {}])
+        assert ws.receive_json() == ["EOSE", "q"]
+        monkeypatch.setattr(relay, "COUNT_WINDOW_SECONDS", 0)
+        ws.send_json(["COUNT", "q", {}])
+        assert ws.receive_json() == ["COUNT", "q", {"count": 0}]
+
+
+def test_slow_count_does_not_block_another_connection(client, store, monkeypatch):
+    from threading import Event
+
+    started, resume = Event(), Event()
+    original = store.count
+
+    def slow_count(filters):
+        started.set()
+        assert resume.wait(5)
+        return original(filters)
+
+    monkeypatch.setattr(store, "count", slow_count)
+    with client.websocket_connect("/") as slow, client.websocket_connect("/") as other:
+        slow.send_json(["COUNT", "slow", {}])
+        try:
+            assert started.wait(5)
+            other.send_json(["REQ", "fast", {}])
+            assert other.receive_json() == ["EOSE", "fast"]
+        finally:
+            resume.set()
+        assert slow.receive_json() == ["COUNT", "slow", {"count": 0}]
