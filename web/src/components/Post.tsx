@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
-import { splitHashtags } from "../lib/hashtags";
+import { TextContent } from "./TextContent";
 import { TransparencyStatus } from "./TransparencyStatus";
 
 type Props = {
@@ -104,17 +104,7 @@ export function Post({
           </time>
         </header>
         {context && <div className="reply-context">{context}</div>}
-        <p className="post-content">
-          {splitHashtags(event.content).map(({ text, tag }, index) =>
-            tag ? (
-              <a key={index} className="hashtag" href={"?tag=" + encodeURIComponent(tag)}>
-                {text}
-              </a>
-            ) : (
-              text
-            ),
-          )}
-        </p>
+        <TextContent content={event.content} />
         {showTransparency && (
           <TransparencyStatus eventId={event.id} createdAt={event.created_at} event={event} />
         )}
