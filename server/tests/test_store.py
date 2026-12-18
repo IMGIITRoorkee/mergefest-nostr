@@ -1,10 +1,12 @@
 import json
 import sqlite3
+import threading
 
 import pytest
 
+from chaupal import store as store_module
 from chaupal.events import sign_event
-from chaupal.store import Store
+from chaupal.store import REPORT_KIND, Store
 
 
 @pytest.mark.parametrize("kind", [0, 3, 10000, 19999])
@@ -87,3 +89,113 @@ def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
     assert not store.add_event(old)
     assert store.query([{}], 10) == [new, note]
     store.close()
+
+
+# --- The feed, for running several processes -------------------------------------------------
+
+
+def test_new_events_go_in_the_feed_once(store, member_key):
+    start = store.latest_seq()
+    post = sign_event(member_key, 1, "hello")
+    assert store.add_event(post)
+    assert not store.add_event(post)  # a duplicate adds nothing
+    ephemeral = sign_event(member_key, 20001, "typing")
+    assert store.add_event(ephemeral)
+    rows = store.feed_since(start)
+    assert [(event, visibility) for _, event, visibility in rows] == [
+        (post, None),
+        (ephemeral, None),
+    ]
+    assert store.latest_seq() == rows[-1][0]
+    assert not store.has_event(ephemeral["id"])
+
+
+def test_reports_are_saved_but_never_go_in_the_feed(store, member_key):
+    start = store.latest_seq()
+    post = sign_event(member_key, 1, "hello")
+    store.add_event(post)
+    report = sign_event(member_key, REPORT_KIND, "", [["e", post["id"], "spam"]])
+    assert store.add_event(report)
+    assert store.has_event(report["id"])
+    assert [event["id"] for _, event, _ in store.feed_since(start)] == [post["id"]]
+
+
+def test_superseded_events_stay_out_of_the_feed(store, member_key):
+    newer = sign_event(member_key, 0, '{"name": "new"}', created_at=2000)
+    older = sign_event(member_key, 0, '{"name": "old"}', created_at=1000)
+    store.add_event(newer)
+    start = store.latest_seq()
+    assert not store.add_event(older)
+    assert store.feed_since(start) == []
+
+
+def test_hiding_changes_the_visibility_version_for_every_process(settings, store, member_key):
+    other = Store(settings.db_path)  # another process on the same database
+    try:
+        post = sign_event(member_key, 1, "hello")
+        store.add_event(post)
+        before = other.visibility_version()
+        assert before == store.visibility_version()
+        start = other.latest_seq()
+        assert store.set_hidden(post["id"], True)
+        after = other.visibility_version()
+        assert after != before
+        assert other.feed_since(start) == [(start + 1, None, after)]
+        # Unknown posts change nothing.
+        assert not store.set_hidden("0" * 64, True)
+        assert other.visibility_version() == after
+    finally:
+        other.close()
+
+
+def test_snapshot_lines_up_saved_events_with_the_feed(store, member_key):
+    first = sign_event(member_key, 1, "first")
+    store.add_event(first)
+    seq, version, events = store.snapshot([{"kinds": [1]}], 100)
+    assert events == [first]
+    assert seq == store.latest_seq()
+    assert version == store.visibility_version()
+    second = sign_event(member_key, 1, "second")
+    store.add_event(second)
+    assert [event for _, event, _ in store.feed_since(seq)] == [second]
+
+
+def test_old_feed_rows_are_pruned_and_remembered(store, member_key):
+    for i in range(3):
+        store.add_event(sign_event(member_key, 1, f"post {i}"))
+    last = store.latest_seq()
+    store.prune_feed(keep_seconds=60)
+    assert store.pruned_upto() == 0
+    assert len(store.feed_since(0)) == 3
+    store.prune_feed(keep_seconds=-1)
+    assert store.feed_since(0) == []
+    assert store.pruned_upto() == last
+    assert store.latest_seq() == last  # numbering carries on after pruning
+
+
+def test_the_database_uses_wal(store):
+    assert store.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_switching_to_wal_retries_while_the_database_is_locked(tmp_path, monkeypatch):
+    monkeypatch.setattr(store_module, "BUSY_SECONDS", 0.05)
+    monkeypatch.setattr(store_module, "WAL_RETRY_SECONDS", 0.05)
+    path = str(tmp_path / "new.db")
+    holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    holder.execute("CREATE TABLE starting (x)")
+    holder.execute("BEGIN EXCLUSIVE")  # another process, in the middle of starting up
+
+    monkeypatch.setattr(store_module, "WAL_TRIES", 1)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        Store(path)
+
+    monkeypatch.setattr(store_module, "WAL_TRIES", 50)
+    release = threading.Timer(0.5, lambda: holder.execute("COMMIT"))
+    release.start()
+    try:
+        opened = Store(path)
+    finally:
+        release.join()
+        holder.close()
+    assert opened.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    opened.close()

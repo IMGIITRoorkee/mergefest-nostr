@@ -67,6 +67,10 @@ def main() -> int:
     add.add_argument("--role", choices=ROLES, required=True)
     add.add_argument("--pubkey", required=True, help="npub or 64 hex characters")
     commands.add_parser("remove", help="remove a member").add_argument("handle")
+    commands.add_parser(
+        "ban", help="ban a member's key: it's removed, and can't join or post again"
+    ).add_argument("handle")
+    commands.add_parser("unban", help="let a banned key join again").add_argument("handle")
     commands.add_parser("reserve", help="protect a handle from signup").add_argument("handle")
     commands.add_parser("list", help="show members and reservations")
     args = parser.parse_args()
@@ -79,6 +83,17 @@ def main() -> int:
             elif args.command == "remove":
                 store.remove_member(args.handle)
                 print(f"Removed {args.handle}.")
+            elif args.command == "ban":
+                store.ban_member(args.handle)
+                print(f"Banned {args.handle}. Their old posts stay until they're hidden.")
+            elif args.command == "unban":
+                role = store.unban_handle(args.handle)
+                print(f"Unbanned {args.handle}. They can join again as a student.")
+                if role and role != "student":
+                    print(
+                        f"They were a {role} before the ban. An admin has to add them again "
+                        f"with --role {role}, using their public key from `members list`."
+                    )
             elif args.command == "reserve":
                 store.reserve_handle(args.handle)
                 print(f"Reserved {args.handle}.")
@@ -89,6 +104,9 @@ def main() -> int:
                 print("Reserved handles:")
                 for handle in store.reserved_handles():
                     print(f"  {handle}")
+                print("Banned (handle, pubkey):")
+                for banned in store.banned():
+                    print(f"  {banned['handle']}\t{banned['pubkey']}")
     except (ValueError, sqlite3.Error) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
