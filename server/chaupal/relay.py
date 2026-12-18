@@ -306,6 +306,8 @@ class Relay:
         if not self.store.add_event(event):
             if self.store.has_event(event_id):
                 client.answer("OK", event_id, True, "duplicate: already have this event")
+            elif self.store.was_deleted(event_id):
+                client.answer("OK", event_id, False, "invalid: event was deleted by its author")
             else:
                 client.answer("OK", event_id, False, "invalid: event has been superseded")
             return

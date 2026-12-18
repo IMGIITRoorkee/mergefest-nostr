@@ -42,6 +42,46 @@ def test_nostr_json(client, store):
     assert len(client.get("/.well-known/nostr.json").json()["names"]) == 2
 
 
+def test_transparency_http_proof_head_and_key_endpoints(client, store, new_key):
+    secret = new_key()
+    store.add_member(public_key(secret), "auditclub", "club")
+    event = sign_event(secret, 1, "public notice")
+    assert store.add_event(event)
+
+    pending = client.get(f"/api/transparency/{event['id']}").json()
+    assert pending["status"] == "pending"
+    seed = new_key()
+    head = store.save_tree_head(seed)
+    response = client.get(f"/api/transparency/{event['id']}").json()
+    assert response["status"] == "included"
+    assert response["checkpoint"]["signature"] == head["signature"]
+    assert client.get("/api/transparency/head").json() == head
+    assert client.get("/api/transparency/keys").json() == {"transitions": []}
+    assert client.get(f"/api/transparency/{'f' * 64}").json() == {"status": "missing"}
+
+    assert store.set_hidden(event["id"], True, event["pubkey"], "privacy")
+    store.save_tree_head(seed)
+    response = client.get(f"/api/transparency/{event['id']}").json()
+    assert response["moderations"][0]["status"] == "included"
+    assert response["moderations"][0]["entry"]["reason"] == "privacy"
+
+
+def test_transparency_distinguishes_deleted_unlogged_student_post(client, store, new_key):
+    secret = new_key()
+    store.add_member(public_key(secret), "studentpost")
+    post = sign_event(secret, 1, "student post")
+    deletion = sign_event(secret, 5, "", [["e", post["id"]]])
+    assert store.add_event(post)
+    assert store.add_event(deletion)
+    assert client.get(f"/api/transparency/{post['id']}").json() == {
+        "status": "deleted",
+        "deleted_by": {
+            "deletion_event_id": deletion["id"],
+            "author_pubkey": post["pubkey"],
+        },
+    }
+
+
 def test_join(client, store, new_key):
     secret = new_key()
     response = client.post(
@@ -243,7 +283,8 @@ def test_admin_report_summary_and_visibility(client, store, settings, new_key, m
 
     check_summary(False)
     for action in ["hide", "hide", "unhide", "unhide"]:
-        response = request("POST", f"/api/admin/posts/{post['id']}/{action}")
+        reason = "restored" if action == "unhide" else "spam"
+        response = request("POST", f"/api/admin/posts/{post['id']}/{action}/{reason}")
         hidden = action == "hide"
         assert response.json() == {"id": post["id"], "hidden": hidden}
         assert store.query([{}], 10) == ([] if hidden else [post])
@@ -251,7 +292,15 @@ def test_admin_report_summary_and_visibility(client, store, settings, new_key, m
     profile = sign_event(member_key, 0, "{}")
     store.add_event(profile)
     for target in ["unknown", profile["id"]]:
-        assert request("POST", f"/api/admin/posts/{target}/hide").status_code == 404
+        assert request("POST", f"/api/admin/posts/{target}/hide/spam").status_code == 404
+    assert request("POST", f"/api/admin/posts/{post['id']}/hide").status_code == 400
+    assert request("POST", f"/api/admin/posts/{post['id']}/hide/not-a-reason").status_code == 400
+    assert request("POST", f"/api/admin/posts/{post['id']}/unhide/spam").status_code == 400
+    entries = [
+        json.loads(row[0])
+        for row in store.db.execute("SELECT entry_json FROM transparency_entries")
+    ]
+    assert any(entry.get("reason") == "spam" for entry in entries)
 
 
 def test_visibility_updates_only_reach_web_feeds(client, settings, store, member_key):
@@ -266,21 +315,22 @@ def test_visibility_updates_only_reach_web_feeds(client, settings, store, member
         assert ws.receive_json() == ["EOSE", sub_id]
         return version
 
-    with client as session, session.websocket_connect("/") as ws:
+    with client.websocket_connect("/") as ws:
         ws.send_json(["REQ", "ordinary", {"kinds": [1], "limit": 0}])
         assert ws.receive_json() == ["EOSE", "ordinary"]
         version = subscribe(ws, "chaupal-feed:1")
         for action in ("hide", "unhide"):
-            path = f"/api/admin/posts/{post['id']}/{action}"
+            reason = "spam" if action == "hide" else "restored"
+            path = f"/api/admin/posts/{post['id']}/{action}/{reason}"
             token = auth_header(member_key, "http://testserver" + path)
-            assert session.post(path, headers={"Authorization": token}).status_code == 200
+            assert client.post(path, headers={"Authorization": token}).status_code == 200
             kind, target, updated = ws.receive_json()
             assert (kind, target) == ("VISIBILITY", "chaupal-feed:1")
             assert updated != version and post["id"] not in updated
             version = updated
-            with session.websocket_connect("/") as other:
+            with client.websocket_connect("/") as other:
                 assert subscribe(other, "chaupal-feed:2") == version
         ws.send_json(["CLOSE", "chaupal-feed:1"])
-        assert session.post(path, headers={"Authorization": token}).status_code == 200
+        assert client.post(path, headers={"Authorization": token}).status_code == 200
         ws.send_json(["REQ", "ordinary", {"limit": 0}])
         assert ws.receive_json() == ["EOSE", "ordinary"]

@@ -7,6 +7,8 @@ export type CalendarKind = (typeof CALENDAR_KINDS)[number];
 export const MAX_UNIX_SECONDS = 253402300799;
 
 export type CalendarEvent = {
+  /** Original signed Nostr event retained for transparency proof verification. */
+  rawEvent: Event;
   id: string;
   pubkey: string;
   createdAt: number;
@@ -71,6 +73,7 @@ export function parseCalendarEvent(event: Event): CalendarEvent | null {
     if (endRaw !== undefined && endRaw !== "" && !isValidIsoDate(endRaw)) return null;
     const end = endRaw && endRaw > startRaw ? endRaw : undefined;
     return {
+      rawEvent: event,
       id: event.id,
       pubkey: event.pubkey,
       createdAt: event.created_at,
@@ -90,6 +93,7 @@ export function parseCalendarEvent(event: Event): CalendarEvent | null {
   const end = endRaw && Number(endRaw) > Number(startRaw) ? endRaw : undefined;
 
   return {
+    rawEvent: event,
     id: event.id,
     pubkey: event.pubkey,
     createdAt: event.created_at,

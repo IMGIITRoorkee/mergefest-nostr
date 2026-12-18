@@ -289,7 +289,7 @@ def test_hiding_a_post_reaches_feeds_on_every_process(relays, member):
     while receive(feed)[0] != "EOSE":
         pass
 
-    assert admin_post(relays, a, f"/api/admin/posts/{post['id']}/hide") == 200
+    assert admin_post(relays, a, f"/api/admin/posts/{post['id']}/hide/spam") == 200
     changed = receive(feed)
     assert changed[:2] == ["VISIBILITY", "chaupal-feed:1"]
     assert changed[2] != version[2]

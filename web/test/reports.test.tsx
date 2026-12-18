@@ -95,10 +95,13 @@ it("loads the admin queue and signs the hide request for the selected post", asy
   );
   fireEvent.click(await screen.findByText("Review reports"));
   await screen.findByText("2 reporters");
+  fireEvent.change(screen.getByLabelText(`Moderation reason for ${post.id}`), {
+    target: { value: "harassment" },
+  });
   fireEvent.click(screen.getByText("Hide"));
   await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
   const [url, options] = request.mock.calls[2];
-  expect(url).toBe(window.location.origin + "/api/admin/posts/" + post.id + "/hide");
+  expect(url).toBe(window.location.origin + "/api/admin/posts/" + post.id + "/hide/harassment");
   const event = JSON.parse(atob(options.headers.Authorization.split(" ")[1]));
   expect(verifyEvent(event)).toBe(true);
   expect(event.tags).toEqual(

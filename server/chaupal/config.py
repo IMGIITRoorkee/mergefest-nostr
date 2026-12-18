@@ -42,6 +42,9 @@ class Settings:
     max_future_seconds: int = 15 * 60
     # A client with more new events than this waiting to be sent is disconnected.
     max_queue: int = 256
+    transparency_backdate_threshold_seconds: int = 300
+    transparency_checkpoint_seconds: int = 60
+    transparency_checkpoint_entries: int = 100
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
@@ -62,4 +65,16 @@ class Settings:
             max_limit=_positive_int("CHAUPAL_MAX_LIMIT", cls.max_limit),
             max_future_seconds=_positive_int("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds),
             max_queue=_positive_int("CHAUPAL_MAX_QUEUE", cls.max_queue),
+            transparency_backdate_threshold_seconds=_positive_int(
+                "CHAUPAL_TRANSPARENCY_BACKDATE_SECONDS",
+                cls.transparency_backdate_threshold_seconds,
+            ),
+            transparency_checkpoint_seconds=_positive_int(
+                "CHAUPAL_TRANSPARENCY_CHECKPOINT_SECONDS",
+                cls.transparency_checkpoint_seconds,
+            ),
+            transparency_checkpoint_entries=_positive_int(
+                "CHAUPAL_TRANSPARENCY_CHECKPOINT_ENTRIES",
+                cls.transparency_checkpoint_entries,
+            ),
         )
