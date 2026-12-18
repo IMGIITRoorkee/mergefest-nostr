@@ -4,7 +4,6 @@ import type { Event } from "nostr-tools";
 /** A post that is waiting to go out. Once it does, or is cancelled, it leaves this list. */
 export type ScheduledPost = {
   id: string;
-  publish_at: number;
   scheduled_at: number;
   event: Event;
 };
@@ -34,17 +33,8 @@ async function request<T>(
   return data as T;
 }
 
-export async function schedulePost(
-  event: Event,
-  publishAt: number,
-  secretKey: Uint8Array,
-  supersedes?: string,
-) {
-  return request<{ id: string; publish_at: number }>("/api/scheduled", "POST", secretKey, {
-    event,
-    publish_at: publishAt,
-    supersedes,
-  });
+export async function schedulePost(event: Event, secretKey: Uint8Array, supersedes?: string) {
+  return request<{ id: string }>("/api/scheduled", "POST", secretKey, { event, supersedes });
 }
 
 export async function getScheduled(secretKey: Uint8Array) {

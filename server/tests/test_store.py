@@ -208,13 +208,13 @@ def test_scheduled_post_is_private_until_released(store, new_key):
     key = new_key()
     store.add_member(sign_event(key, 1, "")["pubkey"], "scheduler")
     event = sign_event(key, 1, "quiz at 8", created_at=2000)
-    assert store.schedule_event(event, 2000, 1000, 50)
-    assert not store.schedule_event(event, 2000, 1000, 50)  # Sending it again changes nothing.
+    assert store.schedule_event(event, 1000, 50)
+    assert not store.schedule_event(event, 1000, 50)  # Sending it again changes nothing.
     assert store.query([{}], 10) == []
     assert store.feed_since(0) == []
     assert not store.has_event(event["id"])
     assert store.scheduled_for_author(event["pubkey"]) == [
-        {"id": event["id"], "publish_at": 2000, "scheduled_at": 1000, "event": event}
+        {"id": event["id"], "scheduled_at": 1000, "event": event}
     ]
     assert store.scheduled_for_author(new_key()) == []
 
@@ -223,7 +223,7 @@ def test_release_moves_the_exact_signed_event_into_events_and_feed(store, new_ke
     key = new_key()
     event = sign_event(key, 1, "quiz at 8", [["t", "quiz"]], created_at=2000)
     store.add_member(event["pubkey"], "scheduler")
-    store.schedule_event(event, 2000, 1000, 50)
+    store.schedule_event(event, 1000, 50)
 
     assert store.release_due(1999) == []
     assert store.release_due(2000) == [event]
@@ -235,20 +235,43 @@ def test_release_moves_the_exact_signed_event_into_events_and_feed(store, new_ke
     assert len(store.feed_since(0)) == 1
 
 
-def test_release_never_goes_before_the_signed_created_at(store, new_key):
+def test_scheduled_event_cannot_be_added_early_through_the_normal_store_path(store, new_key):
     key = new_key()
-    event = sign_event(key, 1, "dated later than publish_at", created_at=3000)
+    event = sign_event(key, 1, "still private", created_at=2000)
     store.add_member(event["pubkey"], "scheduler")
-    store.schedule_event(event, 2000, 1000, 50)
+    store.schedule_event(event, 1000, 50)
+
+    assert not store.add_event(event)
+    assert store.is_scheduled(event["id"])
+    assert not store.has_event(event["id"])
+    assert store.feed_since(0) == []
+
+
+def test_release_uses_the_signed_created_at_as_its_only_schedule_time(store, new_key):
+    key = new_key()
+    event = sign_event(key, 1, "dated for 8", created_at=3000)
+    store.add_member(event["pubkey"], "scheduler")
+    store.schedule_event(event, 1000, 50)
     assert store.release_due(2500) == []
     assert store.release_due(3000) == [event]
+
+
+def test_release_due_does_not_take_a_write_lock_when_nothing_is_due(store, settings):
+    other = Store(settings.db_path)
+    other.db.execute("BEGIN IMMEDIATE")
+    try:
+        store.db.execute("PRAGMA busy_timeout = 0")
+        assert store.release_due(2000) == []
+    finally:
+        other.db.rollback()
+        other.close()
 
 
 def test_release_drops_posts_of_people_who_are_no_longer_members(store, new_key):
     key = new_key()
     event = sign_event(key, 1, "left before it went out", created_at=2000)
     store.add_member(event["pubkey"], "leaver")
-    store.schedule_event(event, 2000, 1000, 50)
+    store.schedule_event(event, 1000, 50)
     store.remove_member("leaver")
     assert store.release_due(2000) == []
     assert not store.has_event(event["id"])
@@ -259,12 +282,12 @@ def test_crash_before_commit_leaves_the_post_waiting(store, new_key, monkeypatch
     key = new_key()
     event = sign_event(key, 1, "interrupted", created_at=2000)
     store.add_member(event["pubkey"], "scheduler")
-    store.schedule_event(event, 2000, 1000, 50)
+    store.schedule_event(event, 1000, 50)
 
     def crash(_event):
         raise RuntimeError("killed before the commit")
 
-    monkeypatch.setattr(store, "add_event", crash)
+    monkeypatch.setattr(store, "_add_event_in_transaction", crash)
     with pytest.raises(RuntimeError):
         store.release_due(2000)
     monkeypatch.undo()
@@ -279,8 +302,8 @@ def test_cancel_and_release_never_both_win(store, new_key):
     cancelled = sign_event(key, 1, "cancelled in the last second", created_at=2000)
     released = sign_event(key, 1, "released first", created_at=2000)
     store.add_member(cancelled["pubkey"], "scheduler")
-    store.schedule_event(cancelled, 2000, 1000, 50)
-    store.schedule_event(released, 2000, 1000, 50)
+    store.schedule_event(cancelled, 1000, 50)
+    store.schedule_event(released, 1000, 50)
 
     assert store.cancel_scheduled(cancelled["id"], cancelled["pubkey"]) == "cancelled"
     assert store.release_due(2000) == [released]
@@ -296,7 +319,7 @@ def test_two_connections_release_a_post_once(store, settings, new_key):
     key = new_key()
     event = sign_event(key, 1, "raced", created_at=2000)
     store.add_member(event["pubkey"], "scheduler")
-    store.schedule_event(event, 2000, 1000, 50)
+    store.schedule_event(event, 1000, 50)
     others = [Store(settings.db_path) for _ in range(4)]
     barrier = threading.Barrier(len(others))
     results = []
@@ -321,11 +344,11 @@ def test_pending_limit_counts_only_waiting_posts(store, new_key):
     first = sign_event(key, 1, "one", created_at=2000)
     second = sign_event(key, 1, "two", created_at=2000)
     store.add_member(first["pubkey"], "scheduler")
-    assert store.schedule_event(first, 2000, 1000, 1)
+    assert store.schedule_event(first, 1000, 1)
     with pytest.raises(ValueError, match="at most 1 scheduled"):
-        store.schedule_event(second, 2000, 1000, 1)
+        store.schedule_event(second, 1000, 1)
     assert store.release_due(2000) == [first]
-    assert store.schedule_event(second, 3000, 2000, 1)
+    assert store.schedule_event(second, 2000, 1)
 
 
 def test_supersedes_replaces_a_waiting_post_atomically(store, new_key):
@@ -333,9 +356,9 @@ def test_supersedes_replaces_a_waiting_post_atomically(store, new_key):
     old = sign_event(key, 1, "old", created_at=2000)
     new = sign_event(key, 1, "new", created_at=3000)
     store.add_member(old["pubkey"], "scheduler")
-    store.schedule_event(old, 2000, 1000, 1)
+    store.schedule_event(old, 1000, 1)
     # At the limit, the replacement still fits, because the old one goes in the same step.
-    assert store.schedule_event(new, 3000, 1001, 1, supersedes=old["id"])
+    assert store.schedule_event(new, 1001, 1, supersedes=old["id"])
     assert [row["id"] for row in store.scheduled_for_author(old["pubkey"])] == [new["id"]]
     assert store.release_due(5000) == [new]
     assert not store.has_event(old["id"])
@@ -346,10 +369,10 @@ def test_supersedes_fails_when_the_old_post_already_went_out(store, new_key):
     old = sign_event(key, 1, "old", created_at=2000)
     new = sign_event(key, 1, "new", created_at=3000)
     store.add_member(old["pubkey"], "scheduler")
-    store.schedule_event(old, 2000, 1000, 50)
+    store.schedule_event(old, 1000, 50)
     store.release_due(2000)
     with pytest.raises(ValueError, match="no longer scheduled"):
-        store.schedule_event(new, 3000, 2001, 50, supersedes=old["id"])
+        store.schedule_event(new, 2001, 50, supersedes=old["id"])
     assert store.scheduled_for_author(old["pubkey"]) == []
     with pytest.raises(ValueError, match="already been published"):
-        store.schedule_event(old, 3000, 2001, 50)
+        store.schedule_event(old, 2001, 50)

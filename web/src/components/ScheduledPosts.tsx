@@ -49,7 +49,7 @@ export function ScheduledPosts({
     }
   }
 
-  const waiting = [...items].sort((a, b) => a.publish_at - b.publish_at);
+  const waiting = [...items].sort((a, b) => a.event.created_at - b.event.created_at);
 
   return (
     <section className="scheduled-posts" aria-label="Scheduled posts">
@@ -94,7 +94,7 @@ export function ScheduledPosts({
       {waiting.length > 0 && (
         <ul className="scheduled-list">
           {waiting.map((item) => {
-            const date = new Date(item.publish_at * 1000);
+            const date = new Date(item.event.created_at * 1000);
             return (
               <li className="scheduled-card" key={item.id}>
                 <div className="scheduled-card-main">

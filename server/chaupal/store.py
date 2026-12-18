@@ -46,19 +46,18 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS reserved_handles (
     handle TEXT PRIMARY KEY NOT NULL
 );
--- Posts signed now to go out later (issue #46). A row exists only while its post waits:
+-- Posts signed for a future created_at (issue #46). A row exists only while its post waits:
 -- release_due() moves it into events and the feed in one transaction, and cancelling deletes
 -- it. Only its author's own API calls read this table, so a waiting post stays private.
 CREATE TABLE IF NOT EXISTS scheduled_events (
     id TEXT PRIMARY KEY,
     pubkey TEXT NOT NULL,
-    publish_at INTEGER NOT NULL,
-    -- The signed event's created_at. A post never goes out before it.
+    -- The signed event's created_at is also the scheduled release time.
     created_at INTEGER NOT NULL,
     scheduled_at INTEGER NOT NULL,
     raw TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_events (publish_at);
+CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_events (created_at);
 CREATE INDEX IF NOT EXISTS scheduled_author ON scheduled_events (pubkey);
 
 -- Each row is either a new event to send to subscribers, or a new visibility version after
@@ -169,14 +168,18 @@ class Store:
 
         New events also go in the feed, so every process sends them to its subscribers.
         Ephemeral events (20000 to 29999) only go in the feed, and reports never do.
-        Called inside a transaction that already holds the write lock (release_due() does
-        this), it joins that transaction, so the caller's other changes commit with it.
+        If a caller already has a transaction, this method joins it. The scheduler calls
+        _add_event_in_transaction() directly to make that behavior explicit.
         """
         if self.db.in_transaction:
+            if self.is_scheduled(event["id"]):
+                return False
             return self._add_event_in_transaction(event)
         with self.db:
             # Take the write lock now, so the feed's order is the order events were saved in.
             self.db.execute("BEGIN IMMEDIATE")
+            if self.is_scheduled(event["id"]):
+                return False
             return self._add_event_in_transaction(event)
 
     def _add_event_in_transaction(self, event: dict) -> bool:
@@ -267,17 +270,20 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
+    def is_scheduled(self, event_id: str) -> bool:
+        row = self.db.execute("SELECT 1 FROM scheduled_events WHERE id = ?", (event_id,)).fetchone()
+        return row is not None
+
     # --------------------------------------------------------- scheduled posts
 
     def schedule_event(
         self,
         event: dict,
-        publish_at: int,
         now: int,
         max_pending: int,
         supersedes: str | None = None,
     ) -> bool:
-        """Keep a signed post until publish_at. Return False if it is already waiting.
+        """Keep a signed post until its signed created_at. Return False if it is waiting.
 
         `supersedes` names one of the author's waiting posts to drop in the same transaction,
         which is how a scheduled post is edited: a signed post can't change, so the edit is a
@@ -305,12 +311,11 @@ class Store:
                 raise ValueError(f"you can have at most {max_pending} scheduled posts waiting")
             self.db.execute(
                 "INSERT INTO scheduled_events"
-                " (id, pubkey, publish_at, created_at, scheduled_at, raw)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                " (id, pubkey, created_at, scheduled_at, raw)"
+                " VALUES (?, ?, ?, ?, ?)",
                 (
                     event["id"],
                     event["pubkey"],
-                    publish_at,
                     event["created_at"],
                     now,
                     json.dumps(event, ensure_ascii=False),
@@ -323,13 +328,12 @@ class Store:
         return [
             {
                 "id": row["id"],
-                "publish_at": row["publish_at"],
                 "scheduled_at": row["scheduled_at"],
                 "event": json.loads(row["raw"]),
             }
             for row in self.db.execute(
-                "SELECT id, publish_at, scheduled_at, raw FROM scheduled_events"
-                " WHERE pubkey = ? ORDER BY publish_at, id",
+                "SELECT id, scheduled_at, raw FROM scheduled_events"
+                " WHERE pubkey = ? ORDER BY created_at, id",
                 (pubkey,),
             )
         ]
@@ -356,33 +360,35 @@ class Store:
         """Move up to `batch` posts that are due into events and the feed. Return the posts
         that went out.
 
-        Each post leaves the scheduled table in the same transaction that add_event() saves it
-        and adds its feed row. Dying before the commit leaves it waiting for the next try;
-        after the commit it is gone from here, so it can't go out twice. BEGIN IMMEDIATE takes
-        the write lock before looking, so when several processes get here at once, the later
-        ones only see what the first left behind.
+        Each post leaves the scheduled table in the same transaction that saves the event and
+        feed row. Dying before the commit leaves it waiting for the next try; after the commit it
+        is gone from here, so it can't go out twice. A plain read avoids
+        taking the write lock on scheduler passes with no due posts. BEGIN IMMEDIATE then makes
+        concurrent processes recheck under the write lock before releasing anything.
         """
+        if not self.db.execute(
+            "SELECT 1 FROM scheduled_events WHERE created_at <= ? LIMIT 1", (now,)
+        ).fetchone():
+            return []
+
         released = []
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             rows = self.db.execute(
-                "SELECT id, raw FROM scheduled_events WHERE publish_at <= ? AND created_at <= ?"
-                " ORDER BY publish_at, id LIMIT ?",
-                (now, now, batch),
+                "SELECT id, raw FROM scheduled_events WHERE created_at <= ?"
+                " ORDER BY created_at, id LIMIT ?",
+                (now, batch),
             ).fetchall()
             for row in rows:
                 event = json.loads(row["raw"])
-                if event["created_at"] > now:
-                    continue
                 taken = self.db.execute(
-                    "DELETE FROM scheduled_events"
-                    " WHERE id = ? AND publish_at <= ? AND created_at <= ?",
-                    (row["id"], now, now),
+                    "DELETE FROM scheduled_events WHERE id = ? AND created_at <= ?",
+                    (row["id"], now),
                 )
                 if taken.rowcount != 1:
                     continue
                 # Only members can post. Someone who left since scheduling loses the post.
-                if self.member(event["pubkey"]) and self.add_event(event):
+                if self.member(event["pubkey"]) and self._add_event_in_transaction(event):
                     released.append(event)
         return released
 

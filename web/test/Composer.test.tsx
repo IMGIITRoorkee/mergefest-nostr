@@ -238,9 +238,7 @@ describe("Composer", () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockRejectedValueOnce(new TypeError("network interrupted"))
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ id: "saved", publish_at: 1 }), { status: 201 }),
-      );
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "saved" }), { status: 201 }));
     try {
       render(<Composer relay={relay as unknown as Relay} secretKey={newSecretKey()} connected />);
       await user.type(screen.getByLabelText("New post"), "Quiz reminder");
@@ -252,8 +250,9 @@ describe("Composer", () => {
       const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
       const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
       expect(secondBody.event.id).toBe(firstBody.event.id);
-      // Signed now, dated when it goes out, so the relay never releases it before created_at.
-      expect(firstBody.event.created_at).toBe(firstBody.publish_at);
+      // The signed timestamp itself is the release time.
+      expect(firstBody.event.created_at).toBeGreaterThan(Math.floor(Date.now() / 1000));
+      expect(firstBody).not.toHaveProperty("publish_at");
       expect(relay.published).toHaveLength(0);
     } finally {
       fetchMock.mockRestore();

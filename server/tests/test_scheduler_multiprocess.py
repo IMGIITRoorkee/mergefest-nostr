@@ -24,13 +24,13 @@ from chaupal.store import Store
 mode, db, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
 store = Store(db)
 if mode == "die-before-commit":
-    add_event = store.add_event
+    add_event = store._add_event_in_transaction
 
     def add_then_die(event):
         add_event(event)  # The event and its feed row are written, but not committed.
         os._exit(17)
 
-    store.add_event = add_then_die
+    store._add_event_in_transaction = add_then_die
     store.release_due(now)
 elif mode == "die-after-commit":
     released = store.release_due(now)
@@ -59,7 +59,7 @@ def scheduled(tmp_path):
     store = Store(db)
     event = sign_event(secrets.token_hex(32), 1, "quiz at 8", created_at=2000)
     store.add_member(event["pubkey"], "quizclub", "club")
-    store.schedule_event(event, 2000, 1000, 50)
+    store.schedule_event(event, 1000, 50)
     store.close()
     return db, event
 

@@ -7,14 +7,13 @@ import { cancelScheduled, getScheduled } from "../src/lib/scheduled";
 vi.mock("../src/lib/scheduled", () => ({ getScheduled: vi.fn(), cancelScheduled: vi.fn() }));
 const mockedGet = vi.mocked(getScheduled);
 const mockedCancel = vi.mocked(cancelScheduled);
-const item = (id: string, publish_at: number, content = id): ScheduledPost => ({
+const item = (id: string, created_at: number, content = id): ScheduledPost => ({
   id,
-  publish_at,
   scheduled_at: 1,
   event: {
     id,
     pubkey: "a".repeat(64),
-    created_at: publish_at,
+    created_at,
     kind: 1,
     tags: [],
     content,

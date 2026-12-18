@@ -26,8 +26,8 @@ def release(app, now: int) -> int:
     return asyncio.run(scheduler.run_once())
 
 
-def schedule(client, secret, event, publish_at, supersedes=None):
-    body = {"event": event, "publish_at": publish_at}
+def schedule(client, secret, event, supersedes=None):
+    body = {"event": event}
     if supersedes:
         body["supersedes"] = supersedes
     return client.post(
@@ -50,7 +50,7 @@ def test_scheduler_releases_a_post_at_its_time_and_only_once(store, settings, me
     clock = Clock(1000)
     scheduler = Scheduler(store, relay=_NoWake(), clock=clock)
     event = sign_event(member_key, 1, "quiz at 8", created_at=2000)
-    store.schedule_event(event, 2000, 1000, settings.scheduled_max_pending_per_author)
+    store.schedule_event(event, 1000, settings.scheduled_max_pending_per_author)
 
     clock.now = 1999
     assert asyncio.run(scheduler.run_once()) == 0
@@ -66,7 +66,7 @@ def test_scheduler_releases_a_post_at_its_time_and_only_once(store, settings, me
 def test_scheduler_releases_more_than_one_batch(store, member_key):
     events = [sign_event(member_key, 1, f"post {i}", created_at=2000) for i in range(5)]
     for event in events:
-        store.schedule_event(event, 2000, 1000, 50)
+        store.schedule_event(event, 1000, 50)
     original = store.release_due
     store.release_due = lambda now: original(now, batch=2)
     assert asyncio.run(Scheduler(store, _NoWake(), clock=Clock(2000)).run_once()) == 5
@@ -74,7 +74,7 @@ def test_scheduler_releases_more_than_one_batch(store, member_key):
 
 def test_scheduler_keeps_running_after_a_failed_pass(store, member_key):
     event = sign_event(member_key, 1, "after a busy database", created_at=2000)
-    store.schedule_event(event, 2000, 1000, 50)
+    store.schedule_event(event, 1000, 50)
     original = store.release_due
     calls = []
 
@@ -101,8 +101,8 @@ def test_scheduler_keeps_running_after_a_failed_pass(store, member_key):
 def test_api_keeps_a_post_private_until_it_is_released(client, app, store, member_key, new_key):
     now = int(time.time())
     event = sign_event(member_key, 1, "secret until 8", created_at=now + 3600)
-    assert schedule(client, member_key, event, now + 3600).status_code == 201
-    assert schedule(client, member_key, event, now + 3600).status_code == 200
+    assert schedule(client, member_key, event).status_code == 201
+    assert schedule(client, member_key, event).status_code == 200
 
     assert [item["id"] for item in listing(client, member_key)] == [event["id"]]
     stranger = new_key()
@@ -111,6 +111,12 @@ def test_api_keeps_a_post_private_until_it_is_released(client, app, store, membe
     assert cancel(client, stranger, event["id"]).status_code == 404
     assert cancel(client, stranger, "f" * 64).status_code == 404
     with client.websocket_connect("/") as ws:
+        # The author cannot bypass the queue by publishing the same signed event early.
+        ws.send_json(["EVENT", event])
+        early = ws.receive_json()
+        assert early[:3] == ["OK", event["id"], False]
+        assert "scheduled" in early[3]
+        assert not store.has_event(event["id"])
         ws.send_json(["REQ", "early", {"ids": [event["id"]]}])
         assert ws.receive_json() == ["EOSE", "early"]
         ws.send_json(["REQ", "authored", {"authors": [event["pubkey"]]}])
@@ -133,7 +139,7 @@ def test_api_keeps_a_post_private_until_it_is_released(client, app, store, membe
 def test_api_cancel_means_it_never_goes_out(client, app, store, member_key):
     now = int(time.time())
     event = sign_event(member_key, 1, "never mind", created_at=now + 60)
-    assert schedule(client, member_key, event, now + 60).status_code == 201
+    assert schedule(client, member_key, event).status_code == 201
     assert cancel(client, member_key, event["id"]).json() == {"status": "cancelled"}
     assert cancel(client, member_key, event["id"]).status_code == 404
     assert release(app, now + 3600) == 0
@@ -144,13 +150,13 @@ def test_api_edit_replaces_the_old_version(client, app, store, member_key):
     now = int(time.time())
     old = sign_event(member_key, 1, "quiz at 8", created_at=now + 60)
     new = sign_event(member_key, 1, "quiz at 9", created_at=now + 120)
-    assert schedule(client, member_key, old, now + 60).status_code == 201
-    assert schedule(client, member_key, new, now + 120, supersedes=old["id"]).status_code == 201
+    assert schedule(client, member_key, old).status_code == 201
+    assert schedule(client, member_key, new, supersedes=old["id"]).status_code == 201
     assert [item["id"] for item in listing(client, member_key)] == [new["id"]]
-    response = schedule(client, member_key, new, now + 120, supersedes="a" * 64)
+    response = schedule(client, member_key, new, supersedes="a" * 64)
     assert response.status_code == 200  # Already waiting: nothing changes.
     other = sign_event(member_key, 1, "quiz at 10", created_at=now + 180)
-    response = schedule(client, member_key, other, now + 180, supersedes=old["id"])
+    response = schedule(client, member_key, other, supersedes=old["id"])
     assert response.status_code == 409
     assert release(app, now + 3600) == 1
     assert store.has_event(new["id"]) and not store.has_event(old["id"])
@@ -159,16 +165,14 @@ def test_api_edit_replaces_the_old_version(client, app, store, member_key):
 def test_api_checks_who_is_scheduling(client, store, member_key, new_key):
     now = int(time.time())
     event = sign_event(member_key, 1, "x", created_at=now + 60)
-    body = {"event": event, "publish_at": now + 60}
+    body = {"event": event}
     assert client.post("/api/scheduled", json=body).status_code == 401
     bad_auth = {"Authorization": "Nostr invalid"}
     assert client.post("/api/scheduled", json=body, headers=bad_auth).status_code == 401
     # Signed in as someone else than the post's author.
-    assert schedule(client, new_key(), event, now + 60).status_code == 403
+    assert schedule(client, new_key(), event).status_code == 403
     outsider = new_key()
-    response = schedule(
-        client, outsider, sign_event(outsider, 1, "x", created_at=now + 60), now + 60
-    )
+    response = schedule(client, outsider, sign_event(outsider, 1, "x", created_at=now + 60))
     assert response.status_code == 403
     assert response.json() == {"error": "only members can schedule posts"}
     assert store.scheduled_for_author(public_key(outsider)) == []
@@ -178,20 +182,31 @@ def test_api_checks_the_post(client, settings, member_key):
     now = int(time.time())
     tampered = sign_event(member_key, 1, "signed", created_at=now + 60)
     tampered["content"] = "changed"
-    assert schedule(client, member_key, tampered, now + 60).status_code == 400
+    assert schedule(client, member_key, tampered).status_code == 400
     reaction = sign_event(member_key, 7, "+", created_at=now + 60)
-    assert "kind 1" in schedule(client, member_key, reaction, now + 60).json()["error"]
-    early = sign_event(member_key, 1, "dated after publish_at", created_at=now + 120)
-    assert "created_at" in schedule(client, member_key, early, now + 60).json()["error"]
-    for body in ({}, {"event": tampered}, {"event": tampered, "publish_at": True}):
+    assert "kind 1" in schedule(client, member_key, reaction).json()["error"]
+    past = sign_event(member_key, 1, "past", created_at=now - 60)
+    assert "created_at" in schedule(client, member_key, past).json()["error"]
+    for body in ({}, {"event": tampered}, {"event": tampered, "publish_at": now + 60}):
         headers = {"Authorization": auth_header(member_key, URL)}
         assert client.post("/api/scheduled", json=body, headers=headers).status_code == 400
     event = sign_event(member_key, 1, "fine", created_at=now + 60)
-    response = schedule(client, member_key, event, now + 60, supersedes="not an id")
+    response = schedule(client, member_key, event, supersedes="not an id")
     assert response.status_code == 400
     settings.max_message_bytes = 200
     big = sign_event(member_key, 1, "x" * 500, created_at=now + 60)
-    assert schedule(client, member_key, big, now + 60).status_code == 413
+    assert schedule(client, member_key, big).status_code == 413
+
+
+def test_release_time_cannot_be_overridden_by_request_body(client, member_key):
+    event = sign_event(member_key, 1, "signed for 8", created_at=int(time.time()) + 60)
+    response = client.post(
+        "/api/scheduled",
+        json={"event": event, "publish_at": event["created_at"] + 3600},
+        headers={"Authorization": auth_header(member_key, URL)},
+    )
+    assert response.status_code == 400
+    assert "event's created_at" in response.json()["error"]
 
 
 def test_api_limits_how_far_ahead_and_how_many(client, settings, member_key):
@@ -199,13 +214,13 @@ def test_api_limits_how_far_ahead_and_how_many(client, settings, member_key):
     settings.scheduled_max_pending_per_author = 1
     now = int(time.time())
     too_far = sign_event(member_key, 1, "too far", created_at=now)
-    assert schedule(client, member_key, too_far, now + 3700).status_code == 400
+    assert schedule(client, member_key, too_far).status_code == 400
     past = sign_event(member_key, 1, "in the past", created_at=now - 60)
-    assert schedule(client, member_key, past, now - 10).status_code == 400
+    assert schedule(client, member_key, past).status_code == 400
     first = sign_event(member_key, 1, "first", created_at=now + 100)
-    assert schedule(client, member_key, first, now + 100).status_code == 201
+    assert schedule(client, member_key, first).status_code == 201
     second = sign_event(member_key, 1, "second", created_at=now + 200)
-    response = schedule(client, member_key, second, now + 200)
+    response = schedule(client, member_key, second)
     assert response.status_code == 409
     assert "at most 1" in response.json()["error"]
 

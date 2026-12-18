@@ -165,7 +165,7 @@ export function Composer({
     return localDateTime(now);
   };
   const [scheduledAt, setScheduledAt] = useState(() =>
-    editingScheduled ? localDateTime(new Date(editingScheduled.publish_at * 1000)) : "",
+    editingScheduled ? localDateTime(new Date(editingScheduled.event.created_at * 1000)) : "",
   );
   const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(editingScheduled));
   const [scheduleError, setScheduleError] = useState("");
@@ -217,7 +217,7 @@ export function Composer({
         // Retrying after a lost response resends the same signed post, so it can't be doubled.
         const signedEvent = scheduleAttempt ?? event;
         setScheduleAttempt(signedEvent);
-        await schedulePost(signedEvent, publishAt, secretKey, editingScheduled?.id);
+        await schedulePost(signedEvent, secretKey, editingScheduled?.id);
         setScheduleAttempt(null);
         setText((current) => (current === submitted ? "" : current));
         setScheduledAt("");

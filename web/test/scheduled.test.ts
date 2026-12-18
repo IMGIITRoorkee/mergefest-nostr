@@ -6,9 +6,7 @@ describe("scheduled API authentication", () => {
   it("sends a NIP-98 Authorization scheme accepted by the backend", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
-        new Response(JSON.stringify({ id: "event-id", publish_at: 123 }), { status: 201 }),
-      );
+      .mockResolvedValue(new Response(JSON.stringify({ id: "event-id" }), { status: 201 }));
     try {
       const event = {
         id: "event-id",
@@ -19,8 +17,9 @@ describe("scheduled API authentication", () => {
         content: "x",
         sig: "",
       };
-      await schedulePost(event, 123, generateSecretKey());
+      await schedulePost(event, generateSecretKey());
       const [, init] = fetchMock.mock.calls[0];
+      expect(JSON.parse(String(init?.body))).toEqual({ event });
       const authorization = new Headers(init?.headers).get("Authorization");
       expect(authorization).toMatch(/^Nostr /);
       expect(JSON.parse(atob(authorization!.slice("Nostr ".length))).kind).toBe(27235);

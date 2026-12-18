@@ -90,14 +90,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not isinstance(body, dict):
             body = {}
         event = body.get("event")
-        publish_at = body.get("publish_at")
         supersedes = body.get("supersedes")
-        if (
-            not isinstance(event, dict)
-            or isinstance(publish_at, bool)
-            or not isinstance(publish_at, int)
-        ):
-            return JSONResponse({"error": "send event and integer publish_at"}, 400)
+        if not isinstance(event, dict):
+            return JSONResponse({"error": "send a signed event"}, 400)
+        if "publish_at" in body:
+            return JSONResponse(
+                {"error": "the schedule time is the signed event's created_at"}, 400
+            )
         if supersedes is not None and (
             not isinstance(supersedes, str) or not HEX_64.fullmatch(supersedes)
         ):
@@ -113,19 +112,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if event["kind"] != 1:
             return JSONResponse({"error": "only posts (kind 1) can be scheduled"}, 400)
         now = int(time.time())
-        if publish_at <= now or publish_at > now + settings.scheduled_max_horizon_seconds:
-            return JSONResponse({"error": "publish_at is outside the scheduling horizon"}, 400)
-        if publish_at < event["created_at"]:
-            return JSONResponse({"error": "publish_at can't be before the post's created_at"}, 400)
+        if (
+            event["created_at"] <= now
+            or event["created_at"] > now + settings.scheduled_max_horizon_seconds
+        ):
+            return JSONResponse(
+                {"error": "created_at must be in the future within the scheduling horizon"}, 400
+            )
         if not store.member(pubkey):
             return JSONResponse({"error": "only members can schedule posts"}, 403)
         try:
             created = store.schedule_event(
-                event, publish_at, now, settings.scheduled_max_pending_per_author, supersedes
+                event, now, settings.scheduled_max_pending_per_author, supersedes
             )
         except ValueError as error:
             return JSONResponse({"error": str(error)}, 409)
-        return JSONResponse({"id": event["id"], "publish_at": publish_at}, 201 if created else 200)
+        return JSONResponse({"id": event["id"]}, 201 if created else 200)
 
     @app.get("/api/scheduled")
     async def scheduled_posts(request: Request):

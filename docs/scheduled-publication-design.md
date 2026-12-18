@@ -9,16 +9,17 @@ Chaupal is the relay, so there is nothing to forward a post to. Publishing a sch
 means saving it here, exactly as a post sent over the WebSocket is saved.
 
 1. The browser signs a normal kind 1 post whose `created_at` is the time it should go out, and
-   sends it to `POST /api/scheduled` with `publish_at` set to that time. The request is signed
-   with NIP-98, and the signer must be the post's author and a member.
+   sends only that event to `POST /api/scheduled`. The request is signed with NIP-98, and the
+   signer must be the post's author and a member.
 2. The relay checks the post (signature, id, size, kind 1) and keeps it in the
    `scheduled_events` table. Nothing else is written: it is not in `events`, not in the feed.
 3. Every relay process runs a small scheduler (`chaupal/scheduler.py`) that wakes once a
-   second and calls `Store.release_due(now)`.
-4. `release_due` opens one transaction with `BEGIN IMMEDIATE`, then selects the posts that are
-   due. For each one it deletes the row, rechecking in the `DELETE` that it is still due, and
-   calls `Store.add_event` on the stored event. `add_event` joins the open transaction, so the
-   post, its feed row and the removal from the schedule commit together.
+   second and calls `Store.release_due(now)`. A plain `SELECT` returns immediately when nothing
+   is due, so idle schedulers do not take the write lock.
+4. When a post is due, `release_due` opens one transaction with `BEGIN IMMEDIATE` and selects
+   due posts again under that lock. For each one it deletes the row and calls
+   `_add_event_in_transaction` on the stored event. The post, its feed row and its removal from
+   the schedule commit together.
 5. Each process's feed reader sends new feed rows to its subscribers, as for any other post.
    The process that released the post wakes its reader at once. The others pick it up on their
    next poll of the feed.
@@ -34,10 +35,9 @@ signed, with the same id.
 - **Killed after the commit.** The row is gone from `scheduled_events` and the post is in
   `events` and the feed. No pass can find it again, so it can't go out twice. Its feed row is
   already there for every process to send.
-- **Two processes reach 8:00 together.** `BEGIN IMMEDIATE` takes the database's write lock
-  before either looks. The second waits for the first to commit, then selects, and the row is
-  already gone. The `DELETE ... WHERE` and its row count are a second check inside the
-  transaction.
+- **Two processes reach 8:00 together.** Both can see the due row in the initial read. The first
+  takes the write lock and releases it. The second waits, then reselects under the lock and finds
+  no row to release.
 
 There are no leases, claim tokens or retry timers: a post is either waiting or published, and
 the switch is one commit. Sending the same signed post again gives the same id, so
@@ -49,8 +49,8 @@ separate idempotency key. `add_event` also ignores an id it already has.
 Until it goes out, only the author's own NIP-98-signed `GET /api/scheduled` can see the post.
 It is not in `events`, so `REQ` can't find it, and it is not in the feed, so live
 subscriptions don't get it. Another person's `DELETE /api/scheduled/<id>` answers 404, the same
-as for an id that doesn't exist. Sending the post over the WebSocket early is refused, because
-its `created_at` is more than 15 minutes ahead.
+as for an id that doesn't exist. Sending the signed post over the WebSocket early is refused
+while its event ID remains in the scheduled table.
 
 ## Seeing, changing and cancelling
 
@@ -65,10 +65,9 @@ its `created_at` is more than 15 minutes ahead.
 
 ## Time
 
-The relay uses the host clock, which must be kept right by NTP. It never releases a post
-before its signed `created_at`: the API refuses a `publish_at` earlier than `created_at`, and
-`release_due` checks both. If the relay was off at the scheduled time, it releases the post on
-its first pass after starting.
+The relay uses the host clock, which must be kept right by NTP. The signed `created_at` is the
+only schedule time; the API requires it to be in the future and within the scheduling horizon.
+If the relay was off at that time, it releases the post on its first pass after starting.
 
 ## Membership
 
