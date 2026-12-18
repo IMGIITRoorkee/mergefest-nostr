@@ -10,6 +10,20 @@ NUMBER_SETTINGS = [
 ]
 
 
+@pytest.mark.parametrize(
+    ("env_var", "attr", "default"),
+    [
+        ("CHAUPAL_MAX_MESSAGE_BYTES", "max_message_bytes", 64 * 1024),
+        ("CHAUPAL_MAX_LIMIT", "max_limit", 500),
+        ("CHAUPAL_MAX_FUTURE_SECONDS", "max_future_seconds", 15 * 60),
+        ("CHAUPAL_MAX_QUEUE", "max_queue", 256),
+    ],
+)
+def test_default_number_setting(monkeypatch, env_var, attr, default):
+    monkeypatch.delenv(env_var, raising=False)
+    assert getattr(Settings.from_env(), attr) == default
+
+
 @pytest.mark.parametrize(("env_var", "attr"), NUMBER_SETTINGS)
 def test_good_number_setting(monkeypatch, env_var, attr):
     monkeypatch.setenv(env_var, "42")

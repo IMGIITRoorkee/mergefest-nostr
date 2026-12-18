@@ -103,7 +103,7 @@ describe("tag feed", () => {
       handlers.onevent?.(post(content));
       handlers.oneose?.();
     });
-    const link = screen.getByRole("link");
+    const link = screen.getByRole("link", { name: "#Quiz" });
     expect(link).toHaveAttribute("href", "?tag=quiz");
     expect(link).toHaveTextContent("#Quiz");
     expect(screen.getByRole("article")).toHaveTextContent(content);

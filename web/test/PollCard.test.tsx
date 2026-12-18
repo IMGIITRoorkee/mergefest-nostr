@@ -80,7 +80,7 @@ it("publishes multiple choices and switches to final results without interaction
       created_at: 1799999900,
       pubkey: "a".repeat(64),
       sig: "",
-      content: "Lunch?",
+      content: "Lunch? https://example.org/menu",
       tags: [
         ["option", "a", "Rice"],
         ["option", "b", "Tofu"],
@@ -93,6 +93,12 @@ it("publishes multiple choices and switches to final results without interaction
   await act(async () => {
     relay.subscriptions[1].oneose();
   });
+  const link = screen.getByRole("link", { name: "https://example.org/menu" });
+  expect(link).toHaveAttribute("href", "https://example.org/menu");
+  expect(
+    link.compareDocumentPosition(screen.getByRole("group", { name: /Lunch/ })) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   expect(screen.getByText(/public on Nostr/)).toBeVisible();
   for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
   fireEvent.click(screen.getByRole("button", { name: "Vote" }));

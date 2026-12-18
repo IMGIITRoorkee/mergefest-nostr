@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
-import { splitHashtags } from "../lib/hashtags";
+import { TextContent } from "./TextContent";
 
 type Props = {
   event: Event;
@@ -90,17 +90,7 @@ export function Post({
           </time>
         </header>
         {context && <div className="reply-context">{context}</div>}
-        <p className="post-content">
-          {splitHashtags(event.content).map(({ text, tag }, index) =>
-            tag ? (
-              <a key={index} className="hashtag" href={"?tag=" + encodeURIComponent(tag)}>
-                {text}
-              </a>
-            ) : (
-              text
-            ),
-          )}
-        </p>
+        <TextContent content={event.content} />
         {pollContent}
         <footer className="post-actions">
           {event.kind === 1 && (
