@@ -426,14 +426,17 @@ function PostList({
               event={event}
               profile={profiles[event.pubkey]}
               handle={handles.get(event.pubkey)}
+              pollContent={
+                <PollCard
+                  poll={poll}
+                  relay={relay}
+                  connected={connected ?? relay.connected}
+                  secretKey={secretKey}
+                  pubkey={viewerPubkey ?? undefined}
+                />
+              }
             >
-              <PollCard
-                poll={poll}
-                relay={relay}
-                connected={connected ?? relay.connected}
-                secretKey={secretKey}
-                pubkey={currentPubkey ?? undefined}
-              />
+              {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
             </Post>
           );
         }

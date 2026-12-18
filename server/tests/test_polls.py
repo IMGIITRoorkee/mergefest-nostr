@@ -89,3 +89,29 @@ def test_multiple(client, member_key):
         "selected": [],
         "voters": 1,
     }
+
+
+def test_hinted_vote_counts_but_ambiguous_references_do_not(client, member_key):
+    p = poll(member_key)
+    ref = ["e", p["id"], "wss://relay.example"]
+    with client.websocket_connect("/") as ws:
+        publish(ws, p)
+        for refs in [[], [["e"]], [ref, ["e", p["id"]]]]:
+            publish(ws, sign_event(member_key, 1018, "", [*refs, ["response", "b"]]), False)
+        publish(ws, sign_event(member_key, 1018, "", [ref, ["response", "a"]]))
+    assert client.get(f"/api/polls/{p['id']}/results").json()["counts"] == {"a": 1, "b": 0}
+
+
+def test_hidden_poll_refuses_votes_until_restored(client, store, member_key):
+    p = poll(member_key)
+    url = f"/api/polls/{p['id']}/results"
+    v = vote(member_key, p, "b")
+    with client.websocket_connect("/") as ws:
+        publish(ws, p)
+        assert store.set_hidden(p["id"], True)
+        assert client.get(url).status_code == 404
+        publish(ws, v, False)
+        assert not store.has_event(v["id"])
+        assert store.set_hidden(p["id"], False)
+        publish(ws, v)
+    assert client.get(url).json()["counts"]["b"] == 1

@@ -16,6 +16,7 @@ from .filters import matches
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
 
+MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 
@@ -321,13 +322,13 @@ class Store:
         ]
 
     def set_hidden(self, post_id: str, hidden: bool) -> bool:
-        """Return False for unknown IDs and events that aren't posts.
+        """Return False for unknown IDs and events other than notes and polls.
 
         Otherwise the visibility version changes, and the feed tells every process."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if not self.db.execute(
-                "SELECT 1 FROM events WHERE id = ? AND kind = 1", (post_id,)
+                "SELECT 1 FROM events WHERE id = ? AND kind IN (?, ?)", (post_id, *MODERATED_KINDS)
             ).fetchone():
                 return False
             if hidden:
@@ -364,7 +365,8 @@ class Store:
                 continue
             if post_id not in posts:
                 post = self.db.execute(
-                    "SELECT raw FROM events WHERE id = ? AND kind = 1", (post_id,)
+                    "SELECT raw FROM events WHERE id = ? AND kind IN (?, ?)",
+                    (post_id, *MODERATED_KINDS),
                 ).fetchone()
                 if not post:
                     continue

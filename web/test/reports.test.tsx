@@ -111,3 +111,67 @@ it("loads the admin queue and signs the hide request for the selected post", asy
     ]),
   );
 });
+
+const poll = finalizeEvent(
+  {
+    kind: 1068,
+    content: "Lunch?",
+    created_at: 1,
+    tags: [
+      ["option", "a", "Rice"],
+      ["option", "b", "Paneer"],
+      ["endsAt", "2"],
+    ],
+  },
+  newSecretKey(),
+);
+
+it("lets a member report a closed poll by event and author", async () => {
+  const { relay, subscribe } = connectedRelay();
+  const publish = vi.spyOn(relay, "publish").mockResolvedValue("");
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ counts: { a: 0, b: 0 }, selected: [], voters: 0 }),
+      ),
+  );
+  render(<Feed relay={relay} secretKey={newSecretKey()} handles={new Map()} />);
+  act(() => {
+    subscribe.mock.calls[0][1].onevent?.(poll);
+    subscribe.mock.calls[0][1].oneose?.();
+  });
+  await screen.findByText("0 voters");
+  fireEvent.click(screen.getByText("Report"));
+  fireEvent.change(screen.getByLabelText("Report reason"), { target: { value: "profanity" } });
+  fireEvent.click(screen.getByText("Send report"));
+  await screen.findByText("Report sent to admins");
+  expect(publish.mock.calls[0][0]).toMatchObject({
+    kind: 1984,
+    tags: [
+      ["e", poll.id, "profanity"],
+      ["p", poll.pubkey],
+    ],
+  });
+});
+
+it("shows admins the options of a hidden poll without fetching its results", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(
+      Response.json([{ post: poll, reporter_count: 1, reasons: ["spam"], hidden: true }]),
+    );
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  expect(await screen.findByText("Paneer")).toBeVisible();
+  expect(screen.getByText("Rice")).toBeVisible();
+  expect(screen.getByText("Unhide")).toBeEnabled();
+  expect(request).toHaveBeenCalledTimes(2);
+});

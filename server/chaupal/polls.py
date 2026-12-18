@@ -13,6 +13,14 @@ def tags(event: dict, name: str) -> list[list[str]]:
     return [tag for tag in event["tags"] if tag and tag[0] == name]
 
 
+def referenced_poll(vote: dict) -> str | None:
+    # NIP-01 allows a relay hint and author after the event id.
+    refs = tags(vote, "e")
+    if len(refs) != 1 or len(refs[0]) < 2:
+        return None
+    return refs[0][1]
+
+
 @dataclass
 class Poll:
     id: str
@@ -54,7 +62,7 @@ class Poll:
         )
 
     def choices(self, vote: dict) -> set[str]:
-        if tags(vote, "e") != [["e", self.id]]:
+        if referenced_poll(vote) != self.id:
             return set()
         if not self.start <= vote["created_at"] < self.end:
             return set()
@@ -83,10 +91,10 @@ def validate(event: dict, store) -> None:
         if time.time() >= poll.end:
             raise ValueError("poll already closed")
     elif event["kind"] == VOTE:
-        refs = tags(event, "e")
-        if len(refs) != 1 or len(refs[0]) != 2:
+        poll_id = referenced_poll(event)
+        if not poll_id:
             raise ValueError("vote must reference one poll")
-        poll = store.poll(refs[0][1])
+        poll = store.poll(poll_id)
         if poll is None:
             raise ValueError("unknown poll")
         # The signer controls created_at, so check receipt time independently.

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Handles } from "../lib/handles";
 import { adminRequest, reasons, type Summary } from "../lib/reports";
+import { POLL_KIND } from "../lib/polls";
 import { Post } from "./Post";
 
 type Props = { secretKey: Uint8Array; handles: Handles; children: ReactNode };
@@ -88,7 +89,22 @@ export function Admin({ secretKey, handles, children }: Props) {
       {!error && !busy && !reports.length && <p className="muted">No reported posts.</p>}
       <div className="feed">
         {reports.map((item) => (
-          <Post key={item.post.id} event={item.post} handle={handles.get(item.post.pubkey)}>
+          <Post
+            key={item.post.id}
+            event={item.post}
+            handle={handles.get(item.post.pubkey)}
+            pollContent={
+              item.post.kind === POLL_KIND && (
+                <ul aria-label="Poll options">
+                  {item.post.tags
+                    .filter((tag) => tag[0] === "option")
+                    .map((tag, index) => (
+                      <li key={index}>{tag[2]}</li>
+                    ))}
+                </ul>
+              )
+            }
+          >
             <div className="report-actions">
               <strong>
                 {item.reporter_count} {item.reporter_count === 1 ? "reporter" : "reporters"}
