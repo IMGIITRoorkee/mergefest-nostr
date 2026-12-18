@@ -343,6 +343,11 @@ class Relay:
         for filter_ in filters:
             problem = check_filter(filter_)
             if problem:
+                # A REQ replaces any open subscription with the same id, so a broken one
+                # ends the old one too. Otherwise it would keep sending events after the
+                # client was told CLOSED.
+                client.subscriptions.pop(sub_id, None)
+                client.since.pop(sub_id, None)
                 client.answer("CLOSED", sub_id, f"invalid: {problem}")
                 return
 
