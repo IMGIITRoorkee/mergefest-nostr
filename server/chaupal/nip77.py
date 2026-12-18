@@ -6,6 +6,7 @@ from binascii import unhexlify
 from collections import deque
 from dataclasses import dataclass
 
+from .events import is_text
 from .filters import check_filter
 from .negentropy import FRAME_SIZE, VERSION, Negentropy
 from .store import Store
@@ -24,6 +25,7 @@ class Session:
     sub_id: str
     ip: str
     deadline: float
+    visibility: str
     snapshot: Negentropy | None = None
     timer: asyncio.TimerHandle | None = None
     rounds: int = 0
@@ -40,10 +42,6 @@ class Sessions:
         if session and session.timer:
             session.timer.cancel()
 
-    def clear(self):
-        for client in list(self.active):
-            self.close(client)
-
     def _open(self, client, sub_id: str) -> Session:
         peer = client.websocket.client
         ip = peer.host if peer else "unknown"
@@ -57,7 +55,7 @@ class Sessions:
         if sum(host == ip for _, host in self.starts) >= OPENS_PER_MINUTE:
             raise ValueError("too many opens per minute")
         self.starts.append((now, ip))
-        session = Session(sub_id, ip, now + SESSION_SECONDS)
+        session = Session(sub_id, ip, now + SESSION_SECONDS, self.store.visibility_version())
         self.active[client] = session
         return session
 
@@ -67,8 +65,8 @@ class Sessions:
     async def handle(self, client, message: list) -> None:
         kind = message[0]
         sub_id = message[1] if len(message) > 1 else None
-        if not isinstance(sub_id, str) or not 1 <= len(sub_id) <= 64:
-            await client.send("NOTICE", "error: subscription id must be 1 to 64 characters")
+        if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
+            client.answer("NOTICE", "error: subscription id must be 1 to 64 characters")
             return
         session = self.active.get(client)
         if session and session.sub_id != sub_id:
@@ -81,7 +79,7 @@ class Sessions:
             self.close(client)
             session = None
         if kind == "NEG-MSG" and not session:
-            await client.send("NEG-ERR", sub_id, "closed: no active session")
+            client.answer("NEG-ERR", sub_id, "closed: no active session")
             return
 
         loop = asyncio.get_running_loop()
@@ -98,13 +96,14 @@ class Sessions:
                     raise ValueError(problem)
                 if frame[0] != VERSION:
                     response, _, _ = Negentropy([]).reconcile(frame)
-                    await client.send("NEG-MSG", sub_id, response.hex())
+                    client.answer("NEG-MSG", sub_id, response.hex())
                     return
                 session = self._open(client, sub_id)
                 session.snapshot = await asyncio.to_thread(self._snapshot, message[2])
-                if self.active.get(client) is not session:
-                    await client.send("NEG-ERR", sub_id, "closed: visibility changed")
-                    return
+            if session.visibility != self.store.visibility_version():
+                self.close(client)
+                client.answer("NEG-ERR", sub_id, "closed: visibility changed")
+                return
 
             if (
                 session.rounds >= MAX_ROUNDS
@@ -112,7 +111,7 @@ class Sessions:
                 or (session.timer and loop.time() >= session.timer.when())
             ):
                 self.close(client)
-                await client.send("NEG-ERR", sub_id, "closed: session limit reached")
+                client.answer("NEG-ERR", sub_id, "closed: session limit reached")
                 return
             response, _, _ = session.snapshot.reconcile(frame)
             session.rounds += 1
@@ -120,9 +119,9 @@ class Sessions:
                 session.timer.cancel()
             expiry = min(session.deadline, loop.time() + IDLE_SECONDS)
             session.timer = loop.call_at(expiry, self.close, client)
-            await client.send("NEG-MSG", sub_id, response.hex())
+            client.answer("NEG-MSG", sub_id, response.hex())
         except (ValueError, OverflowError, sqlite3.Error) as error:
             if session:
                 self.close(client)
             reason = str(error) if isinstance(error, ValueError) else "filter cannot be processed"
-            await client.send("NEG-ERR", sub_id, f"blocked: {reason}")
+            client.answer("NEG-ERR", sub_id, f"blocked: {reason}")

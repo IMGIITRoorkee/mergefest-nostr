@@ -53,17 +53,15 @@ def test_snapshot_and_req_have_separate_lifetimes(client, store, member_key):
         assert exchange(ws, "NEG-MSG", "s", EMPTY)[0] == "NEG-ERR"
 
 
-def test_moderation_invalidates_an_open_snapshot(client, store, member_key, app):
+def test_moderation_invalidates_an_open_snapshot(client, store, member_key):
     post = sign_event(member_key, 1, "hidden during reconciliation")
     store.add_event(post)
-    with client, client.websocket_connect("/") as ws:
+    with client.websocket_connect("/") as ws:
         assert exchange(ws, "NEG-OPEN", "s", {}, "61")[0] == "NEG-MSG"
         assert store.set_hidden(post["id"], True)
-        client.portal.call(app.state.relay.visibility_changed)
         assert exchange(ws, "NEG-MSG", "s", EMPTY)[0] == "NEG-ERR"
         assert exchange(ws, "NEG-OPEN", "s", {}, EMPTY) == ["NEG-MSG", "s", EMPTY]
         assert store.set_hidden(post["id"], False)
-        client.portal.call(app.state.relay.visibility_changed)
         assert post["id"] in exchange(ws, "NEG-OPEN", "s", {}, EMPTY)[2]
 
 
