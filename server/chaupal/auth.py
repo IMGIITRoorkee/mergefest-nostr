@@ -31,6 +31,8 @@ def pubkey_from_header(
         event = json.loads(base64.b64decode(header[len("Nostr ") :], validate=True))
     except (binascii.Error, ValueError):
         return None, "the Authorization header is not base64 JSON"
+    except RecursionError:
+        return None, "the Authorization header is nested too deeply"
 
     problem = check_event(event)
     if problem:

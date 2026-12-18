@@ -1,0 +1,6 @@
+{
+  "test_ordering_newest_first_and_lowest_id_tiebreak": {
+    "issue": "https://github.com/IMGIITRoorkee/mergefest-nostr/issues/75",
+    "reason": "Chaupal orders by created_at DESC without breaking equal-timestamp ties by lowest lexical id (NIP-01 L151)"
+  }
+}

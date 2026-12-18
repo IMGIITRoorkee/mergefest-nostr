@@ -104,7 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
         handle = body.get("handle") if isinstance(body, dict) else None
         if not isinstance(handle, str):
