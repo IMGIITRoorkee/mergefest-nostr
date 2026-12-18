@@ -82,6 +82,12 @@ It holds signed posts but no secret keys.
 
 Run one bridge for each `bridge.db`.
 
+## What it doesn't do yet
+
+**Late posts keep the notice's time.** A post is dated when its notice went up, not when it reached Chaupal. So if the bridge or the relay was down for a while, the post appears below newer ones. Also, the web app only fetches posts dated after its last sync, so anyone whose app reconnected in the meantime won't see the post until they reload. A post the relay refused also keeps its first date when it goes out later. Corrections are dated when they're made, so they don't have this problem.
+
+**Taken-down notices stay up.** If a notice is removed from the noticeboard, the bridge does nothing and its post stays on Chaupal. The relay can't delete posts yet.
+
 ## Tests
 
 In this folder, with the venv active:
