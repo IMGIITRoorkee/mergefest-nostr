@@ -139,6 +139,21 @@ def test_bad_filter_closes_the_subscription(client):
         assert receive(ws) == ["CLOSED", "feed", "invalid: kinds must be a list of numbers"]
 
 
+def test_bad_filter_also_closes_an_open_subscription_with_that_id(client, member_key):
+    with client.websocket_connect("/") as reader, client.websocket_connect("/") as writer:
+        send(reader, "REQ", "a", {})
+        assert receive(reader) == ["EOSE", "a"]
+        send(reader, "REQ", "a", {"kinds": "1"})
+        assert receive(reader) == ["CLOSED", "a", "invalid: kinds must be a list of numbers"]
+
+        send(writer, "EVENT", sign_event(member_key, 1, "anyone there?"))
+        receive(writer)
+
+        # If the old "a" were still open, the event would arrive before this EOSE.
+        send(reader, "REQ", "check", {"kinds": [99]})
+        assert receive(reader) == ["EOSE", "check"]
+
+
 def test_messages_that_make_no_sense(client):
     with client.websocket_connect("/") as ws:
         ws.send_text("hello")
