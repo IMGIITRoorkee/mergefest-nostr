@@ -75,8 +75,8 @@ it.each(["live", "after reconnect"])("refreshes posts when visibility changes %s
   act(() => active.oncustom(["VISIBILITY", active.id, "changed"]));
   expect(active.closed).toBe(true);
   expect(screen.queryByText("Example")).toBeNull();
-  expect(current.subscribe).toHaveBeenCalledTimes(2);
-  expect(current.subscribe.mock.calls[1][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+  expect(current.subscribe).toHaveBeenCalledTimes(3);
+  expect(current.subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
 });
 
 it("loads the admin queue and signs the hide request for the selected post", async () => {

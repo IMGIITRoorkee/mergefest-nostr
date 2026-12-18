@@ -315,6 +315,47 @@ button.tab.active {
   overflow-wrap: anywhere;
 }
 
+.post-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+button.like-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+button.like-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.like-button.liked {
+  border-color: var(--accent);
+  background: rgba(181, 83, 42, 0.12);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+button.like-button.liked:disabled {
+  opacity: 1;
+}
+
+.like-icon {
+  font-size: 1rem;
+  line-height: 1;
+}
+
 .event-card {
   margin-top: 8px;
   padding: 12px 14px;
@@ -377,6 +418,38 @@ button.event-btn.secondary {
 .event-feed-link {
   font-size: 0.85rem;
   color: var(--muted);
+}
+
+.hashtag {
+  color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+.tag-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.tag-header h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
+.tag-header a {
+  flex-shrink: 0;
+}
+
+.thread-reply {
+  border-inline-start: 2px solid var(--border);
+}
+.thread-reply .avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 0.9rem;
 }
 
 .hashtag {
