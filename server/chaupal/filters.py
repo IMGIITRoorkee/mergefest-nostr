@@ -6,6 +6,8 @@ An event matches a filter if it passes every condition the filter has. A REQ can
 several filters, and an event that matches any one of them is sent.
 """
 
+from .events import fits_sqlite, is_int, is_text
+
 
 def check_filter(filter_: object) -> str | None:
     """Return None if the filter is usable, or a short reason why it isn't."""
@@ -13,16 +15,20 @@ def check_filter(filter_: object) -> str | None:
         return "each filter must be an object"
     for key, value in filter_.items():
         if key in ("ids", "authors"):
-            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            if not isinstance(value, list) or not all(is_text(v) for v in value):
                 return f"{key} must be a list of strings"
         elif key == "kinds":
-            if not isinstance(value, list) or not all(_is_int(v) for v in value):
+            if not isinstance(value, list) or not all(is_int(v) for v in value):
                 return "kinds must be a list of numbers"
+            if not all(fits_sqlite(v) for v in value):
+                return "kinds has a number that is too big"
         elif key in ("since", "until", "limit"):
-            if not _is_int(value) or value < 0:
+            if not is_int(value) or value < 0:
                 return f"{key} must be a number of 0 or more"
+            if not fits_sqlite(value):
+                return f"{key} is too big"
         elif _is_tag_key(key):
-            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            if not isinstance(value, list) or not all(is_text(v) for v in value):
                 return f"{key} must be a list of strings"
         else:
             return f"unknown filter field: {key}"
@@ -51,10 +57,6 @@ def matches(filter_: dict, event: dict) -> bool:
 
 def matches_any(filters: list[dict], event: dict) -> bool:
     return any(matches(f, event) for f in filters)
-
-
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _is_tag_key(key: str) -> bool:
