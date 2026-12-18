@@ -17,6 +17,9 @@ import time
 from coincurve import PrivateKey, PublicKeyXOnly
 
 FIELDS = {"id", "pubkey", "created_at", "kind", "tags", "content", "sig"}
+# The range SQLite can store. Bigger numbers can't be saved or compared in a query.
+MIN_INT = -(2**63)
+MAX_INT = 2**63 - 1
 HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 HEX_128 = re.compile(r"^[0-9a-f]{128}$")
 
@@ -29,6 +32,27 @@ def event_id(pubkey: str, created_at: int, kind: int, tags: list, content: str) 
         ensure_ascii=False,
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def is_int(value: object) -> bool:
+    # bool is a kind of int in Python, so rule it out.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def fits_sqlite(value: int) -> bool:
+    return MIN_INT <= value <= MAX_INT
+
+
+def is_text(value: object) -> bool:
+    """A string that can be written as UTF-8. JSON can carry half of an emoji ("\\ud800"),
+    which Python reads fine but can't save, hash or send back."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def check_event(event: object, max_future_seconds: int = 15 * 60) -> str | None:
@@ -44,19 +68,24 @@ def check_event(event: object, max_future_seconds: int = 15 * 60) -> str | None:
         return "pubkey must be 64 lowercase hex characters"
     if not isinstance(event["sig"], str) or not HEX_128.match(event["sig"]):
         return "sig must be 128 lowercase hex characters"
-    # bool is a kind of int in Python, so rule it out first.
     for field in ("created_at", "kind"):
-        if isinstance(event[field], bool) or not isinstance(event[field], int):
+        if not is_int(event[field]):
             return f"{field} must be a whole number"
+        if not fits_sqlite(event[field]):
+            return f"{field} is too far from 0"
     if not 0 <= event["kind"] <= 65535:
         return "kind must be between 0 and 65535"
     if not isinstance(event["content"], str):
         return "content must be a string"
+    if not is_text(event["content"]):
+        return "content must be valid UTF-8 text"
     tags = event["tags"]
     if not isinstance(tags, list) or not all(
         isinstance(tag, list) and all(isinstance(item, str) for item in tag) for tag in tags
     ):
         return "tags must be a list of lists of strings"
+    if not all(is_text(item) for tag in tags for item in tag):
+        return "tags must be valid UTF-8 text"
 
     if event["created_at"] > time.time() + max_future_seconds:
         return "created_at is too far in the future"
