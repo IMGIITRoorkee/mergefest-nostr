@@ -26,25 +26,3 @@ def test_bad_number_setting(monkeypatch, env_var, _attr, bad_value):
     message = str(exc_info.value)
     assert env_var in message
     assert bad_value in message
-
-
-@pytest.mark.parametrize(
-    ("url", "message"),
-    [
-        (None, "ws:// or wss://"),
-        ("https://relay.example", "ws:// or wss://"),
-        ("ws://relay.example", "loopback"),
-        ("ws://user:secret@localhost", "credentials"),
-        ("wss://relay.example:99999", "ws:// or wss://"),
-        ("wss://relay.example:0", "valid port"),
-    ],
-)
-def test_upstream_relay_url_validation(url, message):
-    settings = Settings(upstream_relay_url=url)
-    with pytest.raises(ValueError, match=message):
-        settings.validate_upstream_relay_url()
-
-
-def test_loopback_ws_is_allowed_for_local_protocol_tests():
-    settings = Settings(upstream_relay_url="ws://127.0.0.1:8765")
-    assert settings.validate_upstream_relay_url() == "ws://127.0.0.1:8765"

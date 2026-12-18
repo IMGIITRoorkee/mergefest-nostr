@@ -193,22 +193,28 @@ export function Composer({
     setSending(true);
     setError("");
     try {
+      const now = Math.floor(Date.now() / 1000);
+      const scheduling = scheduleEnabled && !reply;
+      const publishAt = scheduling ? Math.floor(new Date(scheduledAt).getTime() / 1000) : now;
+      if (scheduling) {
+        if (!Number.isFinite(publishAt) || publishAt <= now) {
+          setScheduleError("Choose a date and time in the future.");
+          return;
+        }
+        setScheduleError("");
+      }
+      // A scheduled post is signed now but dated when it goes out (issue #46).
       const event = finalizeEvent(
         {
           kind: 1,
-          created_at: Math.floor(Date.now() / 1000),
+          created_at: publishAt,
           tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content)],
           content,
         },
         secretKey,
       );
-      if (scheduleEnabled && !reply) {
-        const publishAt = Math.floor(new Date(scheduledAt).getTime() / 1000);
-        if (!Number.isFinite(publishAt) || publishAt <= Math.floor(Date.now() / 1000)) {
-          setScheduleError("Choose a date and time in the future.");
-          return;
-        }
-        setScheduleError("");
+      if (scheduling) {
+        // Retrying after a lost response resends the same signed post, so it can't be doubled.
         const signedEvent = scheduleAttempt ?? event;
         setScheduleAttempt(signedEvent);
         await schedulePost(signedEvent, publishAt, secretKey, editingScheduled?.id);

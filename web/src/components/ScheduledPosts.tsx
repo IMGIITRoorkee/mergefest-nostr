@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { cancelScheduled, getScheduled, type ScheduledPost } from "../lib/scheduled";
 
-type QueueTab = "upcoming" | "history";
-const activityTime = (item: ScheduledPost) =>
-  item.status === "pending" || item.status === "publishing" ? item.publish_at : item.updated_at;
-
+/** The author's posts that are waiting to go out. Once one goes out it is in the feed. */
 export function ScheduledPosts({
   secretKey,
   onEdit,
@@ -18,7 +15,6 @@ export function ScheduledPosts({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
-  const [tab, setTab] = useState<QueueTab>("upcoming");
   const reload = useCallback(async () => {
     try {
       const result = await getScheduled(secretKey);
@@ -31,7 +27,7 @@ export function ScheduledPosts({
     }
   }, [secretKey]);
   useEffect(() => {
-    // Load from the authenticated API on mount and poll for status transitions.
+    // Load from the authenticated API on mount, and poll so posts that went out drop off.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void reload();
     const timer = window.setInterval(() => void reload(), 15_000);
@@ -44,49 +40,30 @@ export function ScheduledPosts({
       await cancelScheduled(item.id, secretKey);
       await reload();
     } catch (err) {
+      // It may have gone out just before the cancel arrived: show what is still waiting,
+      // then say why the cancel failed.
+      await reload();
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId("");
     }
   }
 
-  const upcoming = items
-    .filter((item) => item.status === "pending" || item.status === "publishing")
-    .sort((a, b) => a.publish_at - b.publish_at);
-  const history = items
-    .filter((item) => ["published", "cancelled", "rejected"].includes(item.status))
-    .sort((a, b) => activityTime(b) - activityTime(a));
-  const visible = tab === "upcoming" ? upcoming : history;
+  const waiting = [...items].sort((a, b) => a.publish_at - b.publish_at);
 
   return (
     <section className="scheduled-posts" aria-label="Scheduled posts">
       <header className="scheduled-heading">
         <div>
           <p className="scheduled-eyebrow">Your queue</p>
-          <h2>Scheduled posts</h2>
+          <h2>
+            Scheduled posts <span>{waiting.length}</span>
+          </h2>
         </div>
       </header>
-      <div className="scheduled-tabs" role="tablist" aria-label="Scheduled post views">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "upcoming"}
-          onClick={() => setTab("upcoming")}
-        >
-          Upcoming <span>{upcoming.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "history"}
-          onClick={() => setTab("history")}
-        >
-          History <span>{history.length}</span>
-        </button>
-      </div>
       {error && (
         <div className="scheduled-error" role="alert">
-          <strong>Couldn’t load scheduled posts</strong>
+          <strong>Something went wrong with your scheduled posts</strong>
           <span>{error}</span>
           <button
             type="button"
@@ -105,33 +82,24 @@ export function ScheduledPosts({
           Loading your scheduled posts…
         </p>
       )}
-      {!loading && !error && visible.length === 0 && (
+      {!loading && waiting.length === 0 && (
         <div className="scheduled-empty">
           <span className="empty-mark" aria-hidden="true">
             ◷
           </span>
-          <h3>{tab === "upcoming" ? "Nothing scheduled yet" : "No post history yet"}</h3>
-          <p>
-            {tab === "upcoming"
-              ? "Posts you schedule will appear here, ready for their publication time."
-              : "Published and cancelled posts will appear here."}
-          </p>
+          <h3>Nothing scheduled yet</h3>
+          <p>Posts you schedule wait here, visible only to you, until their time.</p>
         </div>
       )}
-      {!error && visible.length > 0 && (
+      {waiting.length > 0 && (
         <ul className="scheduled-list">
-          {visible.map((item) => {
-            const date = new Date(
-              (tab === "upcoming" ? item.publish_at : activityTime(item)) * 1000,
-            );
-            const status = item.status === "rejected" ? "failed" : item.status;
+          {waiting.map((item) => {
+            const date = new Date(item.publish_at * 1000);
             return (
               <li className="scheduled-card" key={item.id}>
                 <div className="scheduled-card-main">
                   <div className="scheduled-card-top">
-                    <span className={`schedule-status status-${status}`}>
-                      {tab === "upcoming" ? "Scheduled" : status}
-                    </span>
+                    <span className="schedule-status">Scheduled</span>
                     <time dateTime={date.toISOString()}>
                       <span>
                         {date.toLocaleDateString(undefined, {
@@ -148,25 +116,20 @@ export function ScheduledPosts({
                     </time>
                   </div>
                   <p className="scheduled-content">{item.event.content}</p>
-                  {item.status === "rejected" && (
-                    <p className="scheduled-failure">This post could not be published.</p>
-                  )}
                 </div>
-                {tab === "upcoming" && item.status === "pending" && (
-                  <div className="scheduled-actions">
-                    <button type="button" className="scheduled-edit" onClick={() => onEdit(item)}>
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className="scheduled-cancel"
-                      disabled={busyId === item.id}
-                      onClick={() => void cancel(item)}
-                    >
-                      {busyId === item.id ? "Cancelling…" : "Cancel"}
-                    </button>
-                  </div>
-                )}
+                <div className="scheduled-actions">
+                  <button type="button" className="scheduled-edit" onClick={() => onEdit(item)}>
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="scheduled-cancel"
+                    disabled={busyId === item.id}
+                    onClick={() => void cancel(item)}
+                  >
+                    {busyId === item.id ? "Cancelling…" : "Cancel"}
+                  </button>
+                </div>
               </li>
             );
           })}

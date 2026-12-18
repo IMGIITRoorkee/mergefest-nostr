@@ -252,6 +252,8 @@ describe("Composer", () => {
       const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
       const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
       expect(secondBody.event.id).toBe(firstBody.event.id);
+      // Signed now, dated when it goes out, so the relay never releases it before created_at.
+      expect(firstBody.event.created_at).toBe(firstBody.publish_at);
       expect(relay.published).toHaveLength(0);
     } finally {
       fetchMock.mockRestore();

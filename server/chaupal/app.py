@@ -32,13 +32,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        task = asyncio.create_task(scheduler.run())
+        # Release scheduled posts for as long as the server runs.
+        stop = asyncio.Event()
+        task = asyncio.create_task(scheduler.run(stop))
         try:
             yield
         finally:
-            scheduler.stop()
+            stop.set()
             await task
-            store.close()
 
     app = FastAPI(title="Chaupal", version=__version__, lifespan=lifespan)
     app.state.settings = settings
@@ -72,6 +73,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             members = [member] if member else []
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
 
+    # Scheduled posts (issue #46). The browser signs the post now, dated when it should go
+    # out, and the relay keeps it to itself until then: only its author can list it.
+
     @app.post("/api/scheduled")
     async def schedule_post(request: Request):
         pubkey, problem = pubkey_from_header(
@@ -83,9 +87,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             body = await request.json()
         except ValueError:
             body = None
-        event = body.get("event") if isinstance(body, dict) else None
-        publish_at = body.get("publish_at") if isinstance(body, dict) else None
-        supersedes = body.get("supersedes") if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            body = {}
+        event = body.get("event")
+        publish_at = body.get("publish_at")
+        supersedes = body.get("supersedes")
         if (
             not isinstance(event, dict)
             or isinstance(publish_at, bool)
@@ -98,28 +104,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"error": "supersedes must be a 64-character event id"}, 400)
         if event.get("pubkey") != pubkey:
             return JSONResponse({"error": "authenticated key must match event author"}, 403)
-        problem = check_event(event, settings.max_future_seconds)
-        if problem:
-            return JSONResponse({"error": problem}, 400)
         if len(json.dumps(event, ensure_ascii=False).encode("utf-8")) > settings.max_message_bytes:
             return JSONResponse({"error": "event is too big"}, 413)
+        # A scheduled post is dated in the future, up to the scheduling horizon.
+        problem = check_event(event, settings.scheduled_max_horizon_seconds)
+        if problem:
+            return JSONResponse({"error": problem}, 400)
+        if event["kind"] != 1:
+            return JSONResponse({"error": "only posts (kind 1) can be scheduled"}, 400)
         now = int(time.time())
         if publish_at <= now or publish_at > now + settings.scheduled_max_horizon_seconds:
             return JSONResponse({"error": "publish_at is outside the scheduling horizon"}, 400)
+        if publish_at < event["created_at"]:
+            return JSONResponse({"error": "publish_at can't be before the post's created_at"}, 400)
         if not store.member(pubkey):
             return JSONResponse({"error": "only members can schedule posts"}, 403)
-        if not settings.scheduler_clock_synchronized:
-            return JSONResponse(
-                {
-                    "error": "scheduled publication is disabled until UTC clock "
-                    "synchronization is confirmed"
-                },
-                503,
-            )
-        try:
-            settings.validate_upstream_relay_url()
-        except ValueError as error:
-            return JSONResponse({"error": str(error)}, 503)
         try:
             created = store.schedule_event(
                 event, publish_at, now, settings.scheduled_max_pending_per_author, supersedes
@@ -135,7 +134,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if not pubkey:
             return JSONResponse({"error": problem}, 401)
-        return {"scheduled": store.scheduled_events_for_author(pubkey)}
+        return {"scheduled": store.scheduled_for_author(pubkey)}
 
     @app.delete("/api/scheduled/{event_id}")
     async def cancel_scheduled(event_id: str, request: Request):
@@ -144,12 +143,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if not pubkey:
             return JSONResponse({"error": problem}, 401)
-        status = store.cancel_schedule(event_id, pubkey, int(time.time()))
-        if status in ("missing", "published", "rejected", "publishing"):
-            return JSONResponse(
-                {"error": "schedule not found or no longer cancellable"},
-                404 if status == "missing" else 409,
-            )
+        status = store.cancel_scheduled(event_id, pubkey)
+        if status == "published":
+            return JSONResponse({"error": "this post has already been published"}, 409)
+        if status == "missing":
+            return JSONResponse({"error": "no scheduled post with this id"}, 404)
         return {"status": status}
 
     @app.get("/api/members")

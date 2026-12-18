@@ -170,10 +170,6 @@ class Client:
         self.live_waiting -= 1
 
 
-class ScheduledPublishRetry(Exception):
-    """The upstream outcome is unknown; retry the same signed event later."""
-
-
 class Relay:
     def __init__(self, store: Store, settings: Settings):
         self.store = store
@@ -185,57 +181,6 @@ class Relay:
         # loop per process; tests can have more.
         self.readers: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
         self.wakers: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
-
-    async def publish_scheduled(self, event: dict) -> bool:
-        """Forward the unchanged signed event; True means matching upstream OK accepted."""
-        from websockets.asyncio.client import connect
-        from websockets.exceptions import ConnectionClosed, WebSocketException
-
-        if not self.settings.scheduler_clock_synchronized:
-            raise ScheduledPublishRetry(
-                "scheduled publication is paused until host UTC clock synchronization is confirmed"
-            )
-        if check_event(event, self.settings.max_future_seconds):
-            return False
-        try:
-            url = self.settings.validate_upstream_relay_url()
-        except ValueError as error:
-            raise ScheduledPublishRetry(str(error)) from error
-        try:
-            async with connect(
-                url,
-                open_timeout=self.settings.upstream_relay_timeout_seconds,
-                close_timeout=2,
-                max_size=self.settings.max_message_bytes + 1024,
-            ) as socket:
-                # Do not re-sign or edit the event; retries use this same event ID and fields.
-                await socket.send(json.dumps(["EVENT", event], separators=(",", ":")))
-                response = json.loads(
-                    await asyncio.wait_for(
-                        socket.recv(), timeout=self.settings.upstream_relay_timeout_seconds
-                    )
-                )
-        except (TimeoutError, OSError, ConnectionClosed, WebSocketException, ValueError) as error:
-            raise ScheduledPublishRetry("upstream relay outcome is unknown") from error
-        if (
-            not isinstance(response, list)
-            or len(response) != 4
-            or response[0] != "OK"
-            or response[1] != event.get("id")
-            or not isinstance(response[2], bool)
-            or not isinstance(response[3], str)
-        ):
-            raise ScheduledPublishRetry("upstream relay returned a malformed or mismatched OK")
-        if response[2]:
-            return True
-        # After a crash between upstream acceptance and local completion, a retry
-        # can receive NIP-01's explicit duplicate rejection for this same event ID.
-        # Treat only that protocol signal as confirmation; policy/validation
-        # rejections and arbitrary negative OK reasons remain terminal failures.
-        reason = response[3].strip()
-        if reason.lower().startswith("duplicate:") and reason.partition(":")[2].strip():
-            return True
-        return False
 
     async def serve(self, websocket: WebSocket) -> None:
         """Look after one connection until it ends. Its two tasks never outlive this call."""

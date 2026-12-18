@@ -1,14 +1,11 @@
 import { finalizeEvent, nip98 } from "nostr-tools";
 import type { Event } from "nostr-tools";
 
+/** A post that is waiting to go out. Once it does, or is cancelled, it leaves this list. */
 export type ScheduledPost = {
   id: string;
-  pubkey: string;
   publish_at: number;
-  created_at: number;
-  updated_at: number;
-  status: "pending" | "publishing" | "published" | "cancelled" | "rejected";
-  supersedes?: string | null;
+  scheduled_at: number;
   event: Event;
 };
 
@@ -55,7 +52,7 @@ export async function getScheduled(secretKey: Uint8Array) {
 }
 
 export async function cancelScheduled(id: string, secretKey: Uint8Array) {
-  return request<{ status: string }>(
+  return request<{ status: "cancelled" }>(
     `/api/scheduled/${encodeURIComponent(id)}`,
     "DELETE",
     secretKey,

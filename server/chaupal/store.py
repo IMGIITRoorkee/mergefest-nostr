@@ -46,15 +46,20 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS reserved_handles (
     handle TEXT PRIMARY KEY NOT NULL
 );
+-- Posts signed now to go out later (issue #46). A row exists only while its post waits:
+-- release_due() moves it into events and the feed in one transaction, and cancelling deletes
+-- it. Only its author's own API calls read this table, so a waiting post stays private.
 CREATE TABLE IF NOT EXISTS scheduled_events (
-    id TEXT PRIMARY KEY, pubkey TEXT NOT NULL, publish_at INTEGER NOT NULL,
-    raw TEXT NOT NULL, status TEXT NOT NULL, supersedes TEXT,
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-    claim_token TEXT, lease_expires_at INTEGER, retry_at INTEGER NOT NULL DEFAULT 0,
-    attempts INTEGER NOT NULL DEFAULT 0
+    id TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL,
+    publish_at INTEGER NOT NULL,
+    -- The signed event's created_at. A post never goes out before it.
+    created_at INTEGER NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    raw TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_events (status, publish_at);
-CREATE INDEX IF NOT EXISTS scheduled_author ON scheduled_events (pubkey, status);
+CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_events (publish_at);
+CREATE INDEX IF NOT EXISTS scheduled_author ON scheduled_events (pubkey);
 
 -- Each row is either a new event to send to subscribers, or a new visibility version after
 -- a post was hidden or unhidden. Rows are deleted after a few minutes.
@@ -108,7 +113,6 @@ class Store:
         try:
             self._use_wal()
             self.db.executescript(SCHEMA)
-            self._upgrade_scheduled_events()
             self._index_replacements()
             with self.db:
                 self.db.execute(
@@ -129,22 +133,6 @@ class Store:
                 if "locked" not in str(error) or attempt == WAL_TRIES - 1:
                     raise
                 time.sleep(WAL_RETRY_SECONDS)
-
-    def _upgrade_scheduled_events(self) -> None:
-        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(scheduled_events)")}
-        with self.db:
-            if "claim_token" not in columns:
-                self.db.execute("ALTER TABLE scheduled_events ADD COLUMN claim_token TEXT")
-            if "lease_expires_at" not in columns:
-                self.db.execute("ALTER TABLE scheduled_events ADD COLUMN lease_expires_at INTEGER")
-            if "retry_at" not in columns:
-                self.db.execute(
-                    "ALTER TABLE scheduled_events ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0"
-                )
-            if "attempts" not in columns:
-                self.db.execute(
-                    "ALTER TABLE scheduled_events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
-                )
 
     def _index_replacements(self) -> None:
         with self.db:
@@ -181,6 +169,8 @@ class Store:
 
         New events also go in the feed, so every process sends them to its subscribers.
         Ephemeral events (20000 to 29999) only go in the feed, and reports never do.
+        Called inside a transaction that already holds the write lock (release_due() does
+        this), it joins that transaction, so the caller's other changes commit with it.
         """
         if self.db.in_transaction:
             return self._add_event_in_transaction(event)
@@ -277,6 +267,8 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
+    # --------------------------------------------------------- scheduled posts
+
     def schedule_event(
         self,
         event: dict,
@@ -285,166 +277,114 @@ class Store:
         max_pending: int,
         supersedes: str | None = None,
     ) -> bool:
+        """Keep a signed post until publish_at. Return False if it is already waiting.
+
+        `supersedes` names one of the author's waiting posts to drop in the same transaction,
+        which is how a scheduled post is edited: a signed post can't change, so the edit is a
+        new post and the old one never goes out. Raises ValueError if it can't be kept.
+        """
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if self.db.execute(
-                "SELECT 1 FROM scheduled_events WHERE id=?", (event["id"],)
+                "SELECT 1 FROM scheduled_events WHERE id = ?", (event["id"],)
             ).fetchone():
                 return False
+            if self.has_event(event["id"]):
+                raise ValueError("this post has already been published")
             if supersedes is not None:
-                previous = self.db.execute(
-                    "UPDATE scheduled_events SET status='cancelled',updated_at=? "
-                    "WHERE id=? AND pubkey=? AND status='pending'",
-                    (now, supersedes, event["pubkey"]),
+                replaced = self.db.execute(
+                    "DELETE FROM scheduled_events WHERE id = ? AND pubkey = ?",
+                    (supersedes, event["pubkey"]),
                 )
-                if previous.rowcount != 1:
-                    raise ValueError("previous schedule is no longer cancellable")
-            count = self.db.execute(
-                "SELECT count(*) FROM scheduled_events WHERE pubkey=? AND status='pending'",
-                (event["pubkey"],),
+                if replaced.rowcount != 1:
+                    raise ValueError("the post being replaced is no longer scheduled")
+            waiting = self.db.execute(
+                "SELECT count(*) FROM scheduled_events WHERE pubkey = ?", (event["pubkey"],)
             ).fetchone()[0]
-            if count >= max_pending:
-                raise ValueError("pending schedule limit reached")
+            if waiting >= max_pending:
+                raise ValueError(f"you can have at most {max_pending} scheduled posts waiting")
             self.db.execute(
-                "INSERT INTO scheduled_events "
-                "(id,pubkey,publish_at,raw,status,supersedes,created_at,updated_at) "
-                "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",
+                "INSERT INTO scheduled_events"
+                " (id, pubkey, publish_at, created_at, scheduled_at, raw)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     event["id"],
                     event["pubkey"],
                     publish_at,
+                    event["created_at"],
+                    now,
                     json.dumps(event, ensure_ascii=False),
-                    supersedes,
-                    now,
-                    now,
                 ),
             )
             return True
 
     def scheduled_for_author(self, pubkey: str) -> list[dict]:
+        """The author's waiting posts, soonest first."""
         return [
-            dict(row)
-            for row in self.db.execute(
-                "SELECT id,pubkey,publish_at,status,supersedes,created_at,updated_at "
-                "FROM scheduled_events WHERE pubkey=? ORDER BY publish_at",
-                (pubkey,),
-            )
-        ]
-
-    def scheduled_events_for_author(self, pubkey: str) -> list[dict]:
-        return [
-            {**dict(row), "event": json.loads(row["raw"])}
-            for row in self.db.execute(
-                "SELECT id,pubkey,publish_at,raw,status,supersedes,created_at,updated_at "
-                "FROM scheduled_events WHERE pubkey=? ORDER BY publish_at",
-                (pubkey,),
-            )
-        ]
-
-    def cancel_schedule(self, event_id: str, pubkey: str, now: int) -> str:
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            cur = self.db.execute(
-                "UPDATE scheduled_events SET status='cancelled',updated_at=? "
-                "WHERE id=? AND pubkey=? AND status='pending'",
-                (now, event_id, pubkey),
-            )
-            if cur.rowcount:
-                return "cancelled"
-            row = self.db.execute(
-                "SELECT status FROM scheduled_events WHERE id=? AND pubkey=?", (event_id, pubkey)
-            ).fetchone()
-            return row["status"] if row else "missing"
-
-    def claim_due_schedule(self, now: int, lease_seconds: int = 30) -> dict | None:
-        """Atomically claim one due schedule and return its unique claim token."""
-        import secrets
-
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute(
-                "SELECT * FROM scheduled_events WHERE status='pending' "
-                "AND publish_at<=? AND retry_at<=? "
-                "ORDER BY publish_at LIMIT 1",
-                (now, now),
-            ).fetchone()
-            if not row:
-                return None
-            token = secrets.token_hex(16)
-            self.db.execute(
-                "UPDATE scheduled_events SET status='publishing',updated_at=?, "
-                "claim_token=?,lease_expires_at=? "
-                "WHERE id=? AND status='pending'",
-                (now, token, now + lease_seconds, row["id"]),
-            )
-            return {
-                **dict(row),
-                "status": "publishing",
-                "claim_token": token,
-                "lease_expires_at": now + lease_seconds,
+            {
+                "id": row["id"],
+                "publish_at": row["publish_at"],
+                "scheduled_at": row["scheduled_at"],
+                "event": json.loads(row["raw"]),
             }
+            for row in self.db.execute(
+                "SELECT id, publish_at, scheduled_at, raw FROM scheduled_events"
+                " WHERE pubkey = ? ORDER BY publish_at, id",
+                (pubkey,),
+            )
+        ]
 
-    def recover_publishing_schedules(self, now: int) -> int:
-        """Release only claims whose leases expired by the supplied UTC time."""
+    def cancel_scheduled(self, event_id: str, pubkey: str) -> str:
+        """Drop a waiting post: "cancelled", "published" if it already went out, or "missing".
+
+        This and release_due() both hold the write lock, so a cancel either lands before the
+        post is released, and it never goes out, or after, and the author is told so.
+        """
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             cursor = self.db.execute(
-                "UPDATE scheduled_events SET status='pending',claim_token=NULL, "
-                "lease_expires_at=NULL WHERE status='publishing' AND lease_expires_at<=?",
-                (now,),
+                "DELETE FROM scheduled_events WHERE id = ? AND pubkey = ?", (event_id, pubkey)
             )
-            return cursor.rowcount
-
-    def renew_schedule_claim(
-        self, event_id: str, claim_token: str, now: int, lease_seconds: int
-    ) -> bool:
-        with self.db:
-            cursor = self.db.execute(
-                "UPDATE scheduled_events SET lease_expires_at=?,updated_at=? "
-                "WHERE id=? AND status='publishing' AND claim_token=? AND lease_expires_at>?",
-                (now + lease_seconds, now, event_id, claim_token, now),
-            )
-            return cursor.rowcount == 1
-
-    def retry_schedule_claim(self, event_id: str, claim_token: str, now: int) -> bool:
-        """Release a transiently failed claim with bounded exponential retry delay."""
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute(
-                "SELECT attempts FROM scheduled_events WHERE id=? AND status='publishing' "
-                "AND claim_token=?",
-                (event_id, claim_token),
+            if cursor.rowcount:
+                return "cancelled"
+            published = self.db.execute(
+                "SELECT 1 FROM events WHERE id = ? AND pubkey = ?", (event_id, pubkey)
             ).fetchone()
-            if row is None:
-                return False
-            delay = min(5 * (2 ** min(row["attempts"], 8)), 900)
-            cursor = self.db.execute(
-                "UPDATE scheduled_events SET status='pending',updated_at=?,claim_token=NULL,"
-                "lease_expires_at=NULL,retry_at=?,attempts=attempts+1 "
-                "WHERE id=? AND status='publishing' AND claim_token=?",
-                (now, now + delay, event_id, claim_token),
-            )
-            return cursor.rowcount == 1
+            return "published" if published else "missing"
 
-    def finish_schedule(self, event_id: str, status: str, now: int, claim_token: str) -> bool:
+    def release_due(self, now: int, batch: int = 100) -> list[dict]:
+        """Move up to `batch` posts that are due into events and the feed. Return the posts
+        that went out.
+
+        Each post leaves the scheduled table in the same transaction that add_event() saves it
+        and adds its feed row. Dying before the commit leaves it waiting for the next try;
+        after the commit it is gone from here, so it can't go out twice. BEGIN IMMEDIATE takes
+        the write lock before looking, so when several processes get here at once, the later
+        ones only see what the first left behind.
+        """
+        released = []
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute(
-                "SELECT raw,status FROM scheduled_events WHERE id=? AND claim_token=?",
-                (event_id, claim_token),
-            ).fetchone()
-            if not row:
-                return False
-            if row["status"] != "publishing" or status not in ("published", "rejected"):
-                return False
-            if status == "published":
-                self.add_event(json.loads(row["raw"]))
-            self.db.execute(
-                "UPDATE scheduled_events SET status=?,updated_at=? "
-                "WHERE id=? AND status='publishing' AND claim_token=?",
-                (status, now, event_id, claim_token),
-            )
-            return self.db.execute("SELECT changes()").fetchone()[0] == 1
+            rows = self.db.execute(
+                "SELECT id, raw FROM scheduled_events WHERE publish_at <= ? AND created_at <= ?"
+                " ORDER BY publish_at, id LIMIT ?",
+                (now, now, batch),
+            ).fetchall()
+            for row in rows:
+                event = json.loads(row["raw"])
+                if event["created_at"] > now:
+                    continue
+                taken = self.db.execute(
+                    "DELETE FROM scheduled_events"
+                    " WHERE id = ? AND publish_at <= ? AND created_at <= ?",
+                    (row["id"], now, now),
+                )
+                if taken.rowcount != 1:
+                    continue
+                # Only members can post. Someone who left since scheduling loses the post.
+                if self.member(event["pubkey"]) and self.add_event(event):
+                    released.append(event)
+        return released
 
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters, newest first."""

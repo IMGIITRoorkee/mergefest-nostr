@@ -1,7 +1,6 @@
 import json
 import sqlite3
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -202,153 +201,155 @@ def test_switching_to_wal_retries_while_the_database_is_locked(tmp_path, monkeyp
     opened.close()
 
 
-def _race_two(connections, operation):
-    barrier = threading.Barrier(len(connections))
-
-    def run(connection):
-        barrier.wait()
-        return operation(connection)
-
-    with ThreadPoolExecutor(max_workers=len(connections)) as pool:
-        return list(pool.map(run, connections))
+# ------------------------------------------------------------- scheduled posts
 
 
-def test_schedule_storage_is_private_scoped_and_duplicate_safe(store, new_key):
-    first = sign_event(new_key(), 1, "private one", created_at=1000)
-    second = sign_event(new_key(), 1, "private two", created_at=1000)
-    assert store.schedule_event(first, 2000, 1000, 2)
-    assert not store.schedule_event(first, 2000, 1000, 2)
-    assert store.schedule_event(second, 2000, 1000, 2)
-    assert [row["id"] for row in store.scheduled_for_author(first["pubkey"])] == [first["id"]]
+def test_scheduled_post_is_private_until_released(store, new_key):
+    key = new_key()
+    store.add_member(sign_event(key, 1, "")["pubkey"], "scheduler")
+    event = sign_event(key, 1, "quiz at 8", created_at=2000)
+    assert store.schedule_event(event, 2000, 1000, 50)
+    assert not store.schedule_event(event, 2000, 1000, 50)  # Sending it again changes nothing.
     assert store.query([{}], 10) == []
-
-
-def test_schedule_pending_limit_is_atomic(store, new_key):
-    key = new_key()
-    first = sign_event(key, 1, "one", created_at=1000)
-    second = sign_event(key, 1, "two", created_at=1001)
-    assert store.schedule_event(first, 2000, 1000, 1)
-    with pytest.raises(ValueError, match="pending schedule limit"):
-        store.schedule_event(second, 2001, 1000, 1)
-
-
-def test_schedule_replacement_is_atomic_at_pending_limit(store, new_key):
-    key = new_key()
-    old = sign_event(key, 1, "old", created_at=1000)
-    replacement = sign_event(key, 1, "replacement", created_at=1001)
-    assert store.schedule_event(old, 2000, 1000, 1)
-    assert store.schedule_event(replacement, 3000, 1001, 1, supersedes=old["id"])
-    rows = store.scheduled_for_author(old["pubkey"])
-    assert [(row["id"], row["status"]) for row in rows] == [
-        (old["id"], "cancelled"),
-        (replacement["id"], "pending"),
+    assert store.feed_since(0) == []
+    assert not store.has_event(event["id"])
+    assert store.scheduled_for_author(event["pubkey"]) == [
+        {"id": event["id"], "publish_at": 2000, "scheduled_at": 1000, "event": event}
     ]
+    assert store.scheduled_for_author(new_key()) == []
 
 
-def test_schedule_cancel_wins_before_claim_and_cannot_cancel_after_claim(store, new_key):
-    event = sign_event(new_key(), 1, "cancel me", created_at=1000)
-    store.schedule_event(event, 2000, 1000, 2)
-    assert store.cancel_schedule(event["id"], event["pubkey"], 1999) == "cancelled"
-    assert store.claim_due_schedule(2000) is None
-    assert store.cancel_schedule(event["id"], event["pubkey"], 2000) == "cancelled"
-
-    other = sign_event(new_key(), 1, "claim me", created_at=1000)
-    store.schedule_event(other, 2000, 1000, 2)
-    assert store.claim_due_schedule(1999) is None
-    claimed = store.claim_due_schedule(2000)
-    assert claimed["id"] == other["id"]
-    assert store.cancel_schedule(other["id"], other["pubkey"], 2000) == "publishing"
-
-
-def test_schedule_author_scoping_and_finish_publication_are_idempotent(store, new_key):
+def test_release_moves_the_exact_signed_event_into_events_and_feed(store, new_key):
     key = new_key()
-    event = sign_event(key, 1, "publish me", created_at=1000)
-    previous = sign_event(key, 1, "previous", created_at=900)
-    store.schedule_event(previous, 1900, 900, 2)
-    store.schedule_event(event, 2000, 1000, 2, supersedes=previous["id"])
-    assert store.scheduled_for_author("f" * 64) == []
-    rows = store.scheduled_for_author(event["pubkey"])
-    assert rows[1]["supersedes"] == previous["id"]
-    claim = store.claim_due_schedule(2000)
-    assert claim["id"] == event["id"]
-    store.finish_schedule(event["id"], "published", 2001, claim["claim_token"])
-    store.finish_schedule(event["id"], "published", 2002, claim["claim_token"])
-    assert store.has_event(event["id"])
-    assert len(store.query([{"ids": [event["id"]]}], 10)) == 1
-    final = {row["id"]: row for row in store.scheduled_for_author(event["pubkey"])}
-    assert final[event["id"]]["status"] == "published"
+    event = sign_event(key, 1, "quiz at 8", [["t", "quiz"]], created_at=2000)
+    store.add_member(event["pubkey"], "scheduler")
+    store.schedule_event(event, 2000, 1000, 50)
+
+    assert store.release_due(1999) == []
+    assert store.release_due(2000) == [event]
+    assert store.query([{"ids": [event["id"]]}], 10) == [event]
+    assert [row[1] for row in store.feed_since(0)] == [event]
+    assert store.scheduled_for_author(event["pubkey"]) == []
+    # Once released, it is gone from the schedule and can't go out again.
+    assert store.release_due(9999) == []
+    assert len(store.feed_since(0)) == 1
 
 
-def test_separate_connections_claim_one_due_schedule_once(store, settings, member_key):
-    other = Store(settings.db_path)
-    event = sign_event(member_key, 1, "one claim")
-    store.schedule_event(event, 2000, 1000, 20)
-    try:
-        claims = _race_two((store, other), lambda connection: connection.claim_due_schedule(2000))
-        assert sum(claim is not None for claim in claims) == 1
-    finally:
+def test_release_never_goes_before_the_signed_created_at(store, new_key):
+    key = new_key()
+    event = sign_event(key, 1, "dated later than publish_at", created_at=3000)
+    store.add_member(event["pubkey"], "scheduler")
+    store.schedule_event(event, 2000, 1000, 50)
+    assert store.release_due(2500) == []
+    assert store.release_due(3000) == [event]
+
+
+def test_release_drops_posts_of_people_who_are_no_longer_members(store, new_key):
+    key = new_key()
+    event = sign_event(key, 1, "left before it went out", created_at=2000)
+    store.add_member(event["pubkey"], "leaver")
+    store.schedule_event(event, 2000, 1000, 50)
+    store.remove_member("leaver")
+    assert store.release_due(2000) == []
+    assert not store.has_event(event["id"])
+    assert store.scheduled_for_author(event["pubkey"]) == []
+
+
+def test_crash_before_commit_leaves_the_post_waiting(store, new_key, monkeypatch):
+    key = new_key()
+    event = sign_event(key, 1, "interrupted", created_at=2000)
+    store.add_member(event["pubkey"], "scheduler")
+    store.schedule_event(event, 2000, 1000, 50)
+
+    def crash(_event):
+        raise RuntimeError("killed before the commit")
+
+    monkeypatch.setattr(store, "add_event", crash)
+    with pytest.raises(RuntimeError):
+        store.release_due(2000)
+    monkeypatch.undo()
+    # The delete was rolled back with everything else.
+    assert [row["id"] for row in store.scheduled_for_author(event["pubkey"])] == [event["id"]]
+    assert not store.has_event(event["id"]) and store.feed_since(0) == []
+    assert store.release_due(2000) == [event]
+
+
+def test_cancel_and_release_never_both_win(store, new_key):
+    key = new_key()
+    cancelled = sign_event(key, 1, "cancelled in the last second", created_at=2000)
+    released = sign_event(key, 1, "released first", created_at=2000)
+    store.add_member(cancelled["pubkey"], "scheduler")
+    store.schedule_event(cancelled, 2000, 1000, 50)
+    store.schedule_event(released, 2000, 1000, 50)
+
+    assert store.cancel_scheduled(cancelled["id"], cancelled["pubkey"]) == "cancelled"
+    assert store.release_due(2000) == [released]
+    assert not store.has_event(cancelled["id"])
+    assert store.cancel_scheduled(released["id"], released["pubkey"]) == "published"
+    assert store.cancel_scheduled(cancelled["id"], cancelled["pubkey"]) == "missing"
+    # Someone else can't cancel, or learn that a post exists.
+    other = sign_event(new_key(), 1, "")["pubkey"]
+    assert store.cancel_scheduled(released["id"], other) == "missing"
+
+
+def test_two_connections_release_a_post_once(store, settings, new_key):
+    key = new_key()
+    event = sign_event(key, 1, "raced", created_at=2000)
+    store.add_member(event["pubkey"], "scheduler")
+    store.schedule_event(event, 2000, 1000, 50)
+    others = [Store(settings.db_path) for _ in range(4)]
+    barrier = threading.Barrier(len(others))
+    results = []
+
+    def release(other):
+        barrier.wait()
+        results.append(other.release_due(2000))
+
+    threads = [threading.Thread(target=release, args=(other,)) for other in others]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for other in others:
         other.close()
+    assert sorted(len(result) for result in results) == [0, 0, 0, 1]
+    assert len(store.feed_since(0)) == 1
 
 
-def test_schedule_lease_expiry_can_be_recovered_by_another_connection(store, settings, member_key):
-    other = Store(settings.db_path)
-    event = sign_event(member_key, 1, "recover expired lease")
-    store.schedule_event(event, 2000, 1000, 20)
-    claim = store.claim_due_schedule(2000, lease_seconds=10)
-    try:
-        assert other.claim_due_schedule(2005) is None
-        assert other.recover_publishing_schedules(2010) == 1
-        recovered = other.claim_due_schedule(2010)
-        assert recovered["id"] == event["id"]
-        assert recovered["claim_token"] != claim["claim_token"]
-    finally:
-        other.close()
+def test_pending_limit_counts_only_waiting_posts(store, new_key):
+    key = new_key()
+    first = sign_event(key, 1, "one", created_at=2000)
+    second = sign_event(key, 1, "two", created_at=2000)
+    store.add_member(first["pubkey"], "scheduler")
+    assert store.schedule_event(first, 2000, 1000, 1)
+    with pytest.raises(ValueError, match="at most 1 scheduled"):
+        store.schedule_event(second, 2000, 1000, 1)
+    assert store.release_due(2000) == [first]
+    assert store.schedule_event(second, 3000, 2000, 1)
 
 
-def test_schedule_crash_recovery_after_restart_is_idempotent(store, settings, member_key):
-    event = sign_event(member_key, 1, "restart recovery")
-    store.schedule_event(event, 2000, 1000, 20)
-    abandoned = store.claim_due_schedule(2000, lease_seconds=5)
-    assert abandoned["id"] == event["id"]
-    store.close()
-
-    restarted = Store(settings.db_path)
-    try:
-        assert restarted.recover_publishing_schedules(2005) == 1
-        claim = restarted.claim_due_schedule(2005)
-        assert claim["id"] == event["id"]
-        assert claim["raw"] == abandoned["raw"]
-        assert restarted.finish_schedule(event["id"], "published", 2006, claim["claim_token"])
-        assert restarted.has_event(event["id"])
-        assert not restarted.finish_schedule(event["id"], "published", 2007, claim["claim_token"])
-    finally:
-        restarted.close()
+def test_supersedes_replaces_a_waiting_post_atomically(store, new_key):
+    key = new_key()
+    old = sign_event(key, 1, "old", created_at=2000)
+    new = sign_event(key, 1, "new", created_at=3000)
+    store.add_member(old["pubkey"], "scheduler")
+    store.schedule_event(old, 2000, 1000, 1)
+    # At the limit, the replacement still fits, because the old one goes in the same step.
+    assert store.schedule_event(new, 3000, 1001, 1, supersedes=old["id"])
+    assert [row["id"] for row in store.scheduled_for_author(old["pubkey"])] == [new["id"]]
+    assert store.release_due(5000) == [new]
+    assert not store.has_event(old["id"])
 
 
-def test_old_schedule_schema_migrates_retry_columns_without_losing_rows(tmp_path):
-    path = str(tmp_path / "old-schedules.db")
-    db = sqlite3.connect(path)
-    db.execute(
-        "CREATE TABLE scheduled_events (id TEXT PRIMARY KEY,pubkey TEXT NOT NULL,"
-        "publish_at INTEGER NOT NULL,raw TEXT NOT NULL,status TEXT NOT NULL,supersedes TEXT,"
-        "created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,claim_token TEXT,"
-        "lease_expires_at INTEGER)"
-    )
-    db.execute(
-        "INSERT INTO scheduled_events VALUES(?,?,?,?,?,?,?,?,?,?)",
-        ("a" * 64, "b" * 64, 2000, "{}", "pending", None, 1000, 1000, None, None),
-    )
-    db.commit()
-    db.close()
-
-    upgraded = Store(path)
-    try:
-        columns = {
-            row["name"] for row in upgraded.db.execute("PRAGMA table_info(scheduled_events)")
-        }
-        row = upgraded.db.execute("SELECT retry_at,attempts FROM scheduled_events").fetchone()
-        assert {"retry_at", "attempts"} <= columns
-        assert tuple(row) == (0, 0)
-        assert upgraded.db.execute("SELECT id FROM scheduled_events").fetchone()[0] == "a" * 64
-    finally:
-        upgraded.close()
+def test_supersedes_fails_when_the_old_post_already_went_out(store, new_key):
+    key = new_key()
+    old = sign_event(key, 1, "old", created_at=2000)
+    new = sign_event(key, 1, "new", created_at=3000)
+    store.add_member(old["pubkey"], "scheduler")
+    store.schedule_event(old, 2000, 1000, 50)
+    store.release_due(2000)
+    with pytest.raises(ValueError, match="no longer scheduled"):
+        store.schedule_event(new, 3000, 2001, 50, supersedes=old["id"])
+    assert store.scheduled_for_author(old["pubkey"]) == []
+    with pytest.raises(ValueError, match="already been published"):
+        store.schedule_event(old, 3000, 2001, 50)
