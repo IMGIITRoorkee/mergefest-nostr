@@ -308,38 +308,35 @@ class Relay:
         if not is_text(event_id) or len(event_id) > 64:
             event_id = ""
 
+        accepted, reason = self.accept_event(event)
+        client.answer("OK", event_id, accepted, reason)
+
+    def accept_event(self, event: object) -> tuple[bool, str]:
         problem = check_event(event, self.settings.max_future_seconds)
         if problem:
-            client.answer("OK", event_id, False, f"invalid: {problem}")
-            return
+            return False, f"invalid: {problem}"
         # Anyone can read, but only members can post.
         member = self.store.member(event["pubkey"])
         if not member:
-            client.answer("OK", event_id, False, "restricted: only members can post here")
-            return
+            return False, "restricted: only members can post here"
         if event["kind"] in CALENDAR_KINDS and member["role"] not in (
             "club",
             "bhawan",
             "department",
         ):
-            client.answer(
-                "OK",
-                event_id,
+            return (
                 False,
                 "restricted: only clubs, bhawans, and departments can post calendar events",
             )
-            return
         if not self.store.add_event(event):
-            if self.store.has_event(event_id):
-                client.answer("OK", event_id, True, "duplicate: already have this event")
-            else:
-                client.answer("OK", event_id, False, "invalid: event has been superseded")
-            return
+            if self.store.has_event(event["id"]):
+                return True, "duplicate: already have this event"
+            return False, "invalid: event has been superseded"
 
         # The OK is queued before the feed reader can queue the event, so it comes first.
         # add_event() put the event in the feed, unless it's a report: those are never sent.
-        client.answer("OK", event_id, True, "")
         self.wake()
+        return True, ""
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:

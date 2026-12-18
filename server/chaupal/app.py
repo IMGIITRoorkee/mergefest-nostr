@@ -15,6 +15,7 @@ from . import __version__
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
+from .peer import router as peer_router
 from .relay import Relay
 from .store import Store
 
@@ -144,6 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await change_visibility(post_id, False)
 
     app.include_router(admin)
+    app.include_router(peer_router)
     return app
 
 

@@ -1,0 +1,257 @@
+import socket
+import sqlite3
+import threading
+import time
+from contextlib import closing
+
+import pytest
+import uvicorn
+
+from chaupal.config import Settings
+from chaupal.events import public_key, sign_event
+from chaupal.peer import encode
+from chaupal.store import REPORT_KIND, Store
+from chaupal.sync import Sync, authorization
+
+
+@pytest.fixture
+def peer(settings, new_key):
+    secret = new_key()
+    settings.sync_pubkey = public_key(secret)
+    return secret
+
+
+@pytest.fixture
+def backup(tmp_path):
+    with closing(Store(str(tmp_path / "backup.db"))) as store:
+        yield store
+
+
+@pytest.fixture
+def primary(app, peer):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error", loop="asyncio"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(200):
+                if server.started:
+                    break
+                time.sleep(0.025)
+            assert server.started
+            yield f"ws://127.0.0.1:{sock.getsockname()[1]}"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
+
+
+def test_peer_access_is_opt_in_and_signed(client, settings, new_key):
+    url = "https://testserver/api/sync/snapshot"
+    secret = new_key()
+    header = {"Authorization": authorization(secret, url, "GET", None)}
+    assert client.get(url, headers=header).status_code == 403
+    settings.sync_pubkey = public_key(secret)
+    insecure = "http://testserver/api/sync/snapshot"
+    signed = {"Authorization": authorization(secret, insecure, "GET", None)}
+    assert client.get(insecure, headers=signed).status_code == 403
+    assert client.get(url).status_code == 403
+    assert client.get(url + "?other", headers=header).status_code == 403
+    assert (
+        client.post("https://testserver/api/sync/events", headers=header, content=b"[]").status_code
+        == 403
+    )
+    response = client.get(url, headers=header)
+    assert response.status_code == 200
+    assert "no-store" in response.headers["cache-control"]
+    header["If-None-Match"] = response.headers["etag"]
+    assert client.get(url, headers=header).status_code == 304
+
+
+def test_upload_validates_body_membership_roles_and_individual_events(
+    client, member_key, peer, store
+):
+    url = "https://testserver/api/sync/events"
+    good = sign_event(member_key, 1, "good")
+    events = [
+        None,
+        sign_event(peer, 1, "not a member"),
+        sign_event(member_key, 31922, "student calendar"),
+        sign_event(member_key, 20001, "ephemeral"),
+        dict(good, sig="0" * 128),
+        dict(good, content="changed"),
+        sign_event(member_key, 1, "future", created_at=int(time.time()) + 3600),
+        good,
+    ]
+    data = encode(events)
+    header = {"Authorization": authorization(peer, url, "POST", data)}
+    assert client.post(url, content=encode([good]), headers=header).status_code == 403
+    response = client.post(url, content=data, headers=header)
+    assert [ok for ok, _ in response.json()] == [False] * 7 + [True]
+    assert store.query([{}], 100) == [good]
+
+
+def test_peer_limit_is_shared_and_independent_of_public_writes(client, store, peer, member_key):
+    url = "https://testserver/api/sync/events"
+
+    def upload(n):
+        data = encode([None] * n)
+        header = {"Authorization": authorization(peer, url, "POST", data)}
+        return client.post(url, content=data, headers=header)
+
+    assert upload(101).status_code == 400
+    assert upload(100).status_code == 200
+    assert upload(1).status_code == 429
+    with closing(Store(store.path)) as other:
+        assert not other.allow_import(1, 100)
+    with client.websocket_connect("/") as ws:
+        ws.send_json(["EVENT", sign_event(member_key, 1, "public")])
+        assert ws.receive_json()[2] is True
+
+
+def test_ties_small_req_limit_both_directions_and_repeat(
+    primary, backup, settings, store, member_key, peer
+):
+    settings.max_limit = 2
+    for i in range(7):
+        store.add_event(sign_event(member_key, 1, str(i), created_at=10))
+    backup.add_event(sign_event(member_key, 1, "only here", created_at=10))
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert (sync.received, sync.sent, sync.skipped) == (7, 1, 0)
+    assert set(store.negentropy_items({}, 100)) == set(backup.negentropy_items({}, 100))
+    again = Sync(backup, settings, peer)
+    again.run(primary)
+    assert (again.received, again.sent, again.skipped) == (0, 0, 0)
+    assert again.bytes < 200
+
+
+def test_private_snapshot_hides_reports_unhides_and_removals(
+    primary, backup, settings, store, member_key, peer
+):
+    post = sign_event(member_key, 1, "private")
+    report = sign_event(member_key, REPORT_KIND, "", [["e", post["id"], "spam"]])
+    store.add_event(post)
+    store.add_event(report)
+    store.reserve_handle("campus")
+    store.set_hidden(post["id"], True)
+    Sync(backup, settings, peer).run(primary)
+    assert backup.members() == store.members()
+    assert backup.reserved_handles() == ["campus"]
+    assert backup.has_event(report["id"]) and backup.has_event(post["id"])
+    assert backup.query([{}], 10) == []
+    version = backup.visibility_version()
+    store.remove_member("meera")
+    store.set_hidden(post["id"], False)
+    earlier = sign_event(member_key, 1, "old", created_at=1)
+    store.add_event(earlier)
+    Sync(backup, settings, peer).run(primary)
+    assert not backup.members()
+    assert backup.visibility_version() != version
+    assert backup.query([{}], 10) == [post, earlier]
+    store.set_hidden(post["id"], True)
+    late = sign_event(member_key, 1, "backdated", created_at=2)
+    backup.add_event(late)
+    Sync(backup, settings, peer).run(primary)
+    assert not store.has_event(late["id"])
+    assert backup.is_hidden(post["id"])
+
+
+def test_backup_report_upload_stays_private(primary, backup, settings, store, member_key, peer):
+    post = sign_event(member_key, 1, "reported")
+    report = sign_event(member_key, REPORT_KIND, "", [["e", post["id"], "spam"]])
+    store.add_event(post)
+    backup.add_event(report)
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert (sync.received, sync.sent, sync.skipped) == (1, 1, 0)
+    assert store.has_event(report["id"])
+    for relay in (store, backup):
+        assert relay.query([{}], 10) == [post]
+        assert relay.negentropy_items({}, 10) == [(post["created_at"], bytes.fromhex(post["id"]))]
+    again = Sync(backup, settings, peer)
+    again.run(primary)
+    assert (again.received, again.sent, again.skipped) == (0, 0, 0)
+    assert again.bytes < 200
+
+
+def test_bad_signature_does_not_stop_download(primary, backup, settings, store, member_key, peer):
+    bad = sign_event(member_key, 1, "bad", created_at=100)
+    bad["sig"] = "0" * 128
+    good = sign_event(member_key, 1, "good", created_at=50)
+    store.add_event(bad)
+    store.add_event(good)
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert sync.skipped == 1
+    assert backup.query([{}], 10) == [good]
+
+
+def test_restart_after_partial_download(
+    primary, backup, settings, store, member_key, peer, monkeypatch
+):
+    for i in range(3):
+        store.add_event(sign_event(member_key, 1, str(i)))
+    sync = Sync(backup, settings, peer)
+    save = sync.save
+
+    def interrupt(event):
+        save(event)
+        raise ConnectionError
+
+    monkeypatch.setattr(sync, "save", interrupt)
+    with pytest.raises(ConnectionError):
+        sync.run(primary)
+    retry = Sync(backup, settings, peer)
+    retry.run(primary)
+    assert retry.received == 2
+    assert len(backup.query([{}], 10)) == 3
+
+
+def test_replacements_converge_and_kind_five_is_transferred(
+    primary, backup, settings, store, member_key, peer
+):
+    edits = [sign_event(member_key, 0, str(i), created_at=10) for i in range(2)]
+    winner, loser = sorted(edits, key=lambda e: e["id"])
+    store.add_event(loser)
+    backup.add_event(winner)
+    request = sign_event(member_key, 5, "", [["e", "f" * 64]])
+    store.add_event(request)
+    Sync(backup, settings, peer).run(primary)
+    assert store.query([{}], 10) == backup.query([{}], 10) == [request, winner]
+
+
+@pytest.mark.skipif(not hasattr(Store, "is_deleted"), reason="Requires the deletion records in #5")
+def test_deleted_post_does_not_come_back(primary, backup, settings, store, member_key, peer):
+    post = sign_event(member_key, 1, "gone")
+    backup.add_event(post)
+    store.add_event(sign_event(member_key, 5, "", [["e", post["id"]]]))
+    for _ in range(2):
+        Sync(backup, settings, peer).run(primary)
+        assert not store.has_event(post["id"])
+        assert not backup.has_event(post["id"])
+
+
+def test_large_upload_retries_after_peer_limit(primary, backup, settings, store, member_key, peer):
+    for i in range(101):
+        backup.add_event(sign_event(member_key, 1, str(i)))
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert (sync.sent, sync.skipped) == (101, 0)
+    assert set(store.negentropy_items({}, 200)) == set(backup.negentropy_items({}, 200))
+
+
+def test_snapshot_rollback_and_reset_primary(store, backup, member_key):
+    snapshot = store.backup_snapshot(primary=True)
+    backup.apply_directory(snapshot)
+    with pytest.raises(sqlite3.IntegrityError):
+        backup.apply_directory(dict(snapshot, members=snapshot["members"] * 2))
+    with closing(Store(":memory:")) as reset:
+        with pytest.raises(ValueError, match="primary database changed"):
+            backup.apply_directory(reset.backup_snapshot(primary=True))
+    assert backup.members() == store.members()
+
+
+def test_rejects_cleartext_remote(backup, peer):
+    with pytest.raises(ValueError, match="wss"):
+        Sync(backup, Settings(), peer).run("ws://relay.example")

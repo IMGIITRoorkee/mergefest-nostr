@@ -13,6 +13,7 @@ import sqlite3
 import time
 from contextlib import closing, nullcontext
 
+from .events import HEX_64, is_int
 from .filters import matches
 from .handles import lookalike
 
@@ -317,8 +318,85 @@ class Store:
                     raise ValueError("too many events, narrow the filter")
                 if tags and not matches(tags, json.loads(row[2])):
                     continue
-                items.append((row[0], bytes.fromhex(row[1])))
+                items.append((max(0, row[0]), bytes.fromhex(row[1])))
         return items
+
+    def backup_snapshot(self, *, primary: bool = False) -> dict:
+        if primary:
+            with self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO relay_state VALUES ('instance', ?)",
+                    (secrets.token_hex(16),),
+                )
+        with self.db:
+            self.db.execute("BEGIN")
+            key = "instance" if primary else "source"
+            source = self.db.execute("SELECT value FROM relay_state WHERE key=?", (key,)).fetchone()
+            private = self.db.execute(
+                "SELECT raw FROM events WHERE kind = ? OR id IN (SELECT id FROM hidden_posts)"
+                " ORDER BY id",
+                (REPORT_KIND,),
+            )
+            return {
+                "source": source[0] if source else None,
+                "members": self.members(),
+                "reserved": self.reserved_handles(),
+                "hidden": [
+                    row[0] for row in self.db.execute("SELECT id FROM hidden_posts ORDER BY id")
+                ],
+                "private": [json.loads(row[0]) for row in private],
+            }
+
+    def apply_directory(self, snapshot: dict) -> None:
+        source = snapshot["source"]
+        if not isinstance(source, str) or not re.fullmatch("[0-9a-f]{32}", source):
+            raise ValueError("invalid primary identifier")
+        members, reserved, hidden = snapshot["members"], snapshot["reserved"], snapshot["hidden"]
+        for member in members:
+            check_handle(member["handle"])
+            if member["role"] not in ROLES or not HEX_64.fullmatch(member["pubkey"]):
+                raise ValueError("invalid member in backup snapshot")
+            if not is_int(member["joined_at"]):
+                raise ValueError("invalid join time")
+        for handle in reserved:
+            check_handle(handle)
+        if not all(HEX_64.fullmatch(key) for key in hidden):
+            raise ValueError("invalid hidden ID")
+
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            previous = self.db.execute(
+                "SELECT value FROM relay_state WHERE key='source'"
+            ).fetchone()
+            if previous and previous[0] != source:
+                raise ValueError("primary database changed, check the source before restoring")
+            if not previous and not members and self.members():
+                raise ValueError("refusing to replace the roster from an empty primary")
+            self.db.execute("INSERT OR IGNORE INTO relay_state VALUES ('source', ?)", (source,))
+            self.db.execute("DELETE FROM members")
+            self.db.executemany(
+                "INSERT INTO members VALUES (:pubkey, :handle, :role, :joined_at)", members
+            )
+            self.db.execute("DELETE FROM reserved_handles")
+            self.db.executemany("INSERT INTO reserved_handles VALUES (?)", [(h,) for h in reserved])
+            if set(hidden) != {row[0] for row in self.db.execute("SELECT id FROM hidden_posts")}:
+                self.db.execute("DELETE FROM hidden_posts")
+                self.db.executemany("INSERT INTO hidden_posts VALUES (?)", [(h,) for h in hidden])
+                self._visibility_changed()
+
+    def allow_import(self, count: int, limit: int) -> bool:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            row = self.db.execute("SELECT value FROM relay_state WHERE key='imports'").fetchone()
+            times = [t for t in json.loads(row[0]) if t > now - 1] if row else []
+            if len(times) + count > limit:
+                return False
+            self.db.execute(
+                "INSERT OR REPLACE INTO relay_state VALUES ('imports', ?)",
+                (json.dumps(times + [now] * count),),
+            )
+            return True
 
     # --------------------------------------------------------------- moderation
 
@@ -348,10 +426,13 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
             else:
                 self.db.execute("DELETE FROM hidden_posts WHERE id = ?", (post_id,))
-            version = secrets.token_hex(16)
-            self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
-            self._add_to_feed(visibility=version)
+            self._visibility_changed()
         return True
+
+    def _visibility_changed(self) -> None:
+        version = secrets.token_hex(16)
+        self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
+        self._add_to_feed(visibility=version)
 
     def reported_posts(self) -> list[dict]:
         """Newest reports first. Count a reporter once even across different reasons."""

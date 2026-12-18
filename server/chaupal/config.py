@@ -45,10 +45,12 @@ class Settings:
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
+    sync_pubkey: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            sync_pubkey=os.getenv("CHAUPAL_SYNC_PUBKEY", "").strip().lower(),
             admins=frozenset(
                 key.strip().lower()
                 for key in os.getenv("CHAUPAL_ADMINS", "").split(",")
