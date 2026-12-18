@@ -345,7 +345,7 @@ button.tab.active {
 }
 
 .event-card-ended .event-title,
-.event-card-ended .event-meta,
+.event-card-ended .event-meta dd,
 .event-card-ended .post-content {
   opacity: 0.72;
 }
