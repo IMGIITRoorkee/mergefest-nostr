@@ -109,7 +109,12 @@ export function Admin({ secretKey, handles, children }: Props) {
       {!error && !busy && !reports.length && <p className="muted">No reported posts.</p>}
       <div className="feed">
         {reports.map((item) => (
-          <Post key={item.post.id} event={item.post} handle={handles.get(item.post.pubkey)}>
+          <Post
+            key={item.post.id}
+            event={item.post}
+            handle={handles.get(item.post.pubkey)}
+            showTransparency={false}
+          >
             <div className="report-actions">
               <strong>
                 {item.reporter_count} {item.reporter_count === 1 ? "reporter" : "reporters"}

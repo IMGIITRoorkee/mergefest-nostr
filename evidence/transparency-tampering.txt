@@ -1,0 +1,19 @@
+Demo notice id: 6a7e720eb0f712e8e7f7eaa58ec00af193739969b77a65545ecbe0fb473b5d99
+$ python -m chaupal.transparency audit
+PASS database matches 1 transparency entries
+$ python -m chaupal.transparency checkpoint save
+Saved trusted checkpoint: size=1 root=f48c3e1468883f253054b1833d88e3a9e509b16dd124331af5f6c17fea1ffec4
+$ sqlite3 "$CHAUPAL_DB" 'DELETE FROM events WHERE kind=1;'
+SQL DELETE completed; transparency_entries was not changed.
+$ python -m chaupal.transparency audit
+FAIL MISSING_FROM_DATABASE 6a7e720eb0f712e8e7f7eaa58ec00af193739969b77a65545ecbe0fb473b5d99 (log commitment remains; unexplained removal)
+Database removals and log-history integrity are separate checks.
+Audit exit code 1 is expected for the missing event.
+$ python -m chaupal.transparency checkpoint verify
+PASS current log extends trusted checkpoint (1 -> 1); trusted file unchanged
+The DB row is missing, but the signed log is unchanged; checkpoint verification passes.
+$ sqlite3 "$CHAUPAL_DB" 'UPDATE transparency_entries SET entry_json=entry_json || "x";'
+SQL UPDATE altered the committed log leaf.
+$ python -m chaupal.transparency checkpoint verify
+FAIL current log is inconsistent with trusted checkpoint
+Checkpoint exit code 1 is expected after the log leaf was altered.

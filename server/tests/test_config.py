@@ -7,6 +7,9 @@ NUMBER_SETTINGS = [
     ("CHAUPAL_MAX_LIMIT", "max_limit"),
     ("CHAUPAL_MAX_FUTURE_SECONDS", "max_future_seconds"),
     ("CHAUPAL_MAX_QUEUE", "max_queue"),
+    ("CHAUPAL_TRANSPARENCY_BACKDATE_SECONDS", "transparency_backdate_threshold_seconds"),
+    ("CHAUPAL_TRANSPARENCY_CHECKPOINT_SECONDS", "transparency_checkpoint_seconds"),
+    ("CHAUPAL_TRANSPARENCY_CHECKPOINT_ENTRIES", "transparency_checkpoint_entries"),
 ]
 
 

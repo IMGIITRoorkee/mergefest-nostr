@@ -3,6 +3,7 @@ import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
 import { TextContent } from "./TextContent";
+import { TransparencyStatus } from "./TransparencyStatus";
 
 type Props = {
   event: Event;
@@ -15,6 +16,8 @@ type Props = {
   likedByMe?: boolean;
   canLike?: boolean;
   onLike?: (post: Event) => Promise<void> | void;
+  onDelete?: () => void | Promise<void>;
+  showTransparency?: boolean;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -39,9 +42,12 @@ export function Post({
   likedByMe = false,
   canLike = false,
   onLike,
+  onDelete,
+  showTransparency = true,
 }: Props) {
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
+  const [deleteError, setDeleteError] = useState("");
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
@@ -58,6 +64,16 @@ export function Post({
       setLikeError(err instanceof Error ? err.message : String(err));
     } finally {
       setLiking(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!onDelete) return;
+    setDeleteError("");
+    try {
+      await onDelete();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -89,6 +105,14 @@ export function Post({
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
+        {showTransparency && (
+          <TransparencyStatus eventId={event.id} createdAt={event.created_at} event={event} />
+        )}
+        {onDelete && (
+          <button type="button" className="link" onClick={() => void handleDelete()}>
+            Delete
+          </button>
+        )}
         <footer className="post-actions">
           <button
             type="button"
@@ -105,6 +129,7 @@ export function Post({
           </button>
           {children}
           {likeError && <span className="error">{likeError}</span>}
+          {deleteError && <span className="error">{deleteError}</span>}
         </footer>
       </div>
     </article>

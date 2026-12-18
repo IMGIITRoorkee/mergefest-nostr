@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
-import type { Event, Filter, Relay } from "nostr-tools";
+import { finalizeEvent, type Event, type Filter, type Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
   CALENDAR_KINDS,
@@ -221,17 +221,19 @@ function PostList({
     // Kind 1 is a post, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
     // Profiles are asked for separately so lots of posts can't push them out of the limit.
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
+    const deletionFilter: Filter = { kinds: [5] };
     const profileFilter: Filter = { kinds: [PROFILE_KIND] };
     if (tag) filter["#t"] = [tag];
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
       const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
       filter.since = since;
+      deletionFilter.since = since;
       profileFilter.since = since;
       delete filter.limit;
     }
 
-    return subscribeToPosts(relay, [filter, profileFilter], {
+    return subscribeToPosts(relay, [filter, profileFilter, deletionFilter], {
       ontimeout() {
         setAttempt((n) => n + 1);
       },
@@ -255,6 +257,13 @@ function PostList({
             if (old && old.createdAt >= profile.createdAt) return current;
             return { ...current, [event.pubkey]: profile };
           });
+        } else if (event.kind === 5) {
+          const deletedIds = new Set(
+            event.tags.filter((tag) => tag[0] === "e").map((tag) => tag[1]),
+          );
+          setItems((current) =>
+            current.filter((item) => !deletedIds.has(item.id) || item.pubkey !== event.pubkey),
+          );
         } else {
           if (!caughtUp) {
             count++;
@@ -459,6 +468,24 @@ function PostList({
                 likedByMe={likedByMe}
                 canLike={Boolean(secretKey)}
                 onLike={toggleLike}
+                onDelete={
+                  secretKey && currentPubkey === event.pubkey
+                    ? async () => {
+                        if (!window.confirm("Delete this post?")) return;
+                        const deletion = finalizeEvent(
+                          {
+                            kind: 5,
+                            created_at: Math.floor(Date.now() / 1000),
+                            content: "",
+                            tags: [["e", event.id]],
+                          },
+                          secretKey,
+                        );
+                        await relay.publish(deletion);
+                        setItems((current) => current.filter((item) => item.id !== event.id));
+                      }
+                    : undefined
+                }
                 context={
                   missing
                     ? "In reply to a post outside this feed"

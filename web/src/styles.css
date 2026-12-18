@@ -522,15 +522,6 @@ button.event-btn.secondary {
   font-size: 0.9rem;
 }
 
-.report-actions select {
-  font: inherit;
-  padding: 8px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text);
-}
-
 .report-actions strong {
   color: var(--accent);
 }
@@ -539,4 +530,43 @@ button.link.report {
   color: var(--muted);
   font-size: 0.85rem;
   padding: 6px 0;
+}
+
+.transparency-status {
+  margin-top: 0.65rem;
+  color: var(--muted, #64748b);
+  font-size: 0.82rem;
+}
+
+.transparency-status summary {
+  cursor: pointer;
+}
+
+.transparency-warning {
+  margin: 0.5rem 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #b42318;
+  border-radius: 6px;
+  color: #8a1c13;
+  background: #fff4f2;
+  font-size: 0.88rem;
+}
+
+.transparency-details {
+  display: grid;
+  gap: 0.3rem;
+  padding: 0.5rem 0 0.25rem;
+}
+
+.transparency-details strong {
+  color: #a33b18;
+}
+
+.report-actions select {
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
 }
