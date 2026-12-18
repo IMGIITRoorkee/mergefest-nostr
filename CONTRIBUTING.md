@@ -62,7 +62,7 @@ Keep it out of the checkout and command history.
 
 On the backup, point `CHAUPAL_DB` at the backup relay's own SQLite file.
 Start with an empty database and set `CHAUPAL_OPEN_JOIN=0` on that relay.
-The primary controls members, roles, reserved handles and which posts are hidden.
+The primary controls members, roles, banned keys, reserved handles and which posts are hidden.
 Each sync replaces those settings on the backup and copies reports and hidden posts privately.
 
 From `server/` with the virtual environment active, run:

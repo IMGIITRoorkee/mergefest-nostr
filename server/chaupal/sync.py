@@ -102,7 +102,7 @@ class Sync:
         if etag(response.content) != response.headers.get("etag"):
             raise ValueError("incomplete backup snapshot")
         remote = response.json()
-        fields = ("members", "reserved", "hidden", "private")
+        fields = ("members", "bans", "reserved", "hidden", "private")
         if not isinstance(remote, dict) or not all(isinstance(remote.get(k), list) for k in fields):
             raise ValueError("invalid backup snapshot")
         self.store.apply_directory(remote)

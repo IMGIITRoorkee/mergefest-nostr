@@ -315,6 +315,8 @@ class Relay:
         problem = check_event(event, self.settings.max_future_seconds)
         if problem:
             return False, f"invalid: {problem}"
+        if self.store.is_banned(event["pubkey"]):
+            return False, "restricted: this key has been banned"
         # Anyone can read, but only members can post.
         member = self.store.member(event["pubkey"])
         if not member:

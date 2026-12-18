@@ -91,6 +91,42 @@ def test_upload_validates_body_membership_roles_and_individual_events(
     assert store.query([{}], 100) == [good]
 
 
+def test_peer_upload_cannot_bypass_a_ban(client, store, peer, member_key):
+    store.ban_member("meera")
+    url = "https://testserver/api/sync/events"
+    event = sign_event(member_key, 1, "backdated", created_at=1)
+    data = encode([event])
+    header = {"Authorization": authorization(peer, url, "POST", data)}
+    response = client.post(url, content=data, headers=header)
+    assert response.json() == [[False, "restricted: this key has been banned"]]
+    assert not store.has_event(event["id"])
+
+
+def test_bans_sync_with_members_and_keep_old_posts(
+    primary, backup, settings, store, member_key, peer, new_key
+):
+    key = public_key(member_key)
+    stranger = public_key(new_key())
+    Sync(backup, settings, peer).run(primary)
+    post = sign_event(member_key, 1, "before the ban")
+    store.add_event(post)
+    store.ban_member("meera")
+    store.ban_key(stranger)
+    Sync(backup, settings, peer).run(primary)
+    assert backup.member(key) is None
+    assert backup.banned() == store.banned()
+    assert backup.has_event(post["id"])
+    for banned in (key, stranger):
+        with pytest.raises(ValueError, match="banned"):
+            backup.add_member(banned, "another")
+
+    store.unban_key(key)
+    Sync(backup, settings, peer).run(primary)
+    assert not backup.is_banned(key)
+    assert backup.member(key) is None
+    assert backup.is_banned(stranger)
+
+
 def test_peer_limit_is_shared_and_independent_of_public_writes(client, store, peer, member_key):
     url = "https://testserver/api/sync/events"
 
