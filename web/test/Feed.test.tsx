@@ -253,3 +253,90 @@ it("keeps calendar cards separate and reporting available on threaded notes", ()
   expect(screen.getByText("Answer")).not.toBeVisible();
   expect(screen.getByText("Campus fest")).toBeVisible();
 });
+
+describe("Feed refreshes unknown authors", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("shows a new member's handle and verified tick after refresh", () => {
+    const relay = connectedRelay();
+    const refresh = vi.fn();
+    const author = "a".repeat(64);
+
+    const { rerender } = render(
+      <Feed relay={relay as unknown as Relay} handles={new Map()} onUnknownAuthor={refresh} />,
+    );
+
+    send(relay, [post("Hello from Meera", NOW)]);
+    expect(screen.queryByLabelText("verified")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Feed
+        relay={relay as unknown as Relay}
+        handles={new Map([[author, "meera"]])}
+        onUnknownAuthor={refresh}
+      />,
+    );
+
+    expect(screen.getByText("@meera")).toBeInTheDocument();
+    expect(screen.getByLabelText("verified")).toBeInTheDocument();
+  });
+
+  it("batches 20 new authors into one refresh", () => {
+    const relay = connectedRelay();
+    const refresh = vi.fn();
+
+    render(
+      <Feed relay={relay as unknown as Relay} handles={new Map()} onUnknownAuthor={refresh} />,
+    );
+
+    const posts = Array.from({ length: 20 }, (_, index) => ({
+      ...post(`Post ${index}`, NOW - index),
+      pubkey: index.toString(16).padStart(64, "0"),
+    }));
+
+    send(relay, posts);
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not repeatedly refresh an author missing from the member list", () => {
+    const relay = connectedRelay();
+    const refresh = vi.fn();
+
+    render(
+      <Feed relay={relay as unknown as Relay} handles={new Map()} onUnknownAuthor={refresh} />,
+    );
+
+    const author = post("First post", NOW);
+    send(relay, [author]);
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    send(relay, [post("Another post", NOW + 1)]);
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("verified")).not.toBeInTheDocument();
+  });
+});
