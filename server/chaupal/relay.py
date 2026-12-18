@@ -36,6 +36,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
+from threading import Lock
 
 from fastapi import WebSocket
 
@@ -53,6 +54,10 @@ FEED_PREFIX = "chaupal-feed:"
 STUCK_SECONDS = 30
 # Limit SQL work even when a client reads every reply immediately.
 COUNT_BURST = 4
+# Reads are anonymous. Bound both starts and simultaneous jobs across all sockets
+# handled by this relay process, before submitting work to the thread pool.
+COUNT_PROCESS_BURST = 8
+COUNT_CONCURRENCY = 2
 COUNT_WINDOW_SECONDS = 2
 # How long a client that is being dropped gets to take the NOTICE, and then the close.
 GOODBYE_SECONDS = 1
@@ -65,6 +70,11 @@ log = logging.getLogger(__name__)
 
 def to_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def expire_counts(starts: deque[float], now: float) -> None:
+    while starts and starts[0] <= now - COUNT_WINDOW_SECONDS:
+        starts.popleft()
 
 
 class Client:
@@ -113,15 +123,6 @@ class Client:
     def answer(self, *message) -> None:
         """Queue an answer. Wait for `room` first if one request can have many."""
         self._queue_answer(to_json(list(message)), self._answer_sent)
-
-    def allow_count(self) -> bool:
-        now = time.monotonic()
-        while self.count_starts and self.count_starts[0] <= now - COUNT_WINDOW_SECONDS:
-            self.count_starts.popleft()
-        if len(self.count_starts) >= COUNT_BURST:
-            return False
-        self.count_starts.append(now)
-        return True
 
     def start_load(self, sub_id: str) -> None:
         self.loads += 1
@@ -192,6 +193,9 @@ class Relay:
         self.store = store
         self.settings = settings
         self.clients: set[Client] = set()
+        self.count_starts: deque[float] = deque()
+        self.count_lock = Lock()
+        self.active_counts = 0
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
         # One feed reader per event loop, and the event that wakes it early. A server has one
@@ -334,6 +338,44 @@ class Relay:
         client.answer("OK", event_id, True, "")
         self.wake()
 
+    def reserve_count(self, client: Client) -> bool:
+        with self.count_lock:
+            now = time.monotonic()
+            expire_counts(client.count_starts, now)
+            expire_counts(self.count_starts, now)
+            if (
+                len(client.count_starts) >= COUNT_BURST
+                or len(self.count_starts) >= COUNT_PROCESS_BURST
+                or self.active_counts >= COUNT_CONCURRENCY
+            ):
+                return False
+            client.count_starts.append(now)
+            self.count_starts.append(now)
+            self.active_counts += 1
+            return True
+
+    def release_count(self) -> None:
+        with self.count_lock:
+            self.active_counts -= 1
+
+    async def run_count(self, filters: list) -> int:
+        if self.store.count_uri is None:
+            try:
+                return self.store.count(filters)
+            finally:
+                self.release_count()
+
+        # A disconnect cancels the reader, but cannot stop a running SQLite thread.
+        # Keep its slot until the actual job finishes, even if the reader goes away.
+        loop = asyncio.get_running_loop()
+        try:
+            job = loop.run_in_executor(None, self.store.count, filters)
+        except Exception:
+            self.release_count()
+            raise
+        job.add_done_callback(lambda _: self.release_count())
+        return await asyncio.shield(job)
+
     async def on_count(self, client: Client, query_id: object, filters: list) -> None:
         # A count is a one-shot request, independent of live subscriptions.
         if not isinstance(query_id, str) or not 1 <= len(query_id) <= 64:
@@ -348,15 +390,11 @@ class Relay:
             if problem:
                 client.answer("CLOSED", query_id, f"invalid: {problem}")
                 return
-        if not client.allow_count():
+        if not self.reserve_count(client):
             client.answer("CLOSED", query_id, "rate-limited: too many counts, try again later")
             return
         try:
-            # read() awaits each request, so one client cannot queue parallel SQL jobs.
-            if self.store.count_uri is None:
-                count = self.store.count(filters)
-            else:
-                count = await asyncio.to_thread(self.store.count, filters)
+            count = await self.run_count(filters)
         except TimeoutError:
             client.answer("CLOSED", query_id, "error: count timed out")
         except (sqlite3.Error, OverflowError, ValueError):

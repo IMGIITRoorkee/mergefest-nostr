@@ -175,3 +175,62 @@ def test_slow_count_does_not_block_another_connection(client, store, monkeypatch
         finally:
             resume.set()
         assert slow.receive_json() == ["COUNT", "slow", {"count": 0}]
+
+
+def test_count_budget_survives_reconnects(client, store, monkeypatch):
+    from chaupal import relay
+
+    monkeypatch.setattr(relay, "COUNT_WINDOW_SECONDS", 60)
+    calls = []
+
+    def counted(filters):
+        calls.append(filters)
+        return 0
+
+    monkeypatch.setattr(store, "count", counted)
+    for i in range(20):
+        with client.websocket_connect("/") as ws:
+            for j in range(4):
+                ws.send_json(["COUNT", "q", {}])
+                reply = ws.receive_json()
+                if 4 * i + j < relay.COUNT_PROCESS_BURST:
+                    assert reply == ["COUNT", "q", {"count": 0}]
+                else:
+                    assert reply[:2] == ["CLOSED", "q"]
+                    assert reply[2].startswith("rate-limited:")
+            ws.send_json(["REQ", "q", {}])
+            assert ws.receive_json() == ["EOSE", "q"]
+    assert len(calls) == relay.COUNT_PROCESS_BURST
+    monkeypatch.setattr(relay, "COUNT_WINDOW_SECONDS", 0)
+    with client.websocket_connect("/") as ws:
+        ws.send_json(["COUNT", "q", {}])
+        assert ws.receive_json() == ["COUNT", "q", {"count": 0}]
+
+
+def test_disconnect_does_not_free_a_running_count(client, store, monkeypatch):
+    from threading import Event
+
+    from chaupal import relay
+
+    monkeypatch.setattr(relay, "COUNT_CONCURRENCY", 1)
+    started, resume = Event(), Event()
+
+    def slow(filters):
+        started.set()
+        assert resume.wait(5)
+        return 0
+
+    monkeypatch.setattr(store, "count", slow)
+    try:
+        with client.websocket_connect("/") as first:
+            first.send_json(["COUNT", "slow", {}])
+            assert started.wait(5)
+        with client.websocket_connect("/") as other:
+            other.send_json(["COUNT", "second", {}])
+            reply = other.receive_json()
+            assert reply[:2] == ["CLOSED", "second"]
+            assert reply[2].startswith("rate-limited:")
+            other.send_json(["REQ", "ok", {}])
+            assert other.receive_json() == ["EOSE", "ok"]
+    finally:
+        resume.set()
