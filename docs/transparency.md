@@ -6,6 +6,8 @@ Each entry is canonical JSON with sorted keys, compact separators, UTF-8 encodin
 
 Accepted event insertion, its log entry, and the PR #77 multi-process feed row use one SQLite transaction (`BEGIN IMMEDIATE` through the store transaction context). SQLite recovery therefore restores all three or none after a crash. Tree heads are generated from committed rows. On restart the ordered entries rebuild the tree. The first successful database initialization records pre-existing events as legacy.
 
+Checkpoint creation also takes SQLite's cross-process write lock before reading the tree and selecting the prior signed head. Concurrent workers therefore sign a committed snapshot in order; identical snapshots reuse the existing matching head. A crash before commit rolls back the new head and any key transition as one transaction. Process-level tests cover concurrent checkpoint workers, event insertion racing a checkpoint, interruption and restart, and signing-key rotation.
+
 ## Deletion, moderation, and event updates
 
 An accepted kind-5 event is retained and logged. Only referenced events whose author matches the deletion event author are removed from the events table; tombstones prevent those IDs being accepted again. The historical transparency entry remains. Audits report an authorized deletion explicitly, and still report unexplained database removal separately. Admin hide/unhide operations require a NIP-98 signature over the exact action URL and append a moderation control entry; they do not remove event rows or commitments. Hide reasons are restricted to `spam`, `harassment`, `privacy`, or `other`; unhide uses `restored`. The reason category, admin public key, target event ID, action, and timestamp are committed in the transparency entry. Free-form text is intentionally not accepted, to avoid publishing sensitive personal details. Calendar replacements remain separate log entries; the current event is shown in feeds and audits identify superseded versions.
@@ -36,4 +38,4 @@ Proofs contain at most 17 hashes for 100,000 leaves, or 544 bytes of SHA-256 sib
 
 ## Checks
 
-The server tests include tree sizes 0 through 20, membership proof tampering, rollback, direct deletion, calendar replacement, NIP-09 deletion, and Ed25519 signature tampering. Run `cd server && pytest`, `ruff check .`, and `ruff format --check .`; run `cd web && npm test && npm run build && npm run lint` for the web app.
+The server tests include tree sizes 0 through 20, membership proof tampering, rollback, direct deletion, calendar replacement, NIP-09 deletion, Ed25519 signature tampering, and multi-process checkpoint/restart races. Run `cd server && pytest`, `ruff check .`, and `ruff format --check .`; run `cd web && npm test && npm run build && npm run lint` for the web app.
