@@ -19,6 +19,7 @@ import { Post } from "./Post";
 type Props = {
   relay: Relay;
   handles: Handles;
+  onUnknownAuthor?: () => void;
   currentPubkey?: string | null;
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
@@ -80,6 +81,7 @@ export function Feed(props: Props) {
 function PostList({
   relay,
   handles,
+  onUnknownAuthor,
   currentPubkey,
   canCreateEvents,
   onEditEvent,
@@ -92,6 +94,11 @@ function PostList({
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
+  const handlesRef = useRef(handles);
+handlesRef.current = handles;
+
+const checkedUnknownAuthors = useRef(new Set<string>());
+const unknownAuthorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // We have everything up to this time (in seconds), or 0 if the first load hasn't finished.
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
@@ -137,6 +144,19 @@ function PostList({
             return { ...current, [event.pubkey]: profile };
           });
         } else {
+          if (
+  !handlesRef.current.has(event.pubkey) &&
+  !checkedUnknownAuthors.current.has(event.pubkey)
+) {
+  checkedUnknownAuthors.current.add(event.pubkey);
+
+  if (unknownAuthorTimer.current === null) {
+    unknownAuthorTimer.current = setTimeout(() => {
+      unknownAuthorTimer.current = null;
+      onUnknownAuthor?.();
+    }, 250);
+  }
+}
           // Skip calendar events whose start/end tags are missing, broken, or out of range.
           if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
           setItems((current) => upsertFeedItem(current, event));
