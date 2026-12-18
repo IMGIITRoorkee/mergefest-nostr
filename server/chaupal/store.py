@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS reserved_handles (
     handle TEXT PRIMARY KEY NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scheduled_events (
+    id TEXT PRIMARY KEY, pubkey TEXT NOT NULL, publish_at INTEGER NOT NULL,
+    raw TEXT NOT NULL, status TEXT NOT NULL, supersedes TEXT,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    claim_token TEXT, lease_expires_at INTEGER, retry_at INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_events (status, publish_at);
+CREATE INDEX IF NOT EXISTS scheduled_author ON scheduled_events (pubkey, status);
 
 -- Each row is either a new event to send to subscribers, or a new visibility version after
 -- a post was hidden or unhidden. Rows are deleted after a few minutes.
@@ -99,6 +108,7 @@ class Store:
         try:
             self._use_wal()
             self.db.executescript(SCHEMA)
+            self._upgrade_scheduled_events()
             self._index_replacements()
             with self.db:
                 self.db.execute(
@@ -119,6 +129,22 @@ class Store:
                 if "locked" not in str(error) or attempt == WAL_TRIES - 1:
                     raise
                 time.sleep(WAL_RETRY_SECONDS)
+
+    def _upgrade_scheduled_events(self) -> None:
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(scheduled_events)")}
+        with self.db:
+            if "claim_token" not in columns:
+                self.db.execute("ALTER TABLE scheduled_events ADD COLUMN claim_token TEXT")
+            if "lease_expires_at" not in columns:
+                self.db.execute("ALTER TABLE scheduled_events ADD COLUMN lease_expires_at INTEGER")
+            if "retry_at" not in columns:
+                self.db.execute(
+                    "ALTER TABLE scheduled_events ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0"
+                )
+            if "attempts" not in columns:
+                self.db.execute(
+                    "ALTER TABLE scheduled_events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+                )
 
     def _index_replacements(self) -> None:
         with self.db:
@@ -156,29 +182,34 @@ class Store:
         New events also go in the feed, so every process sends them to its subscribers.
         Ephemeral events (20000 to 29999) only go in the feed, and reports never do.
         """
+        if self.db.in_transaction:
+            return self._add_event_in_transaction(event)
         with self.db:
             # Take the write lock now, so the feed's order is the order events were saved in.
             self.db.execute("BEGIN IMMEDIATE")
-            if 20000 <= event["kind"] < 30000:
-                self._add_to_feed(event=event)
-                return True
-            cursor = self.db.execute(
-                """
-                INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
-                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key)
-                ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
-                DO UPDATE SET id = excluded.id, created_at = excluded.created_at, raw = excluded.raw
-                WHERE excluded.created_at > events.created_at
-                   OR (excluded.created_at = events.created_at AND excluded.id < events.id)
-                """,
-                {
-                    **event,
-                    "raw": json.dumps(event, ensure_ascii=False),
-                    "key": _replacement_key(event),
-                },
-            )
-            if cursor.rowcount == 1 and event["kind"] != REPORT_KIND:
-                self._add_to_feed(event=event)
+            return self._add_event_in_transaction(event)
+
+    def _add_event_in_transaction(self, event: dict) -> bool:
+        if 20000 <= event["kind"] < 30000:
+            self._add_to_feed(event=event)
+            return True
+        cursor = self.db.execute(
+            """
+            INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
+            VALUES (:id, :pubkey, :created_at, :kind, :raw, :key)
+            ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
+            DO UPDATE SET id = excluded.id, created_at = excluded.created_at, raw = excluded.raw
+            WHERE excluded.created_at > events.created_at
+               OR (excluded.created_at = events.created_at AND excluded.id < events.id)
+            """,
+            {
+                **event,
+                "raw": json.dumps(event, ensure_ascii=False),
+                "key": _replacement_key(event),
+            },
+        )
+        if cursor.rowcount == 1 and event["kind"] != REPORT_KIND:
+            self._add_to_feed(event=event)
         return cursor.rowcount == 1
 
     # -------------------------------------------------------------------- feed
@@ -245,6 +276,175 @@ class Store:
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
+
+    def schedule_event(
+        self,
+        event: dict,
+        publish_at: int,
+        now: int,
+        max_pending: int,
+        supersedes: str | None = None,
+    ) -> bool:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(
+                "SELECT 1 FROM scheduled_events WHERE id=?", (event["id"],)
+            ).fetchone():
+                return False
+            if supersedes is not None:
+                previous = self.db.execute(
+                    "UPDATE scheduled_events SET status='cancelled',updated_at=? "
+                    "WHERE id=? AND pubkey=? AND status='pending'",
+                    (now, supersedes, event["pubkey"]),
+                )
+                if previous.rowcount != 1:
+                    raise ValueError("previous schedule is no longer cancellable")
+            count = self.db.execute(
+                "SELECT count(*) FROM scheduled_events WHERE pubkey=? AND status='pending'",
+                (event["pubkey"],),
+            ).fetchone()[0]
+            if count >= max_pending:
+                raise ValueError("pending schedule limit reached")
+            self.db.execute(
+                "INSERT INTO scheduled_events "
+                "(id,pubkey,publish_at,raw,status,supersedes,created_at,updated_at) "
+                "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",
+                (
+                    event["id"],
+                    event["pubkey"],
+                    publish_at,
+                    json.dumps(event, ensure_ascii=False),
+                    supersedes,
+                    now,
+                    now,
+                ),
+            )
+            return True
+
+    def scheduled_for_author(self, pubkey: str) -> list[dict]:
+        return [
+            dict(row)
+            for row in self.db.execute(
+                "SELECT id,pubkey,publish_at,status,supersedes,created_at,updated_at "
+                "FROM scheduled_events WHERE pubkey=? ORDER BY publish_at",
+                (pubkey,),
+            )
+        ]
+
+    def scheduled_events_for_author(self, pubkey: str) -> list[dict]:
+        return [
+            {**dict(row), "event": json.loads(row["raw"])}
+            for row in self.db.execute(
+                "SELECT id,pubkey,publish_at,raw,status,supersedes,created_at,updated_at "
+                "FROM scheduled_events WHERE pubkey=? ORDER BY publish_at",
+                (pubkey,),
+            )
+        ]
+
+    def cancel_schedule(self, event_id: str, pubkey: str, now: int) -> str:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            cur = self.db.execute(
+                "UPDATE scheduled_events SET status='cancelled',updated_at=? "
+                "WHERE id=? AND pubkey=? AND status='pending'",
+                (now, event_id, pubkey),
+            )
+            if cur.rowcount:
+                return "cancelled"
+            row = self.db.execute(
+                "SELECT status FROM scheduled_events WHERE id=? AND pubkey=?", (event_id, pubkey)
+            ).fetchone()
+            return row["status"] if row else "missing"
+
+    def claim_due_schedule(self, now: int, lease_seconds: int = 30) -> dict | None:
+        """Atomically claim one due schedule and return its unique claim token."""
+        import secrets
+
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT * FROM scheduled_events WHERE status='pending' "
+                "AND publish_at<=? AND retry_at<=? "
+                "ORDER BY publish_at LIMIT 1",
+                (now, now),
+            ).fetchone()
+            if not row:
+                return None
+            token = secrets.token_hex(16)
+            self.db.execute(
+                "UPDATE scheduled_events SET status='publishing',updated_at=?, "
+                "claim_token=?,lease_expires_at=? "
+                "WHERE id=? AND status='pending'",
+                (now, token, now + lease_seconds, row["id"]),
+            )
+            return {
+                **dict(row),
+                "status": "publishing",
+                "claim_token": token,
+                "lease_expires_at": now + lease_seconds,
+            }
+
+    def recover_publishing_schedules(self, now: int) -> int:
+        """Release only claims whose leases expired by the supplied UTC time."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            cursor = self.db.execute(
+                "UPDATE scheduled_events SET status='pending',claim_token=NULL, "
+                "lease_expires_at=NULL WHERE status='publishing' AND lease_expires_at<=?",
+                (now,),
+            )
+            return cursor.rowcount
+
+    def renew_schedule_claim(
+        self, event_id: str, claim_token: str, now: int, lease_seconds: int
+    ) -> bool:
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE scheduled_events SET lease_expires_at=?,updated_at=? "
+                "WHERE id=? AND status='publishing' AND claim_token=? AND lease_expires_at>?",
+                (now + lease_seconds, now, event_id, claim_token, now),
+            )
+            return cursor.rowcount == 1
+
+    def retry_schedule_claim(self, event_id: str, claim_token: str, now: int) -> bool:
+        """Release a transiently failed claim with bounded exponential retry delay."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT attempts FROM scheduled_events WHERE id=? AND status='publishing' "
+                "AND claim_token=?",
+                (event_id, claim_token),
+            ).fetchone()
+            if row is None:
+                return False
+            delay = min(5 * (2 ** min(row["attempts"], 8)), 900)
+            cursor = self.db.execute(
+                "UPDATE scheduled_events SET status='pending',updated_at=?,claim_token=NULL,"
+                "lease_expires_at=NULL,retry_at=?,attempts=attempts+1 "
+                "WHERE id=? AND status='publishing' AND claim_token=?",
+                (now, now + delay, event_id, claim_token),
+            )
+            return cursor.rowcount == 1
+
+    def finish_schedule(self, event_id: str, status: str, now: int, claim_token: str) -> bool:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT raw,status FROM scheduled_events WHERE id=? AND claim_token=?",
+                (event_id, claim_token),
+            ).fetchone()
+            if not row:
+                return False
+            if row["status"] != "publishing" or status not in ("published", "rejected"):
+                return False
+            if status == "published":
+                self.add_event(json.loads(row["raw"]))
+            self.db.execute(
+                "UPDATE scheduled_events SET status=?,updated_at=? "
+                "WHERE id=? AND status='publishing' AND claim_token=?",
+                (status, now, event_id, claim_token),
+            )
+            return self.db.execute("SELECT changes()").fetchone()[0] == 1
 
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters, newest first."""

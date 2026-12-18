@@ -10,7 +10,12 @@ from chaupal.events import public_key
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(db_path=str(tmp_path / "test.db"))
+    # Reserved .invalid host; route tests never open an upstream connection.
+    return Settings(
+        db_path=str(tmp_path / "test.db"),
+        upstream_relay_url="wss://scheduled-relay.invalid",
+        scheduler_clock_synchronized=True,
+    )
 
 
 @pytest.fixture

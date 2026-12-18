@@ -5,7 +5,9 @@ import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
+import { ScheduledPosts } from "./components/ScheduledPosts";
 import type { CalendarEvent } from "./lib/events";
+import type { ScheduledPost } from "./lib/scheduled";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
@@ -13,6 +15,8 @@ import { RELAY_URL, useRelay } from "./lib/relay";
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [editingScheduled, setEditingScheduled] = useState<ScheduledPost | null>(null);
+  const [scheduledPostsVersion, setScheduledPostsVersion] = useState(0);
   const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
   const { relay, status, error } = useRelay(RELAY_URL);
@@ -39,6 +43,7 @@ export default function App() {
     forgetSecretKey();
     setSecretKey(null);
     setEditingEvent(null);
+    setEditingScheduled(null);
     setEditingProfile(false);
   }
 
@@ -83,13 +88,23 @@ export default function App() {
                   />
                 )}
                 <Composer
-                  key={editingEvent ? editingEvent.id : "new"}
+                  key={editingScheduled?.id ?? editingEvent?.id ?? "new"}
                   relay={relay}
                   secretKey={secretKey}
                   connected={status === "connected"}
                   canCreateEvents={allowEvents}
                   editingEvent={editingEvent}
                   onCancelEdit={() => setEditingEvent(null)}
+                  editingScheduled={editingScheduled}
+                  onScheduleSaved={() => {
+                    setEditingScheduled(null);
+                    setScheduledPostsVersion((version) => version + 1);
+                  }}
+                />
+                <ScheduledPosts
+                  secretKey={secretKey}
+                  onEdit={setEditingScheduled}
+                  refreshVersion={scheduledPostsVersion}
                 />
                 <Feed
                   relay={relay}

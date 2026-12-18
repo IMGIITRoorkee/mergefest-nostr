@@ -13,6 +13,7 @@ dependencies = [
     "uvicorn[standard]>=0.29",
     # Checks the Schnorr signatures on Nostr events.
     "coincurve>=20",
+    "websockets>=13",
 ]
 
 [project.optional-dependencies]
