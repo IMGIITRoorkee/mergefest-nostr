@@ -6,7 +6,11 @@ Reads a noticeboard every minute and posts each new notice on Chaupal, signed by
 
 ## Run it
 
-The bridge runs in the server's environment, so there is nothing extra to install. Set up the server first, as in [CONTRIBUTING.md](../../CONTRIBUTING.md), and activate its venv in every terminal below.
+The bridge uses the server's code, so set up the server first, as in [CONTRIBUTING.md](../../CONTRIBUTING.md), and activate its venv in every terminal below. Then install the bridge, in this folder:
+
+```sh
+pip install -e .
+```
 
 ### 1. Add the departments
 
