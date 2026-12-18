@@ -247,3 +247,141 @@ def test_hidden_post_survives_restart_and_republish(settings, store, member_key)
             assert receive(ws) == ["EVENT", "restored", post]
     finally:
         restarted.state.store.close()
+
+
+def test_nip50_search_finds_exact_near_and_hindi_not_fake_or_empty(client, member_key, store):
+    maths = sign_event(
+        member_key,
+        1,
+        "The mid-sem schedule is unchanged. Please ignore the screenshot going "
+        "around that says it was postponed: it did not come from this office.",
+        created_at=1000,
+    )
+    quiz = sign_event(
+        member_key,
+        1,
+        "General quiz this Friday, 6 pm, LHC. Teams of two, no registration.",
+        created_at=1100,
+    )
+    hindi = sign_event(
+        member_key,
+        1,
+        "मिड-सेम परीक्षा स्थगित नहीं हुई है। कृपया अफवाहों पर ध्यान न दें।",
+        created_at=1200,
+    )
+    for event in (maths, quiz, hindi):
+        store.add_event(event)
+
+    with client.websocket_connect("/") as ws:
+        # Exact copy
+        send(ws, "REQ", "s1", {"kinds": [1], "search": quiz["content"]})
+        assert receive(ws) == ["EVENT", "s1", quiz]
+        assert receive(ws) == ["EOSE", "s1"]
+
+        # Forwarded prefix + extra spaces + a few changed words
+        send(
+            ws,
+            "REQ",
+            "s2",
+            {"kinds": [1], "search": "Fwd:  General  quiz  this Saturday, 6 pm, LHC."},
+        )
+        assert receive(ws) == ["EVENT", "s2", quiz]
+        assert receive(ws) == ["EOSE", "s2"]
+
+        # Short query "Friday is a holiday" should not match quiz
+        send(ws, "REQ", "s3", {"kinds": [1], "search": "Friday is a holiday"})
+        assert receive(ws) == ["EOSE", "s3"]
+
+        # Hindi text search
+        send(ws, "REQ", "s4", {"kinds": [1], "search": "मिड-सेम परीक्षा सोमवार को रद्द"})
+        assert receive(ws) == ["EVENT", "s4", hindi]
+        assert receive(ws) == ["EOSE", "s4"]
+
+        # Made-up text and non-searchable queries must return nothing
+        for idx, query in enumerate(
+            ("All classes cancelled tomorrow due to heavy rain", "???", "the and of", "")
+        ):
+            sub_id = f"empty-{idx}"
+            send(ws, "REQ", sub_id, {"kinds": [1], "search": query})
+            assert receive(ws) == ["EOSE", sub_id]
+
+
+def test_nip50_search_ranks_best_match_first_before_limit(client, member_key, store):
+    older_best = sign_event(
+        member_key,
+        1,
+        "Maths mid-sem postponed to Monday according to the notice.",
+        created_at=1000,
+    )
+    newer_partial = sign_event(
+        member_key,
+        1,
+        "The mid-sem schedule is unchanged and it was not postponed.",
+        created_at=5000,
+    )
+    store.add_event(older_best)
+    store.add_event(newer_partial)
+
+    with client.websocket_connect("/") as ws:
+        send(
+            ws,
+            "REQ",
+            "ranked",
+            {"kinds": [1], "search": "Maths mid-sem postponed to Monday"},
+        )
+        assert receive(ws) == ["EVENT", "ranked", older_best]
+        assert receive(ws) == ["EVENT", "ranked", newer_partial]
+        assert receive(ws) == ["EOSE", "ranked"]
+
+        # limit: 1 must return the highest-ranked match, not the newest one.
+        send(
+            ws,
+            "REQ",
+            "top1",
+            {"kinds": [1], "search": "Maths mid-sem postponed to Monday", "limit": 1},
+        )
+        assert receive(ws) == ["EVENT", "top1", older_best]
+        assert receive(ws) == ["EOSE", "top1"]
+
+
+def test_nip50_search_syncs_new_deleted_replaced_and_hidden_events(client, member_key, store):
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "live", {"kinds": [1], "search": "astronomy roof"})
+        assert receive(ws) == ["EOSE", "live"]
+
+        astro = sign_event(member_key, 1, "Astronomy session on the roof at 9 pm.", created_at=2000)
+        unrelated = sign_event(member_key, 1, "Tomorrow's mess menu has paneer.", created_at=2001)
+        send(ws, "EVENT", astro)
+        assert receive(ws) == ["OK", astro["id"], True, ""]
+        assert receive(ws) == ["EVENT", "live", astro]
+
+        # Unrelated post must not reach open search subscription.
+        send(ws, "EVENT", unrelated)
+        assert receive(ws) == ["OK", unrelated["id"], True, ""]
+
+        # Hidden posts must stay out of search results, then return when unhidden.
+        assert store.set_hidden(astro["id"], True)
+        send(ws, "REQ", "hidden-check", {"kinds": [1], "search": "astronomy roof"})
+        assert receive(ws) == ["EOSE", "hidden-check"]
+
+        assert store.set_hidden(astro["id"], False)
+        send(ws, "REQ", "unhidden-check", {"kinds": [1], "search": "astronomy roof"})
+        assert receive(ws) == ["EVENT", "unhidden-check", astro]
+        assert receive(ws) == ["EOSE", "unhidden-check"]
+
+        # Replaced event (upsert changes row id and raw) must update FTS index.
+        old_rep = sign_event(member_key, 10000, "old alpha notice", created_at=100)
+        new_rep = sign_event(member_key, 10000, "new beta notice", created_at=200)
+        assert store.add_event(old_rep) is True
+        assert store.add_event(new_rep) is True
+
+        send(ws, "REQ", "rep-old", {"kinds": [10000], "search": "alpha"})
+        assert receive(ws) == ["EOSE", "rep-old"]
+        send(ws, "REQ", "rep-new", {"kinds": [10000], "search": "beta"})
+        assert receive(ws) == ["EVENT", "rep-new", new_rep]
+        assert receive(ws) == ["EOSE", "rep-new"]
+
+        # Deleted event must be removed from FTS index.
+        assert store.delete_event(astro["id"]) is True
+        send(ws, "REQ", "after-delete", {"kinds": [1], "search": "astronomy roof"})
+        assert receive(ws) == ["EOSE", "after-delete"]

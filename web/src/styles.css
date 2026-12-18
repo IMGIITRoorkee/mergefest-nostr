@@ -166,12 +166,118 @@ label textarea {
 }
 
 .join,
-.composer {
+.composer,
+.verify-card {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 16px;
   margin-bottom: 16px;
+}
+
+.verify-card h2 {
+  margin: 0 0 4px;
+  font-size: 1.15rem;
+}
+
+.verify-card > p {
+  margin: 0 0 10px;
+}
+
+.verify-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.verify-result {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.verify-result p {
+  margin: 4px 0 0;
+}
+
+.verify-result--exact {
+  background: color-mix(in srgb, var(--tick) 10%, var(--card));
+  border-color: color-mix(in srgb, var(--tick) 45%, var(--border));
+}
+
+.verify-result--exact > strong {
+  color: var(--tick);
+}
+
+.verify-result--near {
+  background: color-mix(in srgb, var(--connecting) 12%, var(--card));
+  border-color: color-mix(in srgb, var(--connecting) 50%, var(--border));
+}
+
+.verify-result--near > strong {
+  color: var(--connecting);
+}
+
+.verify-result--none,
+.verify-result--error {
+  background: color-mix(in srgb, var(--error) 10%, var(--card));
+  border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+}
+
+.verify-result--none > strong,
+.verify-result--error > strong {
+  color: var(--error);
+}
+
+.verify-related {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.verify-matches {
+  margin-top: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.verify-match + .verify-match {
+  border-top: 1px solid var(--border);
+}
+
+.verify-signer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.verify-signer strong {
+  color: var(--text);
+}
+
+.role-badge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.role-badge--department {
+  color: var(--tick);
+  border-color: color-mix(in srgb, var(--tick) 45%, var(--border));
 }
 
 .join h2 {

@@ -1,10 +1,125 @@
-"""Filters: how a client says which events it wants (NIP-01).
+"""Filters: how a client says which events it wants (NIP-01, NIP-50).
 
     {"kinds": [1], "authors": ["<pubkey>"], "#t": ["quiz"], "since": 1765000000, "limit": 20}
 
 An event matches a filter if it passes every condition the filter has. A REQ can send
 several filters, and an event that matches any one of them is sent.
 """
+
+import re
+import sqlite3
+import threading
+from functools import lru_cache
+
+_FORWARD_PREFIX = re.compile(r"^(?:fwd|fw|forwarded)\s*:\s*", re.IGNORECASE)
+_NIP50_EXTENSION = re.compile(
+    r"(?:^|\s)(?:include|domain|language|sentiment|nsfw):[^\s]+", re.IGNORECASE
+)
+_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "with",
+    }
+)
+
+# Use SQLite's own FTS5 tokenizers in memory so matches_search() and events_fts agree
+# identically on Unicode word boundaries, diacritics, and Porter stemming.
+_TOKENIZER_LOCK = threading.Lock()
+_TOKENIZER_DB = sqlite3.connect(":memory:", check_same_thread=False)
+_TOKENIZER_DB.executescript(
+    """
+    CREATE VIRTUAL TABLE raw_tok USING fts5(
+        c, tokenize="unicode61 categories 'L* N* M*'"
+    );
+    CREATE VIRTUAL TABLE raw_tok_v USING fts5vocab(raw_tok, instance);
+    CREATE VIRTUAL TABLE stem_tok USING fts5(
+        c, tokenize="porter unicode61 categories 'L* N* M*'"
+    );
+    CREATE VIRTUAL TABLE stem_tok_v USING fts5vocab(stem_tok, instance);
+    """
+)
+
+
+@lru_cache(maxsize=2048)
+def fts_tokens(text: str, *, stem: bool = True) -> tuple[str, ...]:
+    """Tokenize text using the exact FTS5 tokenizer used by Store."""
+    table = "stem_tok" if stem else "raw_tok"
+    vocab = "stem_tok_v" if stem else "raw_tok_v"
+    with _TOKENIZER_LOCK:
+        _TOKENIZER_DB.execute(f"DELETE FROM {table}")
+        _TOKENIZER_DB.execute(f"INSERT INTO {table} VALUES (?)", (text,))
+        rows = _TOKENIZER_DB.execute(f"SELECT term FROM {vocab} ORDER BY offset").fetchall()
+    return tuple(row[0] for row in rows)
+
+
+def normalize_search_text(text: str) -> str:
+    """Strip forwarding prefixes, NIP-50 extension pairs, and extra whitespace."""
+    cleaned = text.strip()
+    while True:
+        updated = _FORWARD_PREFIX.sub("", cleaned).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = _NIP50_EXTENSION.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def search_tokens(text: str) -> list[str]:
+    """Extract deduplicated meaningful stemmed tokens for NIP-50 search."""
+    normalized = normalize_search_text(text)
+    if not normalized:
+        return []
+    raw_words = fts_tokens(normalized, stem=False)
+    meaningful = [word for word in raw_words if word not in _STOPWORDS]
+    if not meaningful:
+        return []
+    stemmed = fts_tokens(" ".join(meaningful), stem=True)
+    return list(dict.fromkeys(stemmed))
+
+
+def required_search_hits(token_count: int) -> int:
+    """Minimum matching tokens required; stricter on short queries."""
+    if token_count <= 0:
+        return 0
+    if token_count <= 2:
+        return token_count
+    if token_count == 3:
+        return 2
+    if token_count == 4:
+        return 3
+    return max(3, (token_count + 1) // 2)
+
+
+def matches_search(query: str, content: str) -> bool:
+    """Return True if content shares enough meaningful FTS5 tokens with query."""
+    tokens = search_tokens(query)
+    if not tokens:
+        return False
+    content_tokens = set(fts_tokens(content, stem=True))
+    if not content_tokens:
+        return False
+    hits = sum(1 for token in tokens if token in content_tokens)
+    return hits >= required_search_hits(len(tokens))
 
 
 def check_filter(filter_: object) -> str | None:
@@ -21,6 +136,9 @@ def check_filter(filter_: object) -> str | None:
         elif key in ("since", "until", "limit"):
             if not _is_int(value) or value < 0:
                 return f"{key} must be a number of 0 or more"
+        elif key == "search":
+            if not isinstance(value, str):
+                return "search must be a string"
         elif _is_tag_key(key):
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 return f"{key} must be a list of strings"
@@ -39,6 +157,8 @@ def matches(filter_: dict, event: dict) -> bool:
     if "since" in filter_ and event["created_at"] < filter_["since"]:
         return False
     if "until" in filter_ and event["created_at"] > filter_["until"]:
+        return False
+    if "search" in filter_ and not matches_search(filter_["search"], event.get("content", "")):
         return False
     for key, wanted in filter_.items():
         if _is_tag_key(key):

@@ -5,6 +5,7 @@ import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
+import { VerifyClaim } from "./components/VerifyClaim";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
@@ -91,6 +92,12 @@ export default function App() {
                   editingEvent={editingEvent}
                   onCancelEdit={() => setEditingEvent(null)}
                 />
+                <VerifyClaim
+                  relay={relay}
+                  handles={handles}
+                  roles={roles}
+                  connected={status === "connected"}
+                />
                 <Feed
                   relay={relay}
                   handles={handles}
@@ -109,6 +116,14 @@ export default function App() {
         ) : (
           <>
             <Join relay={relay} onReady={rememberKey} />
+            {relay && (
+              <VerifyClaim
+                relay={relay}
+                handles={handles}
+                roles={roles}
+                connected={status === "connected"}
+              />
+            )}
             {relay && <Feed relay={relay} handles={handles} />}
           </>
         )}
