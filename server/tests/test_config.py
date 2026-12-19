@@ -40,3 +40,38 @@ def test_bad_number_setting(monkeypatch, env_var, _attr, bad_value):
     message = str(exc_info.value)
     assert env_var in message
     assert bad_value in message
+
+
+def test_optional_contact_default_and_blank(monkeypatch):
+    monkeypatch.delenv("CHAUPAL_CONTACT", raising=False)
+    assert Settings.from_env().contact is None
+
+    monkeypatch.setenv("CHAUPAL_CONTACT", "   ")
+    assert Settings.from_env().contact is None
+
+
+def test_optional_contact_set(monkeypatch):
+    monkeypatch.setenv("CHAUPAL_CONTACT", "  admin@chaupal.in  ")
+    assert Settings.from_env().contact == "admin@chaupal.in"
+
+
+def test_optional_pubkey_default_and_blank(monkeypatch):
+    monkeypatch.delenv("CHAUPAL_PUBKEY", raising=False)
+    assert Settings.from_env().pubkey is None
+
+    monkeypatch.setenv("CHAUPAL_PUBKEY", "   ")
+    assert Settings.from_env().pubkey is None
+
+
+def test_optional_pubkey_valid(monkeypatch):
+    pubkey = "a" * 64
+    monkeypatch.setenv("CHAUPAL_PUBKEY", pubkey)
+    assert Settings.from_env().pubkey == pubkey
+
+
+@pytest.mark.parametrize("bad_pubkey", ["not-a-pubkey", "a" * 63, "a" * 65, "g" * 64])
+def test_optional_pubkey_invalid(monkeypatch, bad_pubkey):
+    monkeypatch.setenv("CHAUPAL_PUBKEY", bad_pubkey)
+    with pytest.raises(SystemExit) as exc_info:
+        Settings.from_env()
+    assert "CHAUPAL_PUBKEY" in str(exc_info.value)

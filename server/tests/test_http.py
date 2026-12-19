@@ -7,8 +7,12 @@ from contextlib import closing
 from threading import Event
 
 import pytest
+from fastapi.testclient import TestClient
 
+from chaupal.app import create_app
+from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
+from chaupal.relay import MAX_SUBID_LENGTH
 
 JOIN_URL = "http://testserver/api/join"
 
@@ -25,7 +29,41 @@ def test_relay_info(client):
     info = response.json()
     assert info["name"] == "Chaupal"
     assert 1 in info["supported_nips"]
-    assert info["limitation"]["restricted_writes"] is True
+    assert info["limitation"] == {
+        "max_message_length": 64 * 1024,
+        "max_subid_length": MAX_SUBID_LENGTH,
+        "max_limit": 500,
+        "default_limit": 500,
+        "created_at_upper_limit": 15 * 60,
+        "auth_required": False,
+        "payment_required": False,
+        "restricted_writes": True,
+    }
+    assert "pubkey" not in info
+    assert "contact" not in info
+
+
+def test_relay_info_dynamic_limits_and_optional_metadata(tmp_path):
+    pubkey = "b" * 64
+    settings = Settings(
+        db_path=tmp_path / "test.db",
+        max_message_bytes=12345,
+        max_limit=250,
+        max_future_seconds=300,
+        pubkey=pubkey,
+        contact="mailto:admin@chaupal.in",
+    )
+    custom_client = TestClient(create_app(settings))
+    response = custom_client.get("/", headers={"Accept": "application/nostr+json"})
+    assert response.status_code == 200
+    info = response.json()
+    assert info["limitation"]["max_message_length"] == 12345
+    assert info["limitation"]["max_limit"] == 250
+    assert info["limitation"]["default_limit"] == 250
+    assert info["limitation"]["created_at_upper_limit"] == 300
+    assert info["limitation"]["max_subid_length"] == MAX_SUBID_LENGTH
+    assert info["pubkey"] == pubkey
+    assert info["contact"] == "mailto:admin@chaupal.in"
 
 
 def test_home_page_without_the_nostr_header(client):

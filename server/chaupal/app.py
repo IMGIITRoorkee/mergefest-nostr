@@ -16,7 +16,7 @@ from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .events import HEX_64
-from .relay import Relay
+from .relay import MAX_SUBID_LENGTH, Relay
 from .store import Store
 
 
@@ -183,7 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def relay_info(settings: Settings) -> dict:
-    return {
+    info = {
         "name": settings.name,
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
@@ -191,7 +191,17 @@ def relay_info(settings: Settings) -> dict:
         "supported_nips": [1, 5, 11, 40, 52, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
+            "max_subid_length": MAX_SUBID_LENGTH,
             "max_limit": settings.max_limit,
+            "default_limit": settings.max_limit,
+            "created_at_upper_limit": settings.max_future_seconds,
+            "auth_required": False,
+            "payment_required": False,
             "restricted_writes": True,
         },
     }
+    if settings.pubkey:
+        info["pubkey"] = settings.pubkey
+    if settings.contact:
+        info["contact"] = settings.contact
+    return info

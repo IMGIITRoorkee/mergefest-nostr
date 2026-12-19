@@ -3,6 +3,8 @@
 import os
 from dataclasses import dataclass
 
+from .events import HEX_64
+
 
 def _flag(name: str, default: bool) -> bool:
     value = os.environ.get(name)
@@ -24,6 +26,26 @@ def _positive_int(name: str, default: int) -> int:
     return value
 
 
+def _optional_str(name: str) -> str | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    value = raw.strip()
+    return value or None
+
+
+def _optional_pubkey(name: str) -> str | None:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip().lower()
+    if not HEX_64.fullmatch(value):
+        raise SystemExit(
+            f'{name} must be a 64-character hex public key (not npub), got "{raw}"'
+        ) from None
+    return value
+
+
 @dataclass
 class Settings:
     # Where the SQLite database lives.
@@ -31,6 +53,8 @@ class Settings:
     # Shown to clients in the relay information document (NIP-11).
     name: str = "Chaupal"
     description: str = "A campus square on Nostr. Anyone can read; only members can post."
+    contact: str | None = None
+    pubkey: str | None = None
     # Lets anyone become a member through POST /api/join. Handy on your own computer;
     # a real deployment would turn it off and verify people some other way.
     open_join: bool = True
@@ -57,6 +81,8 @@ class Settings:
             db_path=os.environ.get("CHAUPAL_DB", cls.db_path),
             name=os.environ.get("CHAUPAL_NAME", cls.name),
             description=os.environ.get("CHAUPAL_DESCRIPTION", cls.description),
+            contact=_optional_str("CHAUPAL_CONTACT"),
+            pubkey=_optional_pubkey("CHAUPAL_PUBKEY"),
             open_join=_flag("CHAUPAL_OPEN_JOIN", cls.open_join),
             max_message_bytes=_positive_int("CHAUPAL_MAX_MESSAGE_BYTES", cls.max_message_bytes),
             max_limit=_positive_int("CHAUPAL_MAX_LIMIT", cls.max_limit),

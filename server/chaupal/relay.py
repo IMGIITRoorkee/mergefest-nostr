@@ -43,6 +43,7 @@ from .store import Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
 FEED_PREFIX = "chaupal-feed:"
+MAX_SUBID_LENGTH = 64
 
 # A client is dropped if sending it one message takes longer than this. It's also how often that is
 # checked, so it can take up to twice as long.
@@ -348,8 +349,10 @@ class Relay:
         self.wake()
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
-        if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
-            client.answer("NOTICE", "error: subscription id must be 1 to 64 characters")
+        if not is_text(sub_id) or not 1 <= len(sub_id) <= MAX_SUBID_LENGTH:
+            client.answer(
+                "NOTICE", f"error: subscription id must be 1 to {MAX_SUBID_LENGTH} characters"
+            )
             return
         for filter_ in filters:
             problem = check_filter(filter_)
