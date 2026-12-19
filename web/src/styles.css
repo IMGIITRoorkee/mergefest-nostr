@@ -104,6 +104,8 @@ body {
 
 .me {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 12px;
   align-items: center;
   font-size: 0.9rem;
@@ -451,4 +453,81 @@ button.link.report {
   color: var(--muted);
   font-size: 0.85rem;
   padding: 6px 0;
+}
+
+.your-key {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.key-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.key-header h2,
+.key-section h3 {
+  margin: 0;
+}
+
+.key-section {
+  padding-top: 16px;
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.key-section p {
+  margin: 4px 0 10px;
+}
+
+.key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.key-value {
+  flex: 1 1 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.key-success {
+  color: var(--tick);
+}
+
+.key-warning {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--error);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.key-warning p {
+  margin: 0 0 10px;
+}
+
+.key-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+button.secondary-btn {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
 }

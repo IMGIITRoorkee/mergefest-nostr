@@ -4,6 +4,7 @@ import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
+import { YourKey } from "./components/YourKey";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
@@ -13,6 +14,7 @@ export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [roleVersion, setRoleVersion] = useState(0);
+  const [showKey, setShowKey] = useState(false);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
@@ -37,6 +39,7 @@ export default function App() {
     forgetSecretKey();
     setSecretKey(null);
     setEditingEvent(null);
+    setShowKey(false);
   }
 
   return (
@@ -49,6 +52,14 @@ export default function App() {
         {pubkey && (
           <div className="me">
             <span>{myHandle ? `@${myHandle}` : shortKey(pubkey)}</span>
+            <button
+              type="button"
+              className="link"
+              onClick={() => setShowKey((open) => !open)}
+              aria-expanded={showKey}
+            >
+              Your key
+            </button>
             <button type="button" className="link" onClick={logOut}>
               Log out
             </button>
@@ -58,34 +69,43 @@ export default function App() {
 
       <main>
         {error && <p className="error">{error}</p>}
-        {secretKey ? (
-          <Admin key={pubkey} secretKey={secretKey} handles={handles}>
-            {relay && (
-              <>
-                <Composer
-                  key={editingEvent ? editingEvent.id : "new"}
-                  relay={relay}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  canCreateEvents={allowEvents}
-                  editingEvent={editingEvent}
-                  onCancelEdit={() => setEditingEvent(null)}
-                />
-                <Feed
-                  relay={relay}
-                  handles={handles}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  currentPubkey={pubkey}
-                  canCreateEvents={allowEvents}
-                  onEditEvent={(ev) => {
-                    setEditingEvent(ev);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                />
-              </>
-            )}
-          </Admin>
+        {secretKey && pubkey ? (
+          showKey ? (
+            <YourKey
+              key={pubkey}
+              secretKey={secretKey}
+              pubkey={pubkey}
+              onClose={() => setShowKey(false)}
+            />
+          ) : (
+            <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+              {relay && (
+                <>
+                  <Composer
+                    key={editingEvent ? editingEvent.id : "new"}
+                    relay={relay}
+                    secretKey={secretKey}
+                    connected={status === "connected"}
+                    canCreateEvents={allowEvents}
+                    editingEvent={editingEvent}
+                    onCancelEdit={() => setEditingEvent(null)}
+                  />
+                  <Feed
+                    relay={relay}
+                    handles={handles}
+                    secretKey={secretKey}
+                    connected={status === "connected"}
+                    currentPubkey={pubkey}
+                    canCreateEvents={allowEvents}
+                    onEditEvent={(ev) => {
+                      setEditingEvent(ev);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  />
+                </>
+              )}
+            </Admin>
+          )
         ) : (
           <>
             <Join relay={relay} onReady={rememberKey} />
