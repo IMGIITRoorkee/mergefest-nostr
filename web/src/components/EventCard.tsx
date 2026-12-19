@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   buildSingleEventIcs,
   calendarFeedUrl,
@@ -16,9 +16,20 @@ type Props = {
   handle?: string;
   canEdit?: boolean;
   onEdit?: (event: CalendarEvent) => void;
+  showTransparency?: boolean;
+  /** Extra controls under the card, like Report. */
+  children?: ReactNode;
 };
 
-export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
+export function EventCard({
+  event,
+  profile,
+  handle,
+  canEdit,
+  onEdit,
+  showTransparency = true,
+  children,
+}: Props) {
   const [copied, setCopied] = useState(false);
   const name = profile?.name || handle || shortKey(event.pubkey);
   const { dateLabel, timeLabel } = formatEventSchedule(event);
@@ -72,11 +83,13 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
         </header>
 
         <div className="event-card">
-          <TransparencyStatus
-            eventId={event.id}
-            createdAt={event.createdAt}
-            event={event.rawEvent}
-          />
+          {showTransparency && (
+            <TransparencyStatus
+              eventId={event.id}
+              createdAt={event.createdAt}
+              event={event.rawEvent}
+            />
+          )}
           <div className="event-badge">
             {event.kind === 31922 ? "Whole-day event" : "Campus event"}
           </div>
@@ -126,6 +139,7 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
             )}
           </div>
         </div>
+        {children}
       </div>
     </article>
   );
