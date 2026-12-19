@@ -309,6 +309,20 @@ button.tab.active {
   font-weight: 700;
 }
 
+a.post-permalink {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.post-permalink:hover,
+a.post-permalink:focus-visible {
+  text-decoration: underline;
+}
+
+.copy-link-fallback {
+  font-size: 0.9rem;
+}
+
 .post-content {
   margin: 4px 0 0;
   white-space: pre-wrap;

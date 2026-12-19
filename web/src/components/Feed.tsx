@@ -10,27 +10,16 @@ import {
 } from "../lib/events";
 import type { Handles } from "../lib/handles";
 import { groupThreads } from "../lib/threads";
+import { subscribeToPosts } from "../lib/relay";
 import { publicKeyOf, shortKey } from "../lib/keys";
-import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import { parseProfile, type Profile } from "../lib/posts";
+import { useLikes } from "../lib/likes";
 import { Composer } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
 
-const POST_KIND = 1;
 const PROFILE_KIND = 0;
-const REACTION_KIND = 7;
-const RELAY_PAGE_LIMIT = 500;
-const HIDDEN_LIKES_KEY = "chaupal:hidden-likes";
-
-function readHiddenLikes(): Set<string> {
-  try {
-    const raw = localStorage.getItem(HIDDEN_LIKES_KEY);
-    return raw ? new Set(JSON.parse(raw)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
 
 type Props = {
   relay: Relay;
@@ -50,60 +39,9 @@ const FEED_KINDS = [1, ...CALENDAR_KINDS];
 // fine, because upsertFeedItem skips the ones it has.
 const OVERLAP_SECONDS = 60;
 
-// nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
-// is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
-// the ping in useRelay takes to notice a dead connection.
-const EOSE_TIMEOUT_MS = 60_000;
-
 function addFeedItem(items: Event[], event: Event) {
   if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return items;
   return upsertFeedItem(items, event);
-}
-
-function subscribeToPosts(
-  relay: Relay,
-  filters: Filter[],
-  handlers: {
-    onevent: (event: Event) => void;
-    oneose: () => void;
-    ontimeout: () => void;
-    onclose?: () => void;
-    onvisibility?: (version: string) => void;
-  },
-) {
-  let active = true;
-  // Expire the request before nostr-tools synthesizes EOSE for a partial page.
-  const timeout = setTimeout(() => {
-    active = false;
-    if (relay.connected) handlers.ontimeout();
-  }, EOSE_TIMEOUT_MS);
-  const subscription = relay.subscribe(filters, {
-    label: handlers.onvisibility ? "chaupal-feed" : undefined,
-    eoseTimeout: EOSE_TIMEOUT_MS + 1000,
-    onevent(event) {
-      if (active) handlers.onevent(event);
-    },
-    oneose() {
-      if (!active || !relay.connected) return;
-      clearTimeout(timeout);
-      handlers.oneose();
-    },
-    onclose() {
-      clearTimeout(timeout);
-      if (active && relay.connected) handlers.onclose?.();
-      active = false;
-    },
-  });
-  if (handlers.onvisibility) {
-    subscription.oncustom = ([kind, , version]) => {
-      if (active && kind === "VISIBILITY" && version) handlers.onvisibility?.(version);
-    };
-  }
-  return () => {
-    active = false;
-    clearTimeout(timeout);
-    subscription.close();
-  };
 }
 
 function currentTag() {
@@ -187,8 +125,6 @@ function PostList({
   const [items, setItems] = useState<Event[]>([]);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
-  const [likesById, setLikesById] = useState<Record<string, Event>>({});
-  const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [cursor, setCursor] = useState<{ oldest: number; count: number } | null>(null);
@@ -204,12 +140,6 @@ function PostList({
   // so changing tag starts again from 0.
   const syncedTo = useRef(0);
   const visibility = useRef<string | null>(null);
-
-  // Track which post IDs already have an active reaction subscription on this relay so
-  // arriving posts only subscribe for new IDs without reopening existing subscriptions.
-  const subscribedLikeIds = useRef<Set<string>>(new Set());
-  const likeSubs = useRef<Array<{ close: () => void }>>([]);
-  const likesClosed = useRef(false);
 
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
@@ -314,67 +244,7 @@ function PostList({
     });
   }, [relay, tag, until, paging, pageSize]);
 
-  useEffect(() => {
-    likesClosed.current = false;
-    subscribedLikeIds.current = new Set();
-    likeSubs.current = [];
-    return () => {
-      likesClosed.current = true;
-      for (const sub of likeSubs.current) sub.close();
-      likeSubs.current = [];
-      subscribedLikeIds.current = new Set();
-    };
-  }, [relay]);
-
-  useEffect(() => {
-    const newIds = items
-      .filter((item) => item.kind === POST_KIND)
-      .map((p) => p.id)
-      .filter((id) => !subscribedLikeIds.current.has(id));
-    if (newIds.length === 0) return;
-    for (const id of newIds) subscribedLikeIds.current.add(id);
-
-    function subscribeLikesBatch(ids: string[], until?: number) {
-      if (likesClosed.current) return;
-      const batch: Event[] = [];
-      const filter: Filter =
-        until === undefined
-          ? { kinds: [REACTION_KIND], "#e": ids, limit: RELAY_PAGE_LIMIT }
-          : { kinds: [REACTION_KIND], "#e": ids, until, limit: RELAY_PAGE_LIMIT };
-
-      const sub = relay.subscribe([filter], {
-        eoseTimeout: EOSE_TIMEOUT_MS,
-        onevent(event) {
-          if (event.kind !== REACTION_KIND) return;
-          batch.push(event);
-          setLikesById((current) =>
-            current[event.id] ? current : { ...current, [event.id]: event },
-          );
-        },
-        oneose() {
-          if (likesClosed.current || batch.length < RELAY_PAGE_LIMIT) return;
-          const oldest = batch.reduce((min, e) => Math.min(min, e.created_at), Infinity);
-          if (until !== undefined) sub.close();
-          if (!Number.isFinite(oldest)) return;
-          const nextUntil = until !== undefined && oldest >= until ? oldest - 1 : oldest;
-          subscribeLikesBatch(ids, nextUntil);
-        },
-      });
-      likeSubs.current.push(sub);
-    }
-
-    subscribeLikesBatch(newIds);
-  }, [relay, items]);
-
-  function setHidden(key: string, hide: boolean) {
-    setHiddenLikes((prev) => {
-      const next = new Set(prev);
-      if (hide) next.add(key);
-      else next.delete(key);
-      localStorage.setItem(HIDDEN_LIKES_KEY, JSON.stringify([...next]));
-      return next;
-    });
-  }
+  const { likesFor, toggleLike } = useLikes(relay, items, secretKey);
 
   function toggleThread(id: string) {
     setCollapsed((current) => {
@@ -385,28 +255,10 @@ function PostList({
     });
   }
 
-  async function toggleLike(post: Event) {
-    if (!secretKey || !viewerPubkey) return;
-    const { likedByMe } = countLikes(Object.values(likesById), post.id, viewerPubkey);
-    const key = `${viewerPubkey}:${post.id}`;
-
-    if (likedByMe) {
-      setHidden(key, !hiddenLikes.has(key));
-      return;
-    }
-
-    const likeEvent = buildLikeEvent(post, secretKey);
-    await relay.publish(likeEvent);
-    setLikesById((current) =>
-      current[likeEvent.id] ? current : { ...current, [likeEvent.id]: likeEvent },
-    );
-  }
-
   if (loading) return <p className="muted">Loading posts…</p>;
   if (items.length === 0 && until === null)
     return <p className="muted">No posts yet. Say hello!</p>;
 
-  const allLikes = Object.values(likesById);
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
   const groups = groupThreads(items.filter((item) => item.kind === 1));
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
@@ -440,10 +292,7 @@ function PostList({
             (profiles[parent.pubkey]?.name ||
               handles.get(parent.pubkey) ||
               shortKey(parent.pubkey));
-          const raw = countLikes(allLikes, event.id, viewerPubkey);
-          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-          const likedByMe = raw.likedByMe && !hidden;
-          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+          const { likeCount, likedByMe } = likesFor(event);
           return (
             <div
               key={`${event.id}:${viewerPubkey ?? ""}`}
@@ -453,6 +302,7 @@ function PostList({
             >
               <Post
                 event={event}
+                relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 likeCount={likeCount}

@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { postLink } from "../lib/post-links";
 import { TextContent } from "./TextContent";
 
 type Props = {
   event: Event;
+  relayUrl?: string;
+  showLikes?: boolean;
   children?: React.ReactNode;
   context?: string;
   profile?: Profile;
@@ -31,6 +34,8 @@ function validHttpsUrl(raw?: string): string | undefined {
 
 export function Post({
   event,
+  relayUrl,
+  showLikes = true,
   profile,
   handle,
   children,
@@ -42,6 +47,25 @@ export function Post({
 }: Props) {
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
+  const link = relayUrl ? postLink(event, relayUrl) : null;
+
+  useEffect(() => {
+    if (copyStatus !== "copied") return;
+    const timer = setTimeout(() => setCopyStatus("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [copyStatus]);
+
+  async function copyLink() {
+    if (!link || copyStatus === "copying") return;
+    setCopyStatus("copying");
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("manual");
+    }
+  }
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
@@ -84,28 +108,47 @@ export function Post({
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
           <time className="post-time" dateTime={new Date(event.created_at * 1000).toISOString()}>
-            {formatTime(event.created_at)}
+            {link ? (
+              <a className="post-permalink" data-post-route href={link}>
+                {formatTime(event.created_at)}
+              </a>
+            ) : (
+              formatTime(event.created_at)
+            )}
           </time>
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
         <footer className="post-actions">
-          <button
-            type="button"
-            className={`like-button${likedByMe ? " liked" : ""}`}
-            aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
-            aria-pressed={likedByMe}
-            disabled={!canLike || liking}
-            onClick={handleLike}
-          >
-            <span className="like-icon" aria-hidden="true">
-              {likedByMe ? "♥" : "♡"}
-            </span>
-            <span>{likeCount}</span>
-          </button>
+          {showLikes && (
+            <button
+              type="button"
+              className={`like-button${likedByMe ? " liked" : ""}`}
+              aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
+              aria-pressed={likedByMe}
+              disabled={!canLike || liking}
+              onClick={handleLike}
+            >
+              <span className="like-icon" aria-hidden="true">
+                {likedByMe ? "♥" : "♡"}
+              </span>
+              <span>{likeCount}</span>
+            </button>
+          )}
+          {link && (
+            <button type="button" className="link" aria-live="polite" onClick={copyLink}>
+              {copyStatus === "copied" ? "Copied" : "Copy link"}
+            </button>
+          )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
         </footer>
+        {copyStatus === "manual" && link && (
+          <label className="copy-link-fallback">
+            Copy this link by hand
+            <input readOnly value={link} onFocus={(event) => event.currentTarget.select()} />
+          </label>
+        )}
       </div>
     </article>
   );
