@@ -253,6 +253,15 @@ def test_release_moves_the_exact_signed_event_into_events_and_feed(store, new_ke
     assert len(store.feed_since(0)) == 1
 
 
+def test_released_scheduled_post_is_found_by_tag_filter(store, new_key):
+    event = sign_event(new_key(), 1, "quiz at 8", [["t", "quiz"]], created_at=2000)
+    store.add_member(event["pubkey"], "scheduler")
+    assert store.schedule_event(event, 1000, 50)
+
+    assert store.release_due(2000) == [event]
+    assert store.query([{"#t": ["quiz"]}], 10) == [event]
+
+
 def test_scheduled_event_cannot_be_added_early_through_the_normal_store_path(store, new_key):
     key = new_key()
     event = sign_event(key, 1, "still private", created_at=2000)
