@@ -248,9 +248,10 @@ def test_admin_report_summary_and_visibility(client, store, settings, new_key, m
         assert response.json() == {"id": post["id"], "hidden": hidden}
         assert store.query([{}], 10) == ([] if hidden else [post])
         check_summary(hidden)
-    profile = sign_event(member_key, 0, "{}")
-    store.add_event(profile)
-    for target in ["unknown", profile["id"]]:
+    # Profiles and calendar events can be hidden now (see test_hiding_slots.py); a like can't.
+    like = sign_event(member_key, 7, "+", [["e", post["id"]], ["p", post["pubkey"]]])
+    store.add_event(like)
+    for target in ["unknown", like["id"]]:
         assert request("POST", f"/api/admin/posts/{target}/hide").status_code == 404
 
 
