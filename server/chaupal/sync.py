@@ -17,7 +17,7 @@ from websockets.sync.client import connect
 
 from .auth import HTTP_AUTH_KIND
 from .config import Settings
-from .events import check_event, sign_event
+from .events import check_event, check_expiration, sign_event
 from .negentropy import Negentropy
 from .nip77 import IDLE_SECONDS, MAX_ROUNDS, MAX_SCAN
 from .peer import BATCH_SIZE, encode, etag, fits_message
@@ -79,7 +79,9 @@ class Sync:
         print(f"Skipped {count} event(s): {reason}", file=sys.stderr)
 
     def save(self, event, *, private=False):
-        problem = check_event(event, self.settings.max_future_seconds)
+        problem = check_event(event, self.settings.max_future_seconds) or check_expiration(
+            event, self.store.now()
+        )
         if problem:
             self.skip(problem)
         elif not fits_message(event, self.settings.max_message_bytes):

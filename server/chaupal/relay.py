@@ -37,7 +37,7 @@ from fastapi import WebSocket
 
 from .calendar import CALENDAR_KINDS
 from .config import Settings
-from .events import check_event, is_text
+from .events import check_event, check_expiration, is_text
 from .filters import check_filter, matches_any
 from .nip77 import Sessions
 from .store import Store
@@ -177,9 +177,10 @@ class Client:
 
 
 class Relay:
-    def __init__(self, store: Store, settings: Settings):
+    def __init__(self, store: Store, settings: Settings, now: Callable[[], float] = time.time):
         self.store = store
         self.settings = settings
+        self.now = now or time.time
         self.clients: set[Client] = set()
         self.negentropy = Sessions(store)
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
@@ -317,6 +318,9 @@ class Relay:
             return False, f"invalid: {problem}"
         if self.store.is_banned(event["pubkey"]):
             return False, "restricted: this key has been banned"
+        problem = check_expiration(event, self.now())
+        if problem:
+            return False, f"invalid: {problem}"
         # Anyone can read, but only members can post.
         member = self.store.member(event["pubkey"])
         if not member:

@@ -91,6 +91,49 @@ def test_upload_validates_body_membership_roles_and_individual_events(
     assert store.query([{}], 100) == [good]
 
 
+def test_expired_and_invalid_events_are_skipped_in_both_directions(
+    client, store, backup, settings, member_key, peer
+):
+    expired = sign_event(member_key, 1, "expired", [["expiration", "1"]])
+    invalid = sign_event(member_key, 1, "invalid", [["expiration", "later"]])
+    valid = sign_event(member_key, 1, "valid")
+    events = [expired, invalid, valid]
+    url = "https://testserver/api/sync/events"
+    data = encode(events)
+    header = {"Authorization": authorization(peer, url, "POST", data)}
+    response = client.post(url, content=data, headers=header)
+    assert response.json() == [
+        [False, "invalid: event has expired"],
+        [False, "invalid: expiration must be a whole number"],
+        [True, ""],
+    ]
+    sync = Sync(backup, settings, peer)
+    for event in events:
+        sync.save(event)
+    assert (sync.received, sync.skipped) == (1, 2)
+    for relay in (store, backup):
+        assert not relay.has_event(expired["id"])
+        assert not relay.has_event(invalid["id"])
+        assert relay.has_event(valid["id"])
+
+
+def test_expired_posts_and_reports_stay_out_of_sync(
+    primary, backup, settings, store, member_key, peer
+):
+    tags = [["expiration", "1"]]
+    post = sign_event(member_key, 1, "expired", tags)
+    hidden = sign_event(member_key, 1, "hidden", tags)
+    report = sign_event(member_key, REPORT_KIND, "", tags)
+    for event in (post, hidden, report):
+        store.add_event(event)
+    store.set_hidden(hidden["id"], True)
+    assert store.backup_snapshot(primary=True)["private"] == []
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert (sync.received, sync.sent, sync.skipped) == (0, 0, 0)
+    assert all(not backup.has_event(e["id"]) for e in (post, hidden, report))
+
+
 def test_peer_upload_cannot_bypass_a_ban(client, store, peer, member_key):
     store.ban_member("meera")
     url = "https://testserver/api/sync/events"

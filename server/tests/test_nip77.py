@@ -75,13 +75,36 @@ def test_scan_cap_is_separate_from_req_limit(client, store, member_key, settings
     settings.max_limit = 1
     monkeypatch.setattr(nip77, "MAX_SCAN", 2)
     for i in range(3):
-        store.add_event(sign_event(member_key, 1, str(i), created_at=i))
+        store.add_event(sign_event(member_key, 1, str(i), [["t", "quiz"]], created_at=i))
     with client.websocket_connect("/") as ws:
-        for filter_ in ({}, {"#t": ["missing"]}):
+        for filter_ in ({}, {"#t": ["quiz"]}):
             assert exchange(ws, "NEG-OPEN", "s", filter_, EMPTY)[0] == "NEG-ERR"
+        # An indexed lookup with no hits no longer scans the three unrelated posts.
+        assert exchange(ws, "NEG-OPEN", "s", {"#t": ["missing"]}, EMPTY) == ["NEG-MSG", "s", EMPTY]
         result = exchange(ws, "NEG-OPEN", "s", {"since": 1}, EMPTY)
         assert result[0] == "NEG-MSG"
         assert result[2].startswith("6100000202")
+
+
+def test_indexed_sync_matches_req_across_expiration_and_ties(store, member_key):
+    tags = [["t", "quiz"], ["t", "event"]]
+    newest = sign_event(member_key, 1, "expires", tags + [["expiration", "101"]], 20)
+    for event in [
+        newest,
+        sign_event(member_key, 1, "a", tags, 10),
+        sign_event(member_key, 1, "b", tags, 10),
+    ]:
+        store.add_event(event)
+    for now in (100, 101):
+        store.now = lambda now=now: now
+        for extra in ({}, {"authors": [newest["pubkey"]]}):
+            filter_ = {"#t": ["quiz", "event"], "limit": 2, **extra}
+            expected = store.query([filter_], 10)
+            assert len(expected) == 2
+            assert (newest in expected) == (now == 100)
+            assert store.negentropy_items(filter_, 2) == [
+                (event["created_at"], bytes.fromhex(event["id"])) for event in expected
+            ]
 
 
 def test_error_closes_only_the_affected_session(client):
