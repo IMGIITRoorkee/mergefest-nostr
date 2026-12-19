@@ -61,6 +61,7 @@ The protocol is split into short numbered documents called [NIPs](https://github
 | --- | --- |
 | [`server/`](server) | The relay, in Python with FastAPI and SQLite. It checks every event's signature, stores events, answers subscriptions and decides who may post. Also serves `nostr.json` and the join endpoint. |
 | [`web/`](web) | The web app, in React and TypeScript with [nostr-tools](https://github.com/nbd-wtf/nostr-tools). Join with a handle, read the feed, post. |
+| [`bridges/noticeboard/`](bridges/noticeboard) | A small program that posts notices from a noticeboard, signed by their department, with a made-up noticeboard to try it on. |
 
 | Server file | Does |
 | --- | --- |

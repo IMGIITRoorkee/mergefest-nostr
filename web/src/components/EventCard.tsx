@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   buildSingleEventIcs,
   calendarFeedUrl,
@@ -16,9 +16,11 @@ type Props = {
   handle?: string;
   canEdit?: boolean;
   onEdit?: (event: CalendarEvent) => void;
+  /** Extra controls under the card, like Report. */
+  children?: ReactNode;
 };
 
-export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
+export function EventCard({ event, profile, handle, canEdit, onEdit, children }: Props) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -131,6 +133,7 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
             )}
           </div>
         </div>
+        {children}
       </div>
     </article>
   );
