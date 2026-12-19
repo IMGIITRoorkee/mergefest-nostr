@@ -1,13 +1,13 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   buildSingleEventIcs,
   calendarFeedUrl,
   formatEventSchedule,
   type CalendarEvent,
 } from "../lib/events";
-import { splitHashtags } from "../lib/hashtags";
 import { shortKey } from "../lib/keys";
 import { formatTime, type Profile } from "../lib/posts";
+import { TextContent } from "./TextContent";
 
 type Props = {
   event: CalendarEvent;
@@ -15,9 +15,11 @@ type Props = {
   handle?: string;
   canEdit?: boolean;
   onEdit?: (event: CalendarEvent) => void;
+  /** Extra controls under the card, like Report. */
+  children?: ReactNode;
 };
 
-export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
+export function EventCard({ event, profile, handle, canEdit, onEdit, children }: Props) {
   const [copied, setCopied] = useState(false);
   const name = profile?.name || handle || shortKey(event.pubkey);
   const { dateLabel, timeLabel } = formatEventSchedule(event);
@@ -92,19 +94,7 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
             )}
           </dl>
 
-          {event.description && (
-            <p className="post-content">
-              {splitHashtags(event.description).map(({ text, tag }, index) =>
-                tag ? (
-                  <a key={index} className="hashtag" href={"?tag=" + encodeURIComponent(tag)}>
-                    {text}
-                  </a>
-                ) : (
-                  text
-                ),
-              )}
-            </p>
-          )}
+          {event.description && <TextContent content={event.description} />}
 
           <div className="event-actions">
             <button type="button" className="event-btn" onClick={downloadSingleEvent}>
@@ -132,6 +122,7 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
             )}
           </div>
         </div>
+        {children}
       </div>
     </article>
   );
