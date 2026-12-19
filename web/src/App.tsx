@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
+import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import { YourKey } from "./components/YourKey";
@@ -13,6 +14,7 @@ import { RELAY_URL, useRelay } from "./lib/relay";
 export default function App() {
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
   const [showKey, setShowKey] = useState(false);
   const { relay, status, error } = useRelay(RELAY_URL);
@@ -40,6 +42,7 @@ export default function App() {
     setSecretKey(null);
     setEditingEvent(null);
     setShowKey(false);
+    setEditingProfile(false);
   }
 
   return (
@@ -55,7 +58,20 @@ export default function App() {
             <button
               type="button"
               className="link"
-              onClick={() => setShowKey((open) => !open)}
+              onClick={() => {
+                setEditingProfile((open) => !open);
+                setShowKey(false);
+              }}
+            >
+              {editingProfile ? "Close profile" : "Edit profile"}
+            </button>
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setShowKey((open) => !open);
+                setEditingProfile(false);
+              }}
               aria-expanded={showKey}
             >
               Your key
@@ -81,6 +97,16 @@ export default function App() {
             <Admin key={pubkey} secretKey={secretKey} handles={handles}>
               {relay && (
                 <>
+                  {editingProfile && (
+                    <EditProfile
+                      key={pubkey}
+                      relay={relay}
+                      secretKey={secretKey}
+                      pubkey={pubkey}
+                      connected={status === "connected"}
+                      onClose={() => setEditingProfile(false)}
+                    />
+                  )}
                   <Composer
                     key={editingEvent ? editingEvent.id : "new"}
                     relay={relay}

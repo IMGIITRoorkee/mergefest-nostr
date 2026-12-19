@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chaupal-conformance"
+version = "0.1.0"
+description = "NIP-01 conformance test suite that runs against any Nostr relay URL."
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "coincurve>=20",
+    "httpx>=0.27",
+    "pytest>=8",
+    "websockets>=12",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.6",
+]
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["conformance*"]
+
+[tool.pytest.ini_options]
+pythonpath = [".."]
+testpaths = ["."]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

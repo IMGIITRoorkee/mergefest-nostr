@@ -15,6 +15,7 @@ from . import __version__
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
+from .events import HEX_64
 from .relay import Relay
 from .store import Store
 
@@ -104,7 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
         handle = body.get("handle") if isinstance(body, dict) else None
         if not isinstance(handle, str):
@@ -129,10 +130,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def reports():
         return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
 
+    @admin.get("/bans")
+    async def bans():
+        return JSONResponse(store.banned(), headers={"Cache-Control": "no-store"})
+
+    @admin.post("/bans/{pubkey}")
+    async def ban(pubkey: str):
+        if not HEX_64.fullmatch(pubkey):
+            raise HTTPException(400, "pubkey must be 64 hex characters")
+        store.ban_key(pubkey)
+        return JSONResponse({"banned": pubkey})
+
+    @admin.delete("/bans/{pubkey}")
+    async def unban(pubkey: str):
+        if not HEX_64.fullmatch(pubkey):
+            raise HTTPException(400, "pubkey must be 64 hex characters")
+        try:
+            store.unban_key(pubkey)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from None
+        return JSONResponse({"unbanned": pubkey})
+
     async def change_visibility(post_id: str, hidden: bool):
         if not store.set_hidden(post_id, hidden):
             raise HTTPException(404, "post not found")
-        await relay.visibility_changed()
+        relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
 
     @admin.post("/posts/{post_id}/hide")
