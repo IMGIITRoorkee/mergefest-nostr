@@ -13,8 +13,8 @@ import sqlite3
 import time
 from collections.abc import Callable
 
-from .events import parse_expiration
-from .filters import matches
+from .events import MAX_INT, MIN_INT, parse_expiration
+from .filters import is_tag_letter, matches
 from .handles import display_name_problem, lookalike
 
 REPORT_KIND = 1984
@@ -101,6 +101,13 @@ def _replacement_key(event: dict) -> str | None:
     return None
 
 
+def _expires_at(event: dict) -> int | None:
+    # Keep NIP-40's first-tag and malformed-tag rules. Valid timestamps
+    # can be wider than the integers accepted by the SQLite driver.
+    expiration, _ = parse_expiration(event)
+    return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))
+
+
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.now = now or time.time
@@ -110,8 +117,11 @@ class Store:
         self.db.row_factory = sqlite3.Row
         try:
             self._use_wal()
+            self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
             self._index_replacements()
+            self._index_tags()
+            self._backfill_expirations()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -157,6 +167,56 @@ class Store:
                     self.db.execute("DELETE FROM events WHERE id = ?", (event["id"],))
             self.db.execute("PRAGMA user_version = 1")
 
+    def _index_tags(self) -> None:
+        # Publish the table, its contents and the migration version atomically.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+                return
+            self.db.execute(
+                """CREATE TABLE event_tags (
+                    event_id TEXT NOT NULL REFERENCES events(id)
+                        ON DELETE CASCADE ON UPDATE CASCADE,
+                    letter TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    tagged_at INTEGER NOT NULL,
+                    PRIMARY KEY (event_id, letter, value)
+                ) WITHOUT ROWID"""
+            )
+            for row in self.db.execute("SELECT raw FROM events WHERE kind != ?", (REPORT_KIND,)):
+                self._insert_tags(json.loads(row["raw"]))
+            self.db.execute(
+                "CREATE INDEX tags_lookup ON event_tags (letter, value, tagged_at DESC, event_id)"
+            )
+            self.db.execute("PRAGMA user_version = 2")
+
+    def _backfill_expirations(self) -> None:
+        # Parse once on upgrade or write, never once per candidate in a tag query.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                return
+            self.db.execute("ALTER TABLE events ADD COLUMN expires_at INTEGER")
+            rows = self.db.execute(
+                """SELECT id, raw FROM events WHERE instr(raw, '"expiration"')"""
+            )
+            for row in rows:
+                self.db.execute(
+                    "UPDATE events SET expires_at = ? WHERE id = ?",
+                    (_expires_at(json.loads(row["raw"])), row["id"]),
+                )
+            self.db.execute("PRAGMA user_version = 3")
+
+    def _insert_tags(self, event: dict) -> None:
+        self.db.executemany(
+            "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
+            (
+                (event["id"], tag[0], tag[1], event["created_at"])
+                for tag in event["tags"]
+                if len(tag) >= 2 and is_tag_letter(tag[0])
+            ),
+        )
+
     def close(self) -> None:
         self.db.close()
 
@@ -174,24 +234,34 @@ class Store:
             if 20000 <= event["kind"] < 30000:
                 self._add_to_feed(event=event)
                 return True
+            key = _replacement_key(event)
             cursor = self.db.execute(
                 """
-                INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
-                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key)
+                INSERT OR IGNORE INTO events
+                    (id, pubkey, created_at, kind, raw, replacement_key, expires_at)
+                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key, :expires_at)
                 ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
-                DO UPDATE SET id = excluded.id, created_at = excluded.created_at, raw = excluded.raw
+                DO UPDATE SET id = excluded.id, created_at = excluded.created_at,
+                              raw = excluded.raw, expires_at = excluded.expires_at
                 WHERE excluded.created_at > events.created_at
                    OR (excluded.created_at = events.created_at AND excluded.id < events.id)
                 """,
                 {
                     **event,
                     "raw": json.dumps(event, ensure_ascii=False),
-                    "key": _replacement_key(event),
+                    "key": key,
+                    "expires_at": _expires_at(event),
                 },
             )
-            if cursor.rowcount == 1 and event["kind"] != REPORT_KIND:
+            if not cursor.rowcount:
+                return False
+            if key is not None:
+                # ON UPDATE moved the previous version's tags to the new ID.
+                self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
+            if event["kind"] != REPORT_KIND:
+                self._insert_tags(event)
                 self._add_to_feed(event=event)
-        return cursor.rowcount == 1
+        return True
 
     # -------------------------------------------------------------------- feed
 
@@ -264,41 +334,66 @@ class Store:
         for filter_ in filters:
             for event in self._query_one(filter_, max_limit):
                 found[event["id"]] = event
-        return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
+        return sorted(found.values(), key=lambda e: (-e["created_at"], e["id"]))
 
     def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
-        # SQL narrows things down by id, author, kind and time. Tag filters ("#t" and so on)
-        # are checked in Python afterwards by matches().
         where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
-        params = [REPORT_KIND]
+        # Expired events must not consume a slot in any branch of the query.
+        where.append("(expires_at IS NULL OR expires_at > ?)")
+        params = [REPORT_KIND, self.now()]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
                     return []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
+        tags = [(k[1:], v) for k, v in filter_.items() if k.startswith("#")]
+        tags.sort(key=lambda pair: len(pair[1]))
+        limit = min(filter_.get("limit", max_limit), max_limit)
+        if not limit or any(not values for _, values in tags):
+            return []
+
+        # For an author or ID lookup, probe the tag primary key for each candidate.
+        # Otherwise merge the shortest list of ordered tag ranges, deduplicating
+        # before LIMIT. Bound the number of UNION branches for long value lists.
+        by_event = "authors" in filter_ or "ids" in filter_
+        lead = tags.pop(0) if tags and not by_event and len(tags[0][1]) <= 16 else None
+        # tags_lookup can stop at these bounds only on its own timestamp column.
+        timestamp = "tagged_at" if lead else "created_at"
         if "since" in filter_:
-            where.append("created_at >= ?")
+            where.append(f"{timestamp} >= ?")
             params.append(filter_["since"])
         if "until" in filter_:
-            where.append("created_at <= ?")
+            where.append(f"{timestamp} <= ?")
             params.append(filter_["until"])
 
-        sql = "SELECT raw FROM events WHERE " + " AND ".join(where)
-        sql += " ORDER BY created_at DESC"
+        for letter, values in tags:
+            slots = ", ".join("?" for _ in values)
+            if by_event:
+                where.append(
+                    "EXISTS (SELECT 1 FROM event_tags WHERE event_id = events.id "
+                    f"AND letter = ? AND value IN ({slots}))"
+                )
+            else:
+                where.append(
+                    "id IN (SELECT event_id FROM event_tags "
+                    f"WHERE letter = ? AND value IN ({slots}))"
+                )
+            params.extend([letter, *values])
 
-        limit = min(filter_.get("limit", max_limit), max_limit)
-        results = []
-        for row in self.db.execute(sql, params):
-            if len(results) >= limit:
-                break
-            event = json.loads(row["raw"])
-            exp, exp_problem = parse_expiration(event)
-            if exp_problem is None and exp is not None and exp <= self.now():
-                continue
-            if matches(filter_, event):
-                results.append(event)
-        return results
+        predicate = " AND ".join(where)
+        if lead:
+            letter, values = lead
+            select = (
+                "SELECT tagged_at, event_id, raw FROM event_tags JOIN events ON id = event_id "
+                f"WHERE letter = ? AND value = ? AND {predicate}"
+            )
+            sql = " UNION ".join(select for _ in values)
+            sql += " ORDER BY tagged_at DESC, event_id LIMIT ?"
+            params = [arg for value in values for arg in (letter, value, *params)]
+        else:
+            sql = f"SELECT raw FROM events WHERE {predicate} ORDER BY created_at DESC, id LIMIT ?"
+        return [json.loads(row["raw"]) for row in self.db.execute(sql, [*params, limit])]
 
     # --------------------------------------------------------------- moderation
 
