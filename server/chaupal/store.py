@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 
 from .events import MAX_INT, MIN_INT, parse_expiration
-from .filters import is_tag_letter, matches
+from .filters import is_tag_letter
 from .handles import display_name_problem, lookalike
 
 REPORT_KIND = 1984
