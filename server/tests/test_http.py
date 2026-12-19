@@ -24,7 +24,7 @@ def test_relay_info(client):
     assert response.status_code == 200
     info = response.json()
     assert info["name"] == "Chaupal"
-    assert 1 in info["supported_nips"]
+    assert {1, 40, 88} <= set(info["supported_nips"])
     assert info["limitation"]["restricted_writes"] is True
 
 
