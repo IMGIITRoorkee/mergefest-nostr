@@ -54,8 +54,9 @@ FEED_PREFIX = "chaupal-feed:"
 STUCK_SECONDS = 30
 # Limit SQL work even when a client reads every reply immediately.
 COUNT_BURST = 4
-# Reads are anonymous. Bound both starts and simultaneous jobs across all sockets
-# handled by this relay process, before submitting work to the thread pool.
+# Reads are anonymous. All sockets in one relay process share these limits.
+# With --workers 4, a member using connections across all four processes can
+# get up to 4x this budget. Each connection still has its own COUNT_BURST.
 COUNT_PROCESS_BURST = 8
 COUNT_CONCURRENCY = 2
 COUNT_WINDOW_SECONDS = 2

@@ -34,6 +34,25 @@ def test_count_is_sql_only_and_not_capped(client, store, settings, monkeypatch):
         assert ws.receive_json() == ["COUNT", "q", {"count": total}]
 
 
+def test_count_uses_tag_index_and_deduplicates_before_limit(store, monkeypatch):
+    older = note(1, [["t", "quiz"]])
+    newest = note(2, [["t", "quiz"], ["t", "club"]])
+    for event in (older, newest):
+        store.add_event(event)
+    filters = [{"#t": ["quiz", "club"], "since": 1, "limit": 2}, {"ids": [newest["id"]]}]
+    plan = []
+    run_count = store._run_count
+
+    def inspect_query(db, sql, params, deadline):
+        plan.extend(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, params))
+        return run_count(db, sql, params, deadline)
+
+    monkeypatch.setattr(store, "_run_count", inspect_query)
+    assert store.count(filters) == len(store.query(filters, 10)) == 2
+    assert any("tags_lookup" in step for step in plan), plan
+    assert not any("SCAN events" in step for step in plan), plan
+
+
 def test_count_matches_req_for_overlapping_filters(store):
     rng = random.Random(45)
     values = ["quiz", "x", "y", "a'b", ""]
