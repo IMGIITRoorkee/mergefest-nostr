@@ -35,11 +35,12 @@ from contextlib import suppress
 
 from fastapi import WebSocket
 
+from . import polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, is_text, parse_expiration
 from .filters import check_filter, matches_any
-from .store import Store
+from .store import MODERATED_KINDS, Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
 FEED_PREFIX = "chaupal-feed:"
@@ -335,6 +336,11 @@ class Relay:
                 "restricted: only clubs, bhawans, and departments can post calendar events",
             )
             return
+        try:
+            polls.validate(event, self.store)
+        except ValueError as error:
+            client.answer("OK", event_id, False, f"invalid: {error}")
+            return
         if not self.store.add_event(event):
             if self.store.has_event(event_id):
                 client.answer("OK", event_id, True, "duplicate: already have this event")
@@ -376,7 +382,7 @@ class Relay:
         for event in events:
             await client.room.wait()
             # A moderator may have hidden a result while this waited for room.
-            if event["kind"] != 1 or not self.store.is_hidden(event["id"]):
+            if event["kind"] not in MODERATED_KINDS or not self.store.is_hidden(event["id"]):
                 client.answer("EVENT", sub_id, event)
         await client.room.wait()
         client.finish_load(sub_id)
@@ -455,7 +461,7 @@ class Relay:
 
         This isn't async on purpose: it can't wait for any client, so none can hold up the rest.
         """
-        if event["kind"] == 1 and self.store.is_hidden(event["id"]):
+        if event["kind"] in MODERATED_KINDS and self.store.is_hidden(event["id"]):
             return
         event_json = to_json(event)
         loop = loop or asyncio.get_running_loop()

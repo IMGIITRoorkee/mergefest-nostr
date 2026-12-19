@@ -16,7 +16,9 @@ from collections.abc import Callable
 from .events import MAX_INT, MIN_INT, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
+from .polls import POLL, VOTE, Poll
 
+MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 
@@ -324,6 +326,26 @@ class Store:
             self.db.commit()
         return seq, version, events
 
+    def poll(self, poll_id: str) -> Poll | None:
+        events = self.query([{"ids": [poll_id], "kinds": [POLL]}], 1)
+        if not events:
+            return None
+        try:
+            return Poll.parse(events[0])
+        except ValueError:
+            # Older relays stored arbitrary kind 1068 events.
+            return None
+
+    def poll_votes(self, poll_id: str):
+        # Narrow the scan before decoding. Poll.choices checks the actual e tag.
+        rows = self.db.execute(
+            "SELECT raw FROM events WHERE kind = ? AND instr(raw, ?) > 0 "
+            "AND id NOT IN (SELECT id FROM hidden_posts) ORDER BY created_at DESC, id ASC",
+            (VOTE, poll_id),
+        )
+        for row in rows:
+            yield json.loads(row["raw"])
+
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
@@ -410,13 +432,13 @@ class Store:
         ]
 
     def set_hidden(self, post_id: str, hidden: bool) -> bool:
-        """Return False for unknown IDs and events that aren't posts.
+        """Return False for unknown IDs and events other than notes and polls.
 
         Otherwise the visibility version changes, and the feed tells every process."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if not self.db.execute(
-                "SELECT 1 FROM events WHERE id = ? AND kind = 1", (post_id,)
+                "SELECT 1 FROM events WHERE id = ? AND kind IN (?, ?)", (post_id, *MODERATED_KINDS)
             ).fetchone():
                 return False
             if hidden:
@@ -453,7 +475,8 @@ class Store:
                 continue
             if post_id not in posts:
                 post = self.db.execute(
-                    "SELECT raw FROM events WHERE id = ? AND kind = 1", (post_id,)
+                    "SELECT raw FROM events WHERE id = ? AND kind IN (?, ?)",
+                    (post_id, *MODERATED_KINDS),
                 ).fetchone()
                 if not post:
                     continue
