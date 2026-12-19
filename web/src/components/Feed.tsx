@@ -538,14 +538,7 @@ function PostList({
 
           const original = resolution.original;
           const reposterName =
-            sanitizeProfile(
-              event.pubkey,
-              profiles[event.pubkey],
-              handles,
-              profiles,
-              roles,
-              reserved,
-            )?.name ||
+            profiles[event.pubkey]?.name ||
             handles.get(event.pubkey) ||
             shortKey(event.pubkey);
           const reposterLabel = `@${reposterName} reposted`;
@@ -560,14 +553,7 @@ function PostList({
                 event={original}
                 repostedByLabel={reposterLabel}
                 verified={resolution.verified}
-                profile={sanitizeProfile(
-                  original.pubkey,
-                  profiles[original.pubkey],
-                  handles,
-                  profiles,
-                  roles,
-                  reserved,
-                )}
+                profile={profiles[original.pubkey]}
                 handle={handles.get(original.pubkey)}
                 likeCount={likeCount}
                 likedByMe={likedByMe}

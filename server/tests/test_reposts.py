@@ -1,4 +1,4 @@
-﻿import json
+import json
 
 from chaupal.store import REPOST_KIND, Store
 
@@ -42,4 +42,3 @@ def test_hiding_original_hides_and_restores_reposts(tmp_path):
     assert original["id"] in ids_after
     assert repost["id"] in ids_after
     assert store.is_event_hidden(repost) is False
-

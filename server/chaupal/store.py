@@ -31,6 +31,8 @@ def repost_target_ids(event: dict) -> list[str]:
         for tag in tags
         if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "e" and isinstance(tag[1], str)
     ]
+
+
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 # Profiles (0) and calendar events (31922, 31923) can be replaced by a newer version, so a hide
 # covers the author's slot for them, not one event id.
@@ -483,6 +485,7 @@ class Store:
             (pubkey, kind, key),
         ).fetchone()
         return row is not None
+
     def visibility_version(self) -> str:
         """Changes whenever a post is hidden or unhidden, so the web app knows to reload."""
         return self.db.execute("SELECT value FROM relay_state WHERE key = 'visibility'").fetchone()[
