@@ -15,6 +15,7 @@ from . import __version__
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
+from .events import HEX_64
 from .relay import Relay
 from .store import Store
 
@@ -129,11 +130,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def reports():
         return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
 
+    @admin.get("/bans")
+    async def bans():
+        return JSONResponse(store.banned(), headers={"Cache-Control": "no-store"})
+
+    @admin.post("/bans/{pubkey}")
+    async def ban(pubkey: str):
+        if not HEX_64.fullmatch(pubkey):
+            raise HTTPException(400, "pubkey must be 64 hex characters")
+        store.ban_key(pubkey)
+        return JSONResponse({"banned": pubkey})
+
+    @admin.delete("/bans/{pubkey}")
+    async def unban(pubkey: str):
+        if not HEX_64.fullmatch(pubkey):
+            raise HTTPException(400, "pubkey must be 64 hex characters")
+        try:
+            store.unban_key(pubkey)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from None
+        return JSONResponse({"unbanned": pubkey})
+
     async def change_visibility(post_id: str, hidden: bool):
         if not store.set_hidden(post_id, hidden):
             raise HTTPException(404, "post not found")
         relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
+
+    async def change_slot_visibility(address: str, hidden: bool):
+        if not store.set_hidden_address(address, hidden):
+            raise HTTPException(404, "profile or event not found")
+        relay.wake()
+
+    @admin.post("/slots/hide")
+    async def hide_slot(address: str):
+        return await change_slot_visibility(address, True)
+
+    @admin.post("/slots/unhide")
+    async def unhide_slot(address: str):
+        return await change_slot_visibility(address, False)
 
     @admin.post("/posts/{post_id}/hide")
     async def hide(post_id: str):
@@ -153,7 +188,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 52, 98],
+        "supported_nips": [1, 5, 11, 40, 52, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,
