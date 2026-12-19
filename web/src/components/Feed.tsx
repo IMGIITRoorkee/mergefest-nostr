@@ -35,6 +35,7 @@ function readHiddenLikes(): Set<string> {
 type Props = {
   relay: Relay;
   handles: Handles;
+  onUnknownAuthor?: () => void;
   currentPubkey?: string | null;
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
@@ -175,6 +176,7 @@ export function Feed(props: Props) {
 function PostList({
   relay,
   handles,
+  onUnknownAuthor,
   currentPubkey,
   canCreateEvents,
   onEditEvent,

@@ -94,6 +94,7 @@ export default function App() {
                 <Feed
                   relay={relay}
                   handles={handles}
+                  onUnknownAuthor={reload}
                   secretKey={secretKey}
                   connected={status === "connected"}
                   currentPubkey={pubkey}
@@ -109,7 +110,7 @@ export default function App() {
         ) : (
           <>
             <Join relay={relay} onReady={rememberKey} />
-            {relay && <Feed relay={relay} handles={handles} />}
+            {relay && <Feed relay={relay} handles={handles} onUnknownAuthor={reload} />}
           </>
         )}
       </main>
