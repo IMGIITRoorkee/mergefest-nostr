@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+﻿import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { finalizeEvent, Relay, verifyEvent } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { Feed } from "../src/components/Feed";
@@ -76,7 +76,7 @@ it.each(["live", "after reconnect"])("refreshes posts when visibility changes %s
   expect(active.closed).toBe(true);
   expect(screen.queryByText("Example")).toBeNull();
   expect(current.subscribe).toHaveBeenCalledTimes(3);
-  expect(current.subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+  expect(current.subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 6, 31922, 31923], limit: 200 });
 });
 
 it("loads the admin queue and signs the hide request for the selected post", async () => {
@@ -334,3 +334,4 @@ it("hides a reported profile by its address, so an edit doesn't break the hide",
     window.location.origin + "/api/admin/slots/hide?address=" + encodeURIComponent(address),
   );
 });
+
