@@ -1,4 +1,4 @@
-"""Filters: how a client says which events it wants (NIP-01, NIP-50).
+"""Filters: how a client says which events it wants (NIP-01).
 
     {"kinds": [1], "authors": ["<pubkey>"], "#t": ["quiz"], "since": 1765000000, "limit": 20}
 
@@ -11,39 +11,21 @@ import sqlite3
 import threading
 from functools import lru_cache
 
+from .events import fits_sqlite, is_int, is_text
+
 _FORWARD_PREFIX = re.compile(r"^(?:fwd|fw|forwarded)\s*:\s*", re.IGNORECASE)
 _NIP50_EXTENSION = re.compile(
     r"(?:^|\s)(?:include|domain|language|sentiment|nsfw):[^\s]+", re.IGNORECASE
 )
 _STOPWORDS = frozenset(
     {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "for",
-        "from",
-        "in",
-        "is",
-        "it",
-        "of",
-        "on",
-        "or",
-        "that",
-        "the",
-        "this",
-        "to",
-        "was",
-        "with",
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is",
+        "it", "of", "on", "or", "that", "the", "this", "to", "was", "with",
     }
 )
 
-# Use SQLite's own FTS5 tokenizers in memory so matches_search() and events_fts agree
-# identically on Unicode word boundaries, diacritics, and Porter stemming.
+# Use SQLite's tokenizers so live matching and the stored FTS index share word boundaries,
+# Unicode handling, and Porter stemming.
 _TOKENIZER_LOCK = threading.Lock()
 _TOKENIZER_DB = sqlite3.connect(":memory:", check_same_thread=False)
 _TOKENIZER_DB.executescript(
@@ -62,7 +44,7 @@ _TOKENIZER_DB.executescript(
 
 @lru_cache(maxsize=2048)
 def fts_tokens(text: str, *, stem: bool = True) -> tuple[str, ...]:
-    """Tokenize text using the exact FTS5 tokenizer used by Store."""
+    """Tokenize text using the same FTS5 tokenizers as the stored search index."""
     table = "stem_tok" if stem else "raw_tok"
     vocab = "stem_tok_v" if stem else "raw_tok_v"
     with _TOKENIZER_LOCK:
@@ -80,8 +62,7 @@ def normalize_search_text(text: str) -> str:
         if updated == cleaned:
             break
         cleaned = updated
-    cleaned = _NIP50_EXTENSION.sub(" ", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    return re.sub(r"\s+", " ", _NIP50_EXTENSION.sub(" ", cleaned)).strip()
 
 
 def search_tokens(text: str) -> list[str]:
@@ -89,12 +70,8 @@ def search_tokens(text: str) -> list[str]:
     normalized = normalize_search_text(text)
     if not normalized:
         return []
-    raw_words = fts_tokens(normalized, stem=False)
-    meaningful = [word for word in raw_words if word not in _STOPWORDS]
-    if not meaningful:
-        return []
-    stemmed = fts_tokens(" ".join(meaningful), stem=True)
-    return list(dict.fromkeys(stemmed))
+    words = [word for word in fts_tokens(normalized, stem=False) if word not in _STOPWORDS]
+    return list(dict.fromkeys(fts_tokens(" ".join(words), stem=True))) if words else []
 
 
 def required_search_hits(token_count: int) -> int:
@@ -116,9 +93,7 @@ def matches_search(query: str, content: str) -> bool:
     if not tokens:
         return False
     content_tokens = set(fts_tokens(content, stem=True))
-    if not content_tokens:
-        return False
-    hits = sum(1 for token in tokens if token in content_tokens)
+    hits = sum(token in content_tokens for token in tokens)
     return hits >= required_search_hits(len(tokens))
 
 
@@ -128,19 +103,23 @@ def check_filter(filter_: object) -> str | None:
         return "each filter must be an object"
     for key, value in filter_.items():
         if key in ("ids", "authors"):
-            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            if not isinstance(value, list) or not all(is_text(v) for v in value):
                 return f"{key} must be a list of strings"
         elif key == "kinds":
-            if not isinstance(value, list) or not all(_is_int(v) for v in value):
+            if not isinstance(value, list) or not all(is_int(v) for v in value):
                 return "kinds must be a list of numbers"
+            if not all(fits_sqlite(v) for v in value):
+                return "kinds has a number that is too big"
         elif key in ("since", "until", "limit"):
-            if not _is_int(value) or value < 0:
+            if not is_int(value) or value < 0:
                 return f"{key} must be a number of 0 or more"
+            if not fits_sqlite(value):
+                return f"{key} is too big"
         elif key == "search":
-            if not isinstance(value, str):
+            if not is_text(value):
                 return "search must be a string"
         elif _is_tag_key(key):
-            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            if not isinstance(value, list) or not all(is_text(v) for v in value):
                 return f"{key} must be a list of strings"
         else:
             return f"unknown filter field: {key}"
@@ -173,10 +152,10 @@ def matches_any(filters: list[dict], event: dict) -> bool:
     return any(matches(f, event) for f in filters)
 
 
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def is_tag_letter(name: str) -> bool:
+    return len(name) == 1 and name.isascii() and name.isalpha()
 
 
 def _is_tag_key(key: str) -> bool:
     # Tag filters are "#" plus a single letter, like "#e", "#p" or "#t".
-    return len(key) == 2 and key[0] == "#" and key[1].isalpha()
+    return key.startswith("#") and is_tag_letter(key[1:])

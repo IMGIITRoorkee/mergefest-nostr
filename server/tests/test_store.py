@@ -63,6 +63,30 @@ def test_regular_events_keep_both_versions(store, new_key, kind):
     assert store.query([{}], 10) == events
 
 
+def test_search_threshold_is_applied_before_limit(store, new_key):
+    key = new_key()
+    weak = sign_event(key, 1, ("alpha " * 40) + "noise", created_at=2000)
+    strong = sign_event(key, 1, "alpha beta gamma", created_at=1000)
+    store.add_event(weak)
+    store.add_event(strong)
+    for i in range(30):
+        event = sign_event(new_key(), 2, f"beta gamma delta common{i}", created_at=3000 + i)
+        store.add_event(event)
+
+    fts_query = '"alpha" OR "beta" OR "gamma" OR "delta"'
+    best_raw_match = store.db.execute(
+        "SELECT events.id FROM events "
+        "JOIN events_fts ON events.id = events_fts.id "
+        "WHERE events_fts MATCH ? ORDER BY bm25(events_fts) ASC LIMIT 1",
+        (fts_query,),
+    ).fetchone()[0]
+    # Without the threshold in SQL, weak consumes limit=1 before Python can reject it.
+    assert best_raw_match == weak["id"]
+    assert store.query(
+        [{"kinds": [1], "search": "alpha beta gamma delta", "limit": 1}], 10
+    ) == [strong]
+
+
 @pytest.mark.parametrize("kind", [0, 3, 30000])
 def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
     path = str(tmp_path / "old.db")
@@ -89,6 +113,24 @@ def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
     assert not store.add_event(old)
     assert store.query([{}], 10) == [new, note]
     store.close()
+
+
+def test_expired_events_do_not_use_up_limit(tmp_path, new_key):
+    current = 2000
+    store = Store(str(tmp_path / "exp.db"), now=lambda: current)
+    try:
+        key = new_key()
+        valid = [sign_event(key, 1, f"valid {i}", created_at=1000 + i) for i in range(5)]
+        expired = [
+            sign_event(key, 1, f"expired {i}", [["expiration", "1999"]], created_at=1005 + i)
+            for i in range(5)
+        ]
+        for event in valid + expired:
+            store.add_event(event)
+
+        assert store.query([{"limit": 5}], 10) == list(reversed(valid))
+    finally:
+        store.close()
 
 
 # --- The feed, for running several processes -------------------------------------------------

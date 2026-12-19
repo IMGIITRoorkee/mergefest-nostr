@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chaupal-noticeboard-bridge"
+version = "0.1.0"
+description = "Posts notices from a noticeboard on Chaupal"
+requires-python = ">=3.10"
+# It also imports chaupal, the server in ../../server. That isn't on PyPI, so it can't be
+# listed here: install the server first.
+dependencies = [
+    # For the made-up noticeboard and the tests.
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    # For the bridge. These are the oldest versions the tests pass with.
+    "pydantic>=2.1.1",
+    "websockets>=11.0.3",
+]
+
+[tool.setuptools]
+py-modules = ["bridge", "noticeboard"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+extend = "../../server/pyproject.toml"
