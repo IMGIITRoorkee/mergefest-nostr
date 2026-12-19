@@ -1,4 +1,7 @@
 import json
+import time
+
+import pytest
 
 from chaupal.events import sign_event
 
@@ -139,6 +142,21 @@ def test_bad_filter_closes_the_subscription(client):
         assert receive(ws) == ["CLOSED", "feed", "invalid: kinds must be a list of numbers"]
 
 
+def test_bad_filter_also_closes_an_open_subscription_with_that_id(client, member_key):
+    with client.websocket_connect("/") as reader, client.websocket_connect("/") as writer:
+        send(reader, "REQ", "a", {})
+        assert receive(reader) == ["EOSE", "a"]
+        send(reader, "REQ", "a", {"kinds": "1"})
+        assert receive(reader) == ["CLOSED", "a", "invalid: kinds must be a list of numbers"]
+
+        send(writer, "EVENT", sign_event(member_key, 1, "anyone there?"))
+        receive(writer)
+
+        # If the old "a" were still open, the event would arrive before this EOSE.
+        send(reader, "REQ", "check", {"kinds": [99]})
+        assert receive(reader) == ["EOSE", "check"]
+
+
 def test_messages_that_make_no_sense(client):
     with client.websocket_connect("/") as ws:
         ws.send_text("hello")
@@ -247,3 +265,86 @@ def test_hidden_post_survives_restart_and_republish(settings, store, member_key)
             assert receive(ws) == ["EVENT", "restored", post]
     finally:
         restarted.state.store.close()
+
+
+def freeze_time(monkeypatch, client, fn):
+    monkeypatch.setattr(time, "time", fn)
+    monkeypatch.setattr(client.app.state.relay, "now", fn)
+    monkeypatch.setattr(client.app.state.store, "now", fn)
+
+
+def test_supported_nips_includes_40(client):
+    response = client.get("/", headers={"Accept": "application/nostr+json"})
+    assert 40 in response.json()["supported_nips"]
+
+
+def test_expired_event_is_refused_on_arrival(client, member_key, store, monkeypatch):
+    freeze_time(monkeypatch, client, lambda: 2000)
+    event = sign_event(member_key, 1, "old notice", [["expiration", "2000"]], created_at=1900)
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", event)
+        ok = receive(ws)
+        assert ok[:3] == ["OK", event["id"], False]
+        assert ok[3].startswith("invalid:")
+    assert not store.has_event(event["id"])
+
+
+def test_event_stops_being_returned_after_it_expires(client, member_key, monkeypatch):
+    current = 2000
+    freeze_time(monkeypatch, client, lambda: current)
+    event = sign_event(member_key, 1, "mess closes at 9", [["expiration", "2010"]], created_at=2000)
+
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", event)
+        assert receive(ws) == ["OK", event["id"], True, ""]
+
+        send(ws, "REQ", "feed", {})
+        assert receive(ws) == ["EVENT", "feed", event]
+        assert receive(ws) == ["EOSE", "feed"]
+
+        current = 2010
+        send(ws, "REQ", "feed-after", {})
+        assert receive(ws) == ["EOSE", "feed-after"]
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        ["expiration", "soon"],
+        ["expiration"],
+        ["expiration", "-10"],
+        ["expiration", "9" * 5000],
+    ],
+)
+def test_invalid_or_past_expiration_tags_are_refused_without_crashing(
+    client, member_key, monkeypatch, tag
+):
+    freeze_time(monkeypatch, client, lambda: 2000)
+    bad = sign_event(member_key, 1, "odd", [tag], created_at=2000)
+    good = sign_event(member_key, 1, "still works", created_at=2000)
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", bad)
+        ok = receive(ws)
+        assert ok[:3] == ["OK", bad["id"], False]
+        assert ok[3].startswith("invalid:")
+
+        # The connection stays alive for the next message.
+        send(ws, "EVENT", good)
+        assert receive(ws) == ["OK", good["id"], True, ""]
+
+
+def test_huge_expiration_timestamp_is_accepted(client, member_key, monkeypatch):
+    freeze_time(monkeypatch, client, lambda: 2000)
+    event = sign_event(
+        member_key,
+        1,
+        "far future",
+        [["expiration", "99999999999999999999"]],
+        created_at=2000,
+    )
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", event)
+        assert receive(ws) == ["OK", event["id"], True, ""]
+        send(ws, "REQ", "feed", {})
+        assert receive(ws) == ["EVENT", "feed", event]
+        assert receive(ws) == ["EOSE", "feed"]

@@ -234,3 +234,25 @@ def test_disconnect_does_not_free_a_running_count(client, store, monkeypatch):
             assert other.receive_json() == ["EOSE", "ok"]
     finally:
         resume.set()
+
+
+def test_count_and_req_skip_expired_matches_before_limit(store):
+    now = 50
+    store.now = lambda: now
+    valid = note(1, [["t", "quiz"]])
+    expiring = note(2, [["t", "quiz"], ["expiration", "51"], ["expiration", "100"]])
+    for event in (valid, expiring):
+        store.add_event(event)
+    # Before expiry, the limited filter and the ID filter match different events.
+    filters = [{"#t": ["quiz"], "limit": 1}, {"ids": [valid["id"]]}]
+    assert store.count(filters) == len(store.query(filters, 10)) == 2
+    now = 51
+    assert store.query(filters[:1], 10) == [valid]
+    assert store.count(filters) == len(store.query(filters, 10)) == 1
+    assert store.count([{"ids": [expiring["id"]]}]) == 0
+
+
+def test_count_accepts_huge_expiration_and_ignores_malformed_legacy_tag(store):
+    for i, value in enumerate(["99999999999999999999", "invalid", "-1"]):
+        store.add_event(note(i, [["expiration", value]]))
+    assert store.count([{}]) == len(store.query([{}], 10)) == 2

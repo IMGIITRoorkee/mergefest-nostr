@@ -15,6 +15,7 @@ from . import __version__
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
+from .events import HEX_64
 from .relay import Relay
 from .store import Store
 
@@ -104,7 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
         handle = body.get("handle") if isinstance(body, dict) else None
         if not isinstance(handle, str):
@@ -128,6 +129,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @admin.get("/reports")
     async def reports():
         return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
+
+    @admin.get("/bans")
+    async def bans():
+        return JSONResponse(store.banned(), headers={"Cache-Control": "no-store"})
+
+    @admin.post("/bans/{pubkey}")
+    async def ban(pubkey: str):
+        if not HEX_64.fullmatch(pubkey):
+            raise HTTPException(400, "pubkey must be 64 hex characters")
+        store.ban_key(pubkey)
+        return JSONResponse({"banned": pubkey})
+
+    @admin.delete("/bans/{pubkey}")
+    async def unban(pubkey: str):
+        if not HEX_64.fullmatch(pubkey):
+            raise HTTPException(400, "pubkey must be 64 hex characters")
+        try:
+            store.unban_key(pubkey)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from None
+        return JSONResponse({"unbanned": pubkey})
 
     async def change_visibility(post_id: str, hidden: bool):
         if not store.set_hidden(post_id, hidden):
@@ -153,7 +175,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 45, 52, 98],
+        "supported_nips": [1, 5, 11, 40, 45, 52, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,
