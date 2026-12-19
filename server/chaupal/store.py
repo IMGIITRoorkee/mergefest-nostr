@@ -48,6 +48,19 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS reserved_handles (
     handle TEXT PRIMARY KEY NOT NULL
 );
+-- Posts signed for a future created_at (issue #46). A row exists only while its post waits:
+-- release_due() moves it into events and the feed in one transaction, and cancelling deletes
+-- it. Only its author's own API calls read this table, so a waiting post stays private.
+CREATE TABLE IF NOT EXISTS scheduled_events (
+    id TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL,
+    -- The signed event's created_at is also the scheduled release time.
+    created_at INTEGER NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    raw TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_events (created_at);
+CREATE INDEX IF NOT EXISTS scheduled_author ON scheduled_events (pubkey);
 
 -- Each row is either a new event to send to subscribers, or a new visibility version after
 -- a post was hidden or unhidden. Rows are deleted after a few minutes.
@@ -227,40 +240,51 @@ class Store:
 
         New events also go in the feed, so every process sends them to its subscribers.
         Ephemeral events (20000 to 29999) only go in the feed, and reports never do.
+        If a caller already has a transaction, this method joins it. The scheduler calls
+        _add_event_in_transaction() directly to make that behavior explicit.
         """
+        if self.db.in_transaction:
+            if self.is_scheduled(event["id"]):
+                return False
+            return self._add_event_in_transaction(event)
         with self.db:
             # Take the write lock now, so the feed's order is the order events were saved in.
             self.db.execute("BEGIN IMMEDIATE")
-            if 20000 <= event["kind"] < 30000:
-                self._add_to_feed(event=event)
-                return True
-            key = _replacement_key(event)
-            cursor = self.db.execute(
-                """
-                INSERT OR IGNORE INTO events
-                    (id, pubkey, created_at, kind, raw, replacement_key, expires_at)
-                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key, :expires_at)
-                ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
-                DO UPDATE SET id = excluded.id, created_at = excluded.created_at,
-                              raw = excluded.raw, expires_at = excluded.expires_at
-                WHERE excluded.created_at > events.created_at
-                   OR (excluded.created_at = events.created_at AND excluded.id < events.id)
-                """,
-                {
-                    **event,
-                    "raw": json.dumps(event, ensure_ascii=False),
-                    "key": key,
-                    "expires_at": _expires_at(event),
-                },
-            )
-            if not cursor.rowcount:
+            if self.is_scheduled(event["id"]):
                 return False
-            if key is not None:
-                # ON UPDATE moved the previous version's tags to the new ID.
-                self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
-            if event["kind"] != REPORT_KIND:
-                self._insert_tags(event)
-                self._add_to_feed(event=event)
+            return self._add_event_in_transaction(event)
+
+    def _add_event_in_transaction(self, event: dict) -> bool:
+        if 20000 <= event["kind"] < 30000:
+            self._add_to_feed(event=event)
+            return True
+        key = _replacement_key(event)
+        cursor = self.db.execute(
+            """
+            INSERT OR IGNORE INTO events
+                (id, pubkey, created_at, kind, raw, replacement_key, expires_at)
+            VALUES (:id, :pubkey, :created_at, :kind, :raw, :key, :expires_at)
+            ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
+            DO UPDATE SET id = excluded.id, created_at = excluded.created_at,
+                          raw = excluded.raw, expires_at = excluded.expires_at
+            WHERE excluded.created_at > events.created_at
+               OR (excluded.created_at = events.created_at AND excluded.id < events.id)
+            """,
+            {
+                **event,
+                "raw": json.dumps(event, ensure_ascii=False),
+                "key": key,
+                "expires_at": _expires_at(event),
+            },
+        )
+        if not cursor.rowcount:
+            return False
+        if key is not None:
+            # ON UPDATE cascades the previous version's tags to the replacement ID.
+            self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
+        if event["kind"] != REPORT_KIND:
+            self._insert_tags(event)
+            self._add_to_feed(event=event)
         return True
 
     # -------------------------------------------------------------------- feed
@@ -327,6 +351,128 @@ class Store:
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
+
+    def is_scheduled(self, event_id: str) -> bool:
+        row = self.db.execute("SELECT 1 FROM scheduled_events WHERE id = ?", (event_id,)).fetchone()
+        return row is not None
+
+    # --------------------------------------------------------- scheduled posts
+
+    def schedule_event(
+        self,
+        event: dict,
+        now: int,
+        max_pending: int,
+        supersedes: str | None = None,
+    ) -> bool:
+        """Keep a signed post until its signed created_at. Return False if it is waiting.
+
+        `supersedes` names one of the author's waiting posts to drop in the same transaction,
+        which is how a scheduled post is edited: a signed post can't change, so the edit is a
+        new post and the old one never goes out. Raises ValueError if it can't be kept.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(
+                "SELECT 1 FROM scheduled_events WHERE id = ?", (event["id"],)
+            ).fetchone():
+                return False
+            if self.has_event(event["id"]):
+                raise ValueError("this post has already been published")
+            if supersedes is not None:
+                replaced = self.db.execute(
+                    "DELETE FROM scheduled_events WHERE id = ? AND pubkey = ?",
+                    (supersedes, event["pubkey"]),
+                )
+                if replaced.rowcount != 1:
+                    raise ValueError("the post being replaced is no longer scheduled")
+            waiting = self.db.execute(
+                "SELECT count(*) FROM scheduled_events WHERE pubkey = ?", (event["pubkey"],)
+            ).fetchone()[0]
+            if waiting >= max_pending:
+                raise ValueError(f"you can have at most {max_pending} scheduled posts waiting")
+            self.db.execute(
+                "INSERT INTO scheduled_events"
+                " (id, pubkey, created_at, scheduled_at, raw)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    event["id"],
+                    event["pubkey"],
+                    event["created_at"],
+                    now,
+                    json.dumps(event, ensure_ascii=False),
+                ),
+            )
+            return True
+
+    def scheduled_for_author(self, pubkey: str) -> list[dict]:
+        """The author's waiting posts, soonest first."""
+        return [
+            {
+                "id": row["id"],
+                "scheduled_at": row["scheduled_at"],
+                "event": json.loads(row["raw"]),
+            }
+            for row in self.db.execute(
+                "SELECT id, scheduled_at, raw FROM scheduled_events"
+                " WHERE pubkey = ? ORDER BY created_at, id",
+                (pubkey,),
+            )
+        ]
+
+    def cancel_scheduled(self, event_id: str, pubkey: str) -> str:
+        """Drop a waiting post: "cancelled", "published" if it already went out, or "missing".
+
+        This and release_due() both hold the write lock, so a cancel either lands before the
+        post is released, and it never goes out, or after, and the author is told so.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            cursor = self.db.execute(
+                "DELETE FROM scheduled_events WHERE id = ? AND pubkey = ?", (event_id, pubkey)
+            )
+            if cursor.rowcount:
+                return "cancelled"
+            published = self.db.execute(
+                "SELECT 1 FROM events WHERE id = ? AND pubkey = ?", (event_id, pubkey)
+            ).fetchone()
+            return "published" if published else "missing"
+
+    def release_due(self, now: int, batch: int = 100) -> list[dict]:
+        """Move up to `batch` posts that are due into events and the feed. Return the posts
+        that went out.
+
+        Each post leaves the scheduled table in the same transaction that saves the event and
+        feed row. Dying before the commit leaves it waiting for the next try; after the commit it
+        is gone from here, so it can't go out twice. A plain read avoids
+        taking the write lock on scheduler passes with no due posts. BEGIN IMMEDIATE then makes
+        concurrent processes recheck under the write lock before releasing anything.
+        """
+        if not self.db.execute(
+            "SELECT 1 FROM scheduled_events WHERE created_at <= ? LIMIT 1", (now,)
+        ).fetchone():
+            return []
+
+        released = []
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            rows = self.db.execute(
+                "SELECT id, raw FROM scheduled_events WHERE created_at <= ?"
+                " ORDER BY created_at, id LIMIT ?",
+                (now, batch),
+            ).fetchall()
+            for row in rows:
+                event = json.loads(row["raw"])
+                taken = self.db.execute(
+                    "DELETE FROM scheduled_events WHERE id = ? AND created_at <= ?",
+                    (row["id"], now),
+                )
+                if taken.rowcount != 1:
+                    continue
+                # Only members can post. Someone who left since scheduling loses the post.
+                if self.member(event["pubkey"]) and self._add_event_in_transaction(event):
+                    released.append(event)
+        return released
 
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters, newest first."""

@@ -304,7 +304,12 @@ class Relay:
         if not is_text(event_id) or len(event_id) > 64:
             event_id = ""
 
-        problem = check_event(event, self.settings.max_future_seconds)
+        # A scheduled event may be signed beyond the normal relay future window. Validate its
+        # signature and shape first, then keep it private if its id is still queued.
+        problem = check_event(
+            event,
+            max(self.settings.max_future_seconds, self.settings.scheduled_max_horizon_seconds),
+        )
         if problem:
             client.answer("OK", event_id, False, f"invalid: {problem}")
             return
@@ -323,6 +328,13 @@ class Relay:
         if not member:
             client.answer("OK", event_id, False, "restricted: only members can post here")
             return
+        if self.store.is_scheduled(event_id):
+            client.answer("OK", event_id, False, "scheduled: private until its release time")
+            return
+        problem = check_event(event, self.settings.max_future_seconds)
+        if problem:
+            client.answer("OK", event_id, False, f"invalid: {problem}")
+            return
         if event["kind"] in CALENDAR_KINDS and member["role"] not in (
             "club",
             "bhawan",
@@ -336,7 +348,9 @@ class Relay:
             )
             return
         if not self.store.add_event(event):
-            if self.store.has_event(event_id):
+            if self.store.is_scheduled(event_id):
+                client.answer("OK", event_id, False, "scheduled: private until its release time")
+            elif self.store.has_event(event_id):
                 client.answer("OK", event_id, True, "duplicate: already have this event")
             else:
                 client.answer("OK", event_id, False, "invalid: event has been superseded")

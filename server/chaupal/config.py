@@ -42,6 +42,10 @@ class Settings:
     max_future_seconds: int = 15 * 60
     # A client with more new events than this waiting to be sent is disconnected.
     max_queue: int = 256
+    # A scheduled post may be set to go out at most this far ahead.
+    scheduled_max_horizon_seconds: int = 30 * 24 * 60 * 60
+    # The most scheduled posts one author can have waiting at once.
+    scheduled_max_pending_per_author: int = 50
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
@@ -62,4 +66,10 @@ class Settings:
             max_limit=_positive_int("CHAUPAL_MAX_LIMIT", cls.max_limit),
             max_future_seconds=_positive_int("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds),
             max_queue=_positive_int("CHAUPAL_MAX_QUEUE", cls.max_queue),
+            scheduled_max_horizon_seconds=_positive_int(
+                "CHAUPAL_SCHEDULED_MAX_HORIZON_SECONDS", cls.scheduled_max_horizon_seconds
+            ),
+            scheduled_max_pending_per_author=_positive_int(
+                "CHAUPAL_SCHEDULED_MAX_PENDING", cls.scheduled_max_pending_per_author
+            ),
         )

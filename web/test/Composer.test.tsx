@@ -231,4 +231,31 @@ describe("Composer", () => {
       expect(relay.published).toHaveLength(1);
     });
   });
+
+  it("reuses the signed scheduled event when the server response is interrupted", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("network interrupted"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "saved" }), { status: 201 }));
+    try {
+      render(<Composer relay={relay as unknown as Relay} secretKey={newSecretKey()} connected />);
+      await user.type(screen.getByLabelText("New post"), "Quiz reminder");
+      await user.click(screen.getByLabelText("Schedule this post"));
+      await user.click(screen.getByRole("button", { name: "Schedule post" }));
+      expect(await screen.findByText("network interrupted")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Schedule post" }));
+
+      const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+      expect(secondBody.event.id).toBe(firstBody.event.id);
+      // The signed timestamp itself is the release time.
+      expect(firstBody.event.created_at).toBeGreaterThan(Math.floor(Date.now() / 1000));
+      expect(firstBody).not.toHaveProperty("publish_at");
+      expect(relay.published).toHaveLength(0);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });
