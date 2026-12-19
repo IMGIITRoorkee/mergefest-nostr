@@ -308,6 +308,9 @@ class Relay:
         if problem:
             client.answer("OK", event_id, False, f"invalid: {problem}")
             return
+        if self.store.is_banned(event["pubkey"]):
+            client.answer("OK", event_id, False, "restricted: this key has been banned")
+            return
         exp, exp_problem = parse_expiration(event)
         if exp_problem:
             client.answer("OK", event_id, False, f"invalid: {exp_problem}")
