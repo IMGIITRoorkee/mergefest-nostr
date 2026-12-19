@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
@@ -7,6 +7,7 @@ import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { FollowingFeed } from "./components/FollowingFeed";
 import { Join } from "./components/Join";
+import { PendingPosts } from "./components/PendingPosts";
 import { RelaySettings } from "./components/RelaySettings";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
@@ -14,6 +15,7 @@ import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } 
 import { useAllowedRelays } from "./lib/allowedRelays";
 import { publishToRelays, useMyRelays } from "./lib/myRelays";
 import { RelayPool } from "./lib/pool";
+import { recordPost, usePendingPosts } from "./lib/postStatus";
 import { RELAY_URL, useRelay } from "./lib/relay";
 import { normalizeRelayUrl, readRelays, writeRelays } from "./lib/relayList";
 
@@ -45,8 +47,26 @@ export default function App() {
 
   /** Posts go to all your write relays; this resolves as soon as one of them accepts. */
   function publishPost(event: Event) {
+    if (event.kind === 1) recordPost(event);
     return publishToRelays(pool, myWriteRelays, event);
   }
+
+  // Posts that reached other relays while ours was down. Sent to ours again once it's back.
+  const pending = usePendingPosts(pubkey, OUR_URL);
+  const pendingRef = useRef(pending);
+  useEffect(() => {
+    pendingRef.current = pending;
+  }, [pending]);
+  const { resend } = myRelays;
+  useEffect(() => {
+    if (status !== "connected" || !relay) return;
+    for (const event of pendingRef.current) {
+      publishToRelays(pool, [OUR_URL], event).catch(() => {
+        // Still shown under "Not on the campus relay yet", with Retry.
+      });
+    }
+    resend();
+  }, [status, relay, pool, resend]);
 
   function retry(event: Event, urls: string[]) {
     publishToRelays(pool, urls, event).catch(() => {
@@ -161,6 +181,9 @@ export default function App() {
                         Following
                       </button>
                     </nav>
+                    {view === "campus" && (
+                      <PendingPosts posts={pending} handles={handles} onRetry={retry} />
+                    )}
                     {view === "following" && pubkey ? (
                       <FollowingFeed
                         pool={pool}

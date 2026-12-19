@@ -646,3 +646,15 @@ button.link.report {
   align-items: center;
   gap: 12px;
 }
+
+.pending-posts {
+  margin-bottom: 12px;
+  border-style: dashed;
+}
+
+.pending-title {
+  margin: 0;
+  padding: 10px 16px 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
