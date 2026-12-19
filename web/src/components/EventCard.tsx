@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   buildSingleEventIcs,
   calendarFeedUrl,
@@ -18,6 +18,8 @@ type Props = {
   bookmarkedByMe?: boolean;
   canBookmark?: boolean;
   onBookmark?: (event: CalendarEvent) => Promise<void> | void;
+  /** Extra controls under the card, like Report. */
+  children?: ReactNode;
 };
 
 export function EventCard({
@@ -29,6 +31,7 @@ export function EventCard({
   bookmarkedByMe = false,
   canBookmark = false,
   onBookmark,
+  children,
 }: Props) {
   const [copied, setCopied] = useState(false);
   const [bookmarking, setBookmarking] = useState(false);
@@ -164,6 +167,7 @@ export function EventCard({
             {bookmarkError && <span className="error">{bookmarkError}</span>}
           </div>
         </div>
+        {children}
       </div>
     </article>
   );

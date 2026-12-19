@@ -244,6 +244,8 @@ function PostList({
   const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
+  // The profile events themselves, so a member can report someone's profile.
+  const [profileEvents, setProfileEvents] = useState<Record<string, Event>>({});
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
   const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
   const [loading, setLoading] = useState(true);
@@ -362,6 +364,11 @@ function PostList({
             const old = current[event.pubkey];
             if (old && old.createdAt >= profile.createdAt) return current;
             return { ...current, [event.pubkey]: profile };
+          });
+          setProfileEvents((current) => {
+            const old = current[event.pubkey];
+            if (old && old.created_at >= event.created_at) return current;
+            return { ...current, [event.pubkey]: event };
           });
         } else {
           if (!caughtUp) {
@@ -639,7 +646,19 @@ function PostList({
               canBookmark={canBookmark}
               bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
               onBookmark={toggleCalendarBookmark}
-            />
+            >
+              {secretKey && (
+                <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
+              )}
+              {secretKey && profileEvents[event.pubkey] && (
+                <Report
+                  post={profileEvents[event.pubkey]}
+                  relay={relay}
+                  secretKey={secretKey}
+                  label="Report profile"
+                />
+              )}
+            </EventCard>
           );
         }
         const rows = threads.get(event.id);
@@ -706,6 +725,14 @@ function PostList({
                   </button>
                 )}
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                {secretKey && profileEvents[event.pubkey] && (
+                  <Report
+                    post={profileEvents[event.pubkey]}
+                    relay={relay}
+                    secretKey={secretKey}
+                    label="Report profile"
+                  />
+                )}
               </Post>
             </div>
           );
