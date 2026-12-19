@@ -12,11 +12,12 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
 
-from .events import parse_expiration
-from .filters import matches
 from .handles import lookalike
 
+COUNT_TIMEOUT_SECONDS = 0.25
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 
@@ -104,8 +105,12 @@ def _replacement_key(event: dict) -> str | None:
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.now = now or time.time
-        # Each process runs the relay in one thread, so one connection is enough. Other
+        # The feed and writes share one connection per relay process. Other
         # processes may be writing too, so wait for them instead of failing.
+        # File-backed counts can use independent read-only connections off the relay loop.
+        self.count_uri = (
+            Path(path).resolve().as_uri() + "?mode=ro" if path and path != ":memory:" else None
+        )
         self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
@@ -264,17 +269,34 @@ class Store:
         for filter_ in filters:
             for event in self._query_one(filter_, max_limit):
                 found[event["id"]] = event
-        return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
+        return sorted(found.values(), key=lambda e: (-e["created_at"], e["id"]))
 
-    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
-        # SQL narrows things down by id, author, kind and time. Tag filters ("#t" and so on)
-        # are checked in Python afterwards by matches().
+    def _filter_sql(self, filter_: dict) -> tuple[str, list]:
+        """The same visibility and filter predicates for stored REQ and COUNT."""
         where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
-        params = [REPORT_KIND]
+        # NIP-40 applies before each filter's LIMIT. Like parse_expiration,
+        # use only the first expiration tag and ignore malformed legacy values.
+        where.append("""(
+            instr(events.raw, '"expiration"') = 0 OR COALESCE((
+                SELECT CASE
+                    WHEN stamp <> '' AND stamp NOT GLOB '*[^0-9]*'
+                        THEN CAST(stamp AS INTEGER)
+                    WHEN stamp GLOB '-[0-9]*' AND substr(stamp, 2) NOT GLOB '*[^0-9]*'
+                        THEN CAST(stamp AS INTEGER)
+                END
+                FROM (
+                    SELECT json_extract(value, '$[1]') AS stamp
+                    FROM json_each(events.raw, '$.tags')
+                    WHERE json_extract(value, '$[0]') = 'expiration'
+                    LIMIT 1
+                )
+            ) > ?, 1)
+        )""")
+        params = [REPORT_KIND, self.now()]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
-                    return []
+                    return "0", []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
         if "since" in filter_:
@@ -284,21 +306,64 @@ class Store:
             where.append("created_at <= ?")
             params.append(filter_["until"])
 
-        sql = "SELECT raw FROM events WHERE " + " AND ".join(where)
-        sql += " ORDER BY created_at DESC"
-
-        limit = min(filter_.get("limit", max_limit), max_limit)
-        results = []
-        for row in self.db.execute(sql, params):
-            if len(results) >= limit:
-                break
-            event = json.loads(row["raw"])
-            exp, exp_problem = parse_expiration(event)
-            if exp_problem is None and exp is not None and exp <= self.now():
+        for key, values in filter_.items():
+            if not key.startswith("#"):
                 continue
-            if matches(filter_, event):
-                results.append(event)
-        return results
+            if not values:
+                return "0", []
+            slots = ", ".join("?" for _ in values)
+            where.append(
+                "EXISTS (SELECT 1 FROM json_each(events.raw, '$.tags') AS tag "
+                "WHERE json_extract(tag.value, '$[0]') = ? "
+                f"AND json_extract(tag.value, '$[1]') IN ({slots}))"
+            )
+            params.extend([key[1:], *values])
+        return " AND ".join(where), params
+
+    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
+        where, params = self._filter_sql(filter_)
+        sql = f"SELECT raw FROM events WHERE {where} ORDER BY created_at DESC, id LIMIT ?"
+        params.append(min(filter_.get("limit", max_limit), max_limit))
+        return [json.loads(row["raw"]) for row in self.db.execute(sql, params)]
+
+    def count(self, filters: list[dict]) -> int:
+        """Count distinct visible events without the relay's delivery cap."""
+        if not filters:
+            return 0
+        deadline = time.monotonic() + COUNT_TIMEOUT_SECONDS
+        queries = []
+        params = []
+        for filter_ in filters:
+            where, args = self._filter_sql(filter_)
+            query = f"SELECT id FROM events WHERE {where}"
+            # Apply an explicit per-filter limit before deduplicating overlapping filters.
+            if "limit" in filter_:
+                query = f"SELECT id FROM ({query} ORDER BY created_at DESC, id LIMIT ?)"
+                args.append(filter_["limit"])
+            queries.append(query)
+            params.extend(args)
+        sql = "SELECT count(*) FROM (" + " UNION ".join(queries) + ")"
+
+        if self.count_uri is None:
+            # A private in-memory database cannot be opened from a second connection.
+            return self._run_count(self.db, sql, params, deadline)
+        with closing(sqlite3.connect(self.count_uri, uri=True, timeout=0)) as reader:
+            return self._run_count(reader, sql, params, deadline)
+
+    @staticmethod
+    def _run_count(db: sqlite3.Connection, sql: str, params: list, deadline: float) -> int:
+        try:
+            db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            result = db.execute(sql, params).fetchone()[0]
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            return result
+        except sqlite3.OperationalError as exc:
+            if time.monotonic() >= deadline:
+                raise TimeoutError from exc
+            raise
+        finally:
+            db.set_progress_handler(None, 0)
 
     # --------------------------------------------------------------- moderation
 

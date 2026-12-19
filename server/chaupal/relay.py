@@ -3,10 +3,12 @@
 Client to relay:
     ["EVENT", <event>]                 publish this event
     ["REQ", <sub id>, <filter>, ...]   send me matching events, then keep sending new ones
+    ["COUNT", <query id>, <filter>, ...]   count matching events once (NIP-45)
     ["CLOSE", <sub id>]                stop that subscription
 
 Relay to client:
     ["EVENT", <sub id>, <event>]       an event for one of your subscriptions
+    ["COUNT", <query id>, {"count": n}]   the number of distinct matching events
     ["EOSE", <sub id>]                 those were all the saved events; new ones follow
     ["OK", <event id>, <true|false>, <message>]   whether your EVENT was accepted
     ["CLOSED", <sub id>, <message>]    the relay ended your subscription
@@ -29,9 +31,12 @@ import asyncio
 import json
 import logging
 import math
+import sqlite3
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
+from threading import Lock
 
 from fastapi import WebSocket
 
@@ -47,6 +52,13 @@ FEED_PREFIX = "chaupal-feed:"
 # A client is dropped if sending it one message takes longer than this. It's also how often that is
 # checked, so it can take up to twice as long.
 STUCK_SECONDS = 30
+# Limit SQL work even when a client reads every reply immediately.
+COUNT_BURST = 4
+# Reads are anonymous. Bound both starts and simultaneous jobs across all sockets
+# handled by this relay process, before submitting work to the thread pool.
+COUNT_PROCESS_BURST = 8
+COUNT_CONCURRENCY = 2
+COUNT_WINDOW_SECONDS = 2
 # How long a client that is being dropped gets to take the NOTICE, and then the close.
 GOODBYE_SECONDS = 1
 # How often each process looks for new feed rows from the others, and deletes old ones.
@@ -65,13 +77,18 @@ def to_json(value: object) -> str:
     return text
 
 
+def expire_counts(starts: deque[float], now: float) -> None:
+    while starts and starts[0] <= now - COUNT_WINDOW_SECONDS:
+        starts.popleft()
+
+
 class Client:
     """One connection, and the queue of messages waiting to be sent to it.
 
     Only write() sends, so messages go out in the order they were queued. They come in two sorts:
 
-    - Answers to the client's own messages: OK, NOTICE, CLOSED, EOSE and saved events. These are
-      never a reason to drop it. When `max_queue` of them are waiting, the relay stops working on
+    - Answers to the client's own messages: OK, NOTICE, COUNT, CLOSED, EOSE and saved events. These
+      never cause a drop. When `max_queue` of them are waiting, the relay stops working on
       this client's requests until there is room again (see `room`).
     - Live events, which come whenever somebody posts. They can't wait for room, because that
       would hold up everyone else, so a client with more than `max_queue` waiting is dropped.
@@ -81,6 +98,7 @@ class Client:
     def __init__(self, websocket: WebSocket, max_queue: int):
         self.websocket = websocket
         self.max_queue = max_queue
+        self.count_starts: deque[float] = deque()
         # Subscription id -> the filters it asked for.
         self.subscriptions: dict[str, list[dict]] = {}
         # Subscription id -> the newest feed row its saved events already include.
@@ -181,6 +199,9 @@ class Relay:
         self.settings = settings
         self.now = now or time.time
         self.clients: set[Client] = set()
+        self.count_starts: deque[float] = deque()
+        self.count_lock = Lock()
+        self.active_counts = 0
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
         # One feed reader per event loop, and the event that wakes it early. A server has one
@@ -287,6 +308,8 @@ class Relay:
                 # Let the writers send it before the next one is taken. Without this, a burst
                 # fills every queue before any writer has a turn, and healthy clients are dropped.
                 await asyncio.sleep(0)
+        elif kind == "COUNT":
+            await self.on_count(client, message[1] if len(message) > 1 else "", message[2:])
         elif kind == "REQ" and len(message) >= 3:
             await self.on_req(client, message[1], message[2:])
         elif kind == "CLOSE" and len(message) == 2:
@@ -346,6 +369,70 @@ class Relay:
         # add_event() put the event in the feed, unless it's a report: those are never sent.
         client.answer("OK", event_id, True, "")
         self.wake()
+
+    def reserve_count(self, client: Client) -> bool:
+        with self.count_lock:
+            now = time.monotonic()
+            expire_counts(client.count_starts, now)
+            expire_counts(self.count_starts, now)
+            if (
+                len(client.count_starts) >= COUNT_BURST
+                or len(self.count_starts) >= COUNT_PROCESS_BURST
+                or self.active_counts >= COUNT_CONCURRENCY
+            ):
+                return False
+            client.count_starts.append(now)
+            self.count_starts.append(now)
+            self.active_counts += 1
+            return True
+
+    def release_count(self) -> None:
+        with self.count_lock:
+            self.active_counts -= 1
+
+    async def run_count(self, filters: list) -> int:
+        if self.store.count_uri is None:
+            try:
+                return self.store.count(filters)
+            finally:
+                self.release_count()
+
+        # A disconnect cancels the reader, but cannot stop a running SQLite thread.
+        # Keep its slot until the actual job finishes, even if the reader goes away.
+        loop = asyncio.get_running_loop()
+        try:
+            job = loop.run_in_executor(None, self.store.count, filters)
+        except Exception:
+            self.release_count()
+            raise
+        job.add_done_callback(lambda _: self.release_count())
+        return await asyncio.shield(job)
+
+    async def on_count(self, client: Client, query_id: object, filters: list) -> None:
+        # A count is a one-shot request, independent of live subscriptions.
+        if not is_text(query_id) or not 1 <= len(query_id) <= 64:
+            label = query_id if is_text(query_id) else ""
+            client.answer("CLOSED", label, "invalid: query id must be 1 to 64 characters")
+            return
+        if not filters:
+            client.answer("CLOSED", query_id, "invalid: expected at least one filter")
+            return
+        for filter_ in filters:
+            problem = check_filter(filter_)
+            if problem:
+                client.answer("CLOSED", query_id, f"invalid: {problem}")
+                return
+        if not self.reserve_count(client):
+            client.answer("CLOSED", query_id, "rate-limited: too many counts, try again later")
+            return
+        try:
+            count = await self.run_count(filters)
+        except TimeoutError:
+            client.answer("CLOSED", query_id, "error: count timed out")
+        except (sqlite3.Error, OverflowError, ValueError):
+            client.answer("CLOSED", query_id, "error: could not execute count")
+        else:
+            client.answer("COUNT", query_id, {"count": count})
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
