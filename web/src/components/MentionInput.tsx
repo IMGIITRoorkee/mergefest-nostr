@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { nip19, type Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { mentionQuery } from "../lib/mentions";
-import { parseProfile, type Profile } from "../lib/posts";
+import { useMemberProfiles } from "../lib/memberProfiles";
 
 type Props = Omit<ComponentProps<"textarea">, "value" | "onChange"> & {
   value: string;
@@ -25,23 +25,7 @@ export function MentionInput({ value, onChange, handles, relay, onKeyDown, ...pr
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
-  const [profiles, setProfiles] = useState<Record<string, Profile>>({});
-
-  useEffect(() => {
-    if (!handles?.size) return;
-    const sub = relay.subscribe([{ kinds: [0], authors: [...handles.keys()] }], {
-      onevent(event) {
-        const profile = parseProfile(event);
-        if (!profile) return;
-        setProfiles((current) =>
-          (current[event.pubkey]?.createdAt ?? -1) >= profile.createdAt
-            ? current
-            : { ...current, [event.pubkey]: profile },
-        );
-      },
-    });
-    return () => sub.close();
-  }, [relay, handles]);
+  const profiles = useMemberProfiles(relay, handles);
 
   const query = mentionQuery(value, caret);
   const suggestions =

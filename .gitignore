@@ -12,6 +12,8 @@ build/
 # The relay's database. Run `python -m chaupal.seed` to make your own.
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
 
 # Node
 node_modules/

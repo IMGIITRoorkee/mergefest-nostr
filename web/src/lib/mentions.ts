@@ -56,7 +56,7 @@ export function mentionTags(content: string, existing: string[][] = []): string[
 }
 
 export function mentionQuery(text: string, caret: number) {
-  const match = /(?:^|[\s([{])@([\p{L}\p{M}\p{N}_-]*)$/u.exec(text.slice(0, caret));
+  const match = /(?:^|[\s([{])@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(text.slice(0, caret));
   if (!match) return null;
   const start = caret - match[1].length - 1;
   if (protectedRanges(text).some((range) => start >= range.start && start < range.end)) return null;

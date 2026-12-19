@@ -282,3 +282,66 @@ describe("Mentions feed", () => {
     expect(page.closed).toBe(true);
   });
 });
+
+it("keeps dotted handle suggestions through selection", async () => {
+  const user = userEvent.setup();
+  const relay = new FakeRelay();
+  render(
+    <Composer
+      relay={relay as unknown as Relay}
+      secretKey={newSecretKey()}
+      connected
+      handles={new Map([[department, "maths.dept"]])}
+    />,
+  );
+  await user.type(screen.getByLabelText("New post"), "@maths.");
+  expect(screen.getByRole("option", { name: "@maths.dept" })).toBeInTheDocument();
+  await user.keyboard("{Enter}");
+  expect(screen.getByLabelText("New post")).toHaveValue(
+    `nostr:${nip19.nprofileEncode({ pubkey: department })} `,
+  );
+});
+
+it("loads 1,000 members in bounded shared batches and finds a name in the last batch", async () => {
+  const user = userEvent.setup();
+  const relay = new FakeRelay();
+  const members = new Map(
+    Array.from({ length: 1000 }, (_, i) => [i.toString(16).padStart(64, "0"), `member${i}`]),
+  );
+  const props = {
+    relay: relay as unknown as Relay,
+    secretKey: newSecretKey(),
+    connected: true,
+    handles: members,
+  };
+  const first = render(<Composer {...props} />);
+  const second = render(<Composer {...props} />);
+  expect(relay.subscriptions).toHaveLength(10);
+  const template = note("");
+  for (const sub of relay.subscriptions) {
+    expect(sub.filters[0].authors).toHaveLength(100);
+    expect(sub.filters[0].limit).toBe(100);
+    expect(
+      new TextEncoder().encode(JSON.stringify(["REQ", "profiles", ...sub.filters])).length,
+    ).toBeLessThan(65536);
+    act(() => {
+      for (const key of sub.filters[0].authors!) {
+        sub.onevent({
+          ...template,
+          content: JSON.stringify({
+            name: key === [...members.keys()].at(-1) ? "Campus Astronomy" : "Member",
+          }),
+          kind: 0,
+          pubkey: key,
+        });
+      }
+    });
+  }
+  const box = screen.getAllByLabelText("New post")[1];
+  await user.type(box, "@Astronomy");
+  expect(screen.getByRole("option", { name: "@member999 Campus Astronomy" })).toBeInTheDocument();
+  first.unmount();
+  expect(relay.subscriptions.every((sub) => !sub.closed)).toBe(true);
+  second.unmount();
+  expect(relay.subscriptions.every((sub) => sub.closed)).toBe(true);
+});
