@@ -187,3 +187,44 @@ def test_equal_times_use_lowest_id_before_limit_and_across_filters(store):
         store.add_event(event)
     assert store.query([{"#t": ["common"], "authors": [a["pubkey"]]}], 1) == [a]
     assert store.query([{"ids": [b["id"]]}, {"ids": [a["id"]]}], 2) == [a, b]
+
+
+@pytest.mark.parametrize("extra", [{}, {"authors": ["a" * 64]}, {"#t": ["quiz", "common"]}])
+def test_expired_tag_matches_do_not_consume_limit(store, extra):
+    now = 100
+    store.now = lambda: now
+    older = note(1, [["t", "quiz"]])
+    newest = note(2, [["t", "quiz"], ["t", "common"], ["expiration", "101"]])
+    store.add_event(older)
+    store.add_event(newest)
+    filters = [{"#t": ["quiz"], "limit": 1, **extra}]
+    assert store.query(filters, 10) == [newest]
+    now = 101
+    assert store.query(filters, 10) == [older]
+
+
+def test_expiration_backfill_and_replacement(tmp_path):
+    path = str(tmp_path / "old.db")
+    expiring = note(1, [["t", "quiz"], ["expiration", "50"], ["expiration", "200"]], kind=3)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE events (id TEXT PRIMARY KEY, pubkey, created_at, kind, raw)")
+        db.execute(
+            "INSERT INTO events VALUES (:id, :pubkey, :created_at, :kind, :raw)",
+            {**expiring, "raw": json.dumps(expiring)},
+        )
+    db.close()
+    for _ in range(2):
+        store = Store(path, now=lambda: 50)
+        try:
+            assert store.has_event(expiring["id"])
+            assert store.query([{"#t": ["quiz"]}], 1) == []
+        finally:
+            store.close()
+
+    store = Store(path, now=lambda: 50)
+    try:
+        replacement = note(2, [["t", "quiz"]], kind=3)
+        assert store.add_event(replacement)
+        assert store.query([{"#t": ["quiz"]}], 1) == [replacement]
+    finally:
+        store.close()

@@ -11,7 +11,9 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Callable
 
+from .events import MAX_INT, MIN_INT, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
 
@@ -61,6 +63,15 @@ CREATE TABLE IF NOT EXISTS relay_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- Banned keys: they can't join or post. Their old posts stay until someone hides them.
+CREATE TABLE IF NOT EXISTS banned_keys (
+    pubkey TEXT PRIMARY KEY,
+    handle TEXT NOT NULL,
+    -- The role the key had, so unbanning can say what to restore. Blank if it wasn't a member.
+    role TEXT NOT NULL DEFAULT '',
+    banned_at INTEGER NOT NULL
+);
 """
 
 # How long to wait for another process that is writing, before giving up.
@@ -90,8 +101,16 @@ def _replacement_key(event: dict) -> str | None:
     return None
 
 
+def _expires_at(event: dict) -> int | None:
+    # Keep NIP-40's first-tag and malformed-tag rules. Valid timestamps
+    # can be wider than the integers accepted by the SQLite driver.
+    expiration, _ = parse_expiration(event)
+    return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))
+
+
 class Store:
-    def __init__(self, path: str):
+    def __init__(self, path: str, now: Callable[[], float] | None = None):
+        self.now = now or time.time
         # Each process runs the relay in one thread, so one connection is enough. Other
         # processes may be writing too, so wait for them instead of failing.
         self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, check_same_thread=False)
@@ -102,6 +121,7 @@ class Store:
             self.db.executescript(SCHEMA)
             self._index_replacements()
             self._index_tags()
+            self._backfill_expirations()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -170,6 +190,23 @@ class Store:
             )
             self.db.execute("PRAGMA user_version = 2")
 
+    def _backfill_expirations(self) -> None:
+        # Parse once on upgrade or write, never once per candidate in a tag query.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                return
+            self.db.execute("ALTER TABLE events ADD COLUMN expires_at INTEGER")
+            rows = self.db.execute(
+                """SELECT id, raw FROM events WHERE instr(raw, '"expiration"')"""
+            )
+            for row in rows:
+                self.db.execute(
+                    "UPDATE events SET expires_at = ? WHERE id = ?",
+                    (_expires_at(json.loads(row["raw"])), row["id"]),
+                )
+            self.db.execute("PRAGMA user_version = 3")
+
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
             "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
@@ -200,10 +237,12 @@ class Store:
             key = _replacement_key(event)
             cursor = self.db.execute(
                 """
-                INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw, replacement_key)
-                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key)
+                INSERT OR IGNORE INTO events
+                    (id, pubkey, created_at, kind, raw, replacement_key, expires_at)
+                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key, :expires_at)
                 ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
-                DO UPDATE SET id = excluded.id, created_at = excluded.created_at, raw = excluded.raw
+                DO UPDATE SET id = excluded.id, created_at = excluded.created_at,
+                              raw = excluded.raw, expires_at = excluded.expires_at
                 WHERE excluded.created_at > events.created_at
                    OR (excluded.created_at = events.created_at AND excluded.id < events.id)
                 """,
@@ -211,6 +250,7 @@ class Store:
                     **event,
                     "raw": json.dumps(event, ensure_ascii=False),
                     "key": key,
+                    "expires_at": _expires_at(event),
                 },
             )
             if not cursor.rowcount:
@@ -298,7 +338,9 @@ class Store:
 
     def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
         where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
-        params = [REPORT_KIND]
+        # Expired events must not consume a slot in any branch of the query.
+        where.append("(expires_at IS NULL OR expires_at > ?)")
+        params = [REPORT_KIND, self.now()]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
@@ -444,16 +486,27 @@ class Store:
             # Take the write lock before reading names so a concurrent add or reserve
             # command cannot change the result between the check and the insert.
             self.db.execute("BEGIN IMMEDIATE")
-            if self.member_by_handle(handle):
-                raise ValueError("that handle is taken")
-            if self.member(pubkey):
-                raise ValueError("that key is already a member")
-            if check_protected:
-                self._check_protected_handle(handle)
-            self.db.execute(
-                "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
-                (pubkey, handle, role, int(time.time())),
-            )
+            self._insert_member(pubkey, handle, role, check_protected=check_protected)
+
+    def _insert_member(
+        self, pubkey: str, handle: str, role: str, *, check_protected: bool = False
+    ) -> None:
+        """Insert a member inside a transaction that already holds the write lock.
+
+        Every way of joining goes through here, so a banned key is refused on all of them.
+        """
+        if self.is_banned(pubkey):
+            raise ValueError("this key has been banned")
+        if self.member_by_handle(handle):
+            raise ValueError("that handle is taken")
+        if self.member(pubkey):
+            raise ValueError("that key is already a member")
+        if check_protected:
+            self._check_protected_handle(handle)
+        self.db.execute(
+            "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
+            (pubkey, handle, role, int(time.time())),
+        )
 
     def _check_protected_handle(self, handle: str) -> None:
         rows = self.db.execute(
@@ -462,6 +515,72 @@ class Store:
         )
         if any(lookalike(handle, row["handle"]) for row in rows):
             raise ValueError("that handle is reserved or looks too similar to a protected handle")
+
+    # ------------------------------------------------------------------- bans
+
+    def is_banned(self, pubkey: str) -> bool:
+        row = self.db.execute("SELECT 1 FROM banned_keys WHERE pubkey = ?", (pubkey,)).fetchone()
+        return row is not None
+
+    def banned(self) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT pubkey, handle, role FROM banned_keys ORDER BY banned_at, pubkey"
+        )
+        return [dict(row) for row in rows]
+
+    def ban_member(self, handle: str) -> None:
+        """Ban a member's key: it's removed from the members, and can't join or post again."""
+        check_handle(handle)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT pubkey, role FROM members WHERE handle = ?", (handle,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("no member has that handle")
+            self._ban(row["pubkey"], handle, row["role"])
+
+    def ban_key(self, pubkey: str) -> None:
+        """Ban a key by its public key, e.g. the author of a reported post."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT handle, role FROM members WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if row is None:
+                self._ban(pubkey, "", "")
+            else:
+                self._ban(pubkey, row["handle"], row["role"])
+
+    def _ban(self, pubkey: str, handle: str, role: str) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO banned_keys (pubkey, handle, role, banned_at) "
+            "VALUES (?, ?, ?, ?)",
+            (pubkey, handle, role, int(time.time())),
+        )
+        self.db.execute("DELETE FROM members WHERE pubkey = ?", (pubkey,))
+
+    def unban_handle(self, handle: str) -> str:
+        """Lift a ban. Returns the role the key had, which isn't given back automatically."""
+        check_handle(handle)
+        with self.db:
+            row = self.db.execute(
+                "SELECT role FROM banned_keys WHERE handle = ?", (handle,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("no banned key has that handle")
+            self.db.execute("DELETE FROM banned_keys WHERE handle = ?", (handle,))
+            return row["role"]
+
+    def unban_key(self, pubkey: str) -> str:
+        with self.db:
+            row = self.db.execute(
+                "SELECT role FROM banned_keys WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("that key isn't banned")
+            self.db.execute("DELETE FROM banned_keys WHERE pubkey = ?", (pubkey,))
+            return row["role"]
 
     def remove_member(self, handle: str) -> None:
         check_handle(handle)

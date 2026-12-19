@@ -22,6 +22,7 @@ MIN_INT = -(2**63)
 MAX_INT = 2**63 - 1
 HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 HEX_128 = re.compile(r"^[0-9a-f]{128}$")
+EXPIRATION_INT = re.compile(r"^-?[0-9]+$")
 
 
 def event_id(pubkey: str, created_at: int, kind: int, tags: list, content: str) -> str:
@@ -96,6 +97,19 @@ def check_event(event: object, max_future_seconds: int = 15 * 60) -> str | None:
     if not verify_signature(event["pubkey"], event["id"], event["sig"]):
         return "bad signature"
     return None
+
+
+def parse_expiration(event: dict) -> tuple[int | None, str | None]:
+    """Return (timestamp, None) if an expiration tag is present, or (None, reason) if invalid."""
+    for tag in event["tags"]:
+        if tag and tag[0] == "expiration":
+            if len(tag) < 2 or not EXPIRATION_INT.fullmatch(tag[1]):
+                return None, "expiration must be a whole number"
+            try:
+                return int(tag[1]), None
+            except ValueError:
+                return None, "expiration is out of range"
+    return None, None
 
 
 def verify_signature(pubkey: str, id_: str, sig: str) -> bool:

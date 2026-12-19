@@ -12,6 +12,27 @@ export function Admin({ secretKey, handles, children }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  async function banAuthor(pubkey: string) {
+    const sure = window.confirm(
+      "Ban this person? Their key can't join or post again. Their old posts stay until they're hidden.",
+    );
+    if (!sure) return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await adminRequest(secretKey, "bans/" + pubkey, "POST");
+      if (!response.ok) throw new Error("Couldn’t ban this person.");
+      const queue = await adminRequest(secretKey, "reports");
+      if (!queue.ok) throw new Error("Couldn’t load reports.");
+      setReports(await queue.json());
+    } catch (err) {
+      setReports([]);
+      setError(err instanceof Error ? err.message : "Check your connection and refresh.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   useEffect(() => {
     let active = true;
     adminRequest(secretKey, "reports")
@@ -101,6 +122,9 @@ export function Admin({ secretKey, handles, children }: Props) {
               <span className="muted">{item.hidden ? "Hidden" : "Visible"}</span>
               <button disabled={busy} onClick={() => update(item)}>
                 {item.hidden ? "Unhide" : "Hide"}
+              </button>
+              <button disabled={busy} onClick={() => banAuthor(item.post.pubkey)}>
+                Ban author
               </button>
             </div>
           </Post>
