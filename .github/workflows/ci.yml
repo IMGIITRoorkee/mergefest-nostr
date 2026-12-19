@@ -46,6 +46,15 @@ jobs:
       - name: Run tests
         run: pytest
 
+      - name: Check the noticeboard bridge
+        working-directory: bridges/noticeboard
+        # Install from the bridge's own list, so it still works if the server stops needing something.
+        run: |
+          pip install -e .
+          ruff check .
+          ruff format --check .
+          pytest
+
       - name: Seed data still loads
         run: python -m chaupal.seed --reset
         env:

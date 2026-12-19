@@ -1,6 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Handles } from "../lib/handles";
+import { parseCalendarEvent } from "../lib/events";
+import { shortKey } from "../lib/keys";
+import { parseProfile } from "../lib/posts";
 import { adminRequest, reasons, type Summary } from "../lib/reports";
+import { EventCard } from "./EventCard";
 import { Post } from "./Post";
 
 type Props = { secretKey: Uint8Array; handles: Handles; children: ReactNode };
@@ -50,21 +54,26 @@ export function Admin({ secretKey, handles, children }: Props) {
   async function update(item?: Summary) {
     setBusy(true);
     setError("");
+    let failed = "";
     try {
       if (item) {
         const action = item.hidden ? "unhide" : "hide";
-        const response = await adminRequest(
-          secretKey,
-          "posts/" + item.post.id + "/" + action,
-          "POST",
-        );
-        if (!response.ok) throw new Error("Couldn’t " + action + " this post.");
+        // A profile or calendar event is hidden by its slot, which survives a new version.
+        // A post is hidden by its id. Either can fail if it changed since the list loaded.
+        const path = item.address
+          ? `slots/${action}?address=${encodeURIComponent(item.address)}`
+          : `posts/${item.post.id}/${action}`;
+        const response = await adminRequest(secretKey, path, "POST");
+        if (!response.ok) {
+          failed =
+            "This changed since the list loaded. The list is refreshed, so you can try again.";
+        }
       }
       const response = await adminRequest(secretKey, "reports");
       if (!response.ok) throw new Error("Couldn’t load reports.");
       setReports(await response.json());
+      if (failed) setError(failed);
     } catch (err) {
-      setReports([]);
       setError(err instanceof Error ? err.message : "Check your connection and refresh.");
     } finally {
       setBusy(false);
@@ -108,8 +117,8 @@ export function Admin({ secretKey, handles, children }: Props) {
       {busy && <p role="status">Updating…</p>}
       {!error && !busy && !reports.length && <p className="muted">No reported posts.</p>}
       <div className="feed">
-        {reports.map((item) => (
-          <Post key={item.post.id} event={item.post} handle={handles.get(item.post.pubkey)}>
+        {reports.map((item) => {
+          const actions = (
             <div className="report-actions">
               <strong>
                 {item.reporter_count} {item.reporter_count === 1 ? "reporter" : "reporters"}
@@ -127,8 +136,41 @@ export function Admin({ secretKey, handles, children }: Props) {
                 Ban author
               </button>
             </div>
-          </Post>
-        ))}
+          );
+          const handle = handles.get(item.post.pubkey);
+          if (item.post.kind === 0) {
+            // A profile: show what it says, not its raw JSON.
+            const profile = parseProfile(item.post);
+            return (
+              <article key={item.post.id} className="post">
+                <div className="post-body">
+                  <header className="post-header">
+                    <strong className="post-name">Profile</strong>
+                    <span className="post-handle">
+                      {handle ? `@${handle}` : shortKey(item.post.pubkey)}
+                    </span>
+                  </header>
+                  <p className="post-content">Name: {profile?.name || "(none)"}</p>
+                  {profile?.about && <p className="post-content">{profile.about}</p>}
+                  {actions}
+                </div>
+              </article>
+            );
+          }
+          const calendarEvent = parseCalendarEvent(item.post);
+          if (calendarEvent) {
+            return (
+              <EventCard key={item.post.id} event={calendarEvent} handle={handle}>
+                {actions}
+              </EventCard>
+            );
+          }
+          return (
+            <Post key={item.post.id} event={item.post} handle={handle}>
+              {actions}
+            </Post>
+          );
+        })}
       </div>
     </section>
   );

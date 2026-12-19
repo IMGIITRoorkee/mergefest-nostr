@@ -38,7 +38,7 @@ from fastapi import WebSocket
 
 from .calendar import CALENDAR_KINDS
 from .config import Settings
-from .events import check_event, is_text
+from .events import check_event, is_text, parse_expiration
 from .filters import check_filter, matches_any
 from .store import Store
 
@@ -179,9 +179,10 @@ class Client:
 
 
 class Relay:
-    def __init__(self, store: Store, settings: Settings):
+    def __init__(self, store: Store, settings: Settings, now: Callable[[], float] = time.time):
         self.store = store
         self.settings = settings
+        self.now = now or time.time
         self.clients: set[Client] = set()
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
@@ -316,6 +317,13 @@ class Relay:
         if self.store.is_banned(event["pubkey"]):
             client.answer("OK", event_id, False, "restricted: this key has been banned")
             return
+        exp, exp_problem = parse_expiration(event)
+        if exp_problem:
+            client.answer("OK", event_id, False, f"invalid: {exp_problem}")
+            return
+        if exp is not None and exp <= self.now():
+            client.answer("OK", event_id, False, "invalid: event has expired")
+            return
         # Anyone can read, but only members can post.
         member = self.store.member(event["pubkey"])
         if not member:
@@ -420,7 +428,7 @@ class Relay:
         for event in events:
             await client.room.wait()
             # A moderator may have hidden a result while this waited for room.
-            if event["kind"] != 1 or not self.store.is_hidden(event["id"]):
+            if not self.store.is_event_hidden(event):
                 client.answer("EVENT", sub_id, event)
         await client.room.wait()
         client.finish_load(sub_id)
@@ -499,7 +507,7 @@ class Relay:
 
         This isn't async on purpose: it can't wait for any client, so none can hold up the rest.
         """
-        if event["kind"] == 1 and self.store.is_hidden(event["id"]):
+        if self.store.is_event_hidden(event):
             return
         event_json = to_json(event)
         loop = loop or asyncio.get_running_loop()
