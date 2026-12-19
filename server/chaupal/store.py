@@ -18,6 +18,19 @@ from .filters import is_tag_letter
 from .handles import lookalike
 
 REPORT_KIND = 1984
+REPOST_KIND = 6
+
+
+def repost_target_ids(event: dict) -> list[str]:
+    """Return all event IDs referenced by `e` tags in a repost."""
+    tags = event.get("tags")
+    if not isinstance(tags, list):
+        return []
+    return [
+        tag[1]
+        for tag in tags
+        if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "e" and isinstance(tag[1], str)
+    ]
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 # Profiles (0) and calendar events (31922, 31923) can be replaced by a newer version, so a hide
 # covers the author's slot for them, not one event id.
@@ -381,6 +394,13 @@ class Store:
             # including the one that starts from the tag index.
             "NOT EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
             " AND h.kind = events.kind AND h.key = events.replacement_key)",
+            (
+                f"NOT (kind = {REPOST_KIND} AND EXISTS ("
+                "SELECT 1 FROM json_each(raw, '$.tags') "
+                "WHERE json_extract(value, '$[0]') = 'e' "
+                "AND json_extract(value, '$[1]') IN (SELECT id FROM hidden_posts)"
+                "))"
+            ),
         ]
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
@@ -448,9 +468,11 @@ class Store:
         )
 
     def is_event_hidden(self, event: dict) -> bool:
-        """Whether a moderator hid this post, or the profile or calendar slot it belongs to."""
-        if event["kind"] == 1:
-            return self.is_hidden(event["id"])
+        """Whether a moderator hid this post, repost target, or profile/calendar slot."""
+        if self.is_hidden(event["id"]):
+            return True
+        if event["kind"] == REPOST_KIND:
+            return any(self.is_hidden(target_id) for target_id in repost_target_ids(event))
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
         return False
@@ -461,7 +483,6 @@ class Store:
             (pubkey, kind, key),
         ).fetchone()
         return row is not None
-
     def visibility_version(self) -> str:
         """Changes whenever a post is hidden or unhidden, so the web app knows to reload."""
         return self.db.execute("SELECT value FROM relay_state WHERE key = 'visibility'").fetchone()[
