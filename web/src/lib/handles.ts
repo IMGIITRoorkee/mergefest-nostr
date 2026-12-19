@@ -85,3 +85,29 @@ export function useRoles(relay: Relay | null, version = 0): Roles {
 
   return roles;
 }
+
+export async function fetchReservedHandles(): Promise<string[]> {
+  const response = await fetch("/api/members");
+  if (!response.ok) throw new Error(`members returned ${response.status}`);
+  const body: { reserved?: unknown } = await response.json();
+  if (!Array.isArray(body?.reserved)) return [];
+  return body.reserved.filter((h): h is string => typeof h === "string");
+}
+
+export function useReservedHandles(relay: Relay | null, version = 0): string[] {
+  const [reserved, setReserved] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchReservedHandles()
+      .then((fresh) => {
+        if (!cancelled) setReserved(fresh);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [version, relay]);
+
+  return reserved;
+}

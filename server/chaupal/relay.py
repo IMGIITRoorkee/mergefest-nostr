@@ -335,6 +335,16 @@ class Relay:
                 "restricted: only clubs, bhawans, and departments can post calendar events",
             )
             return
+        if event["kind"] == 0:
+            try:
+                profile = json.loads(event["content"])
+            except (ValueError, TypeError):
+                profile = None
+            if isinstance(profile, dict) and isinstance(profile.get("name"), str):
+                name_problem = self.store.check_profile_name(event["pubkey"], profile["name"])
+                if name_problem:
+                    client.answer("OK", event_id, False, f"restricted: {name_problem}")
+                    return
         if not self.store.add_event(event):
             if self.store.has_event(event_id):
                 client.answer("OK", event_id, True, "duplicate: already have this event")
