@@ -1,4 +1,5 @@
 import json
+import time
 
 from chaupal.events import public_key, sign_event
 
@@ -344,7 +345,70 @@ def test_deletions_survive_a_restart(settings, store, member_key):
 
     reopened = Store(settings.db_path)
     try:
-        assert reopened.is_deleted(post["id"], post["pubkey"])
+        assert reopened.is_deleted(post)
         assert not reopened.add_event(post)
     finally:
         reopened.close()
+
+
+def profile(secret, name, created_at):
+    return sign_event(secret, 0, json.dumps({"name": name}), created_at=created_at)
+
+
+def test_old_version_of_a_deleted_profile_cannot_come_back(client, store, member_key):
+    now = int(time.time())
+    old = profile(member_key, "Meera", now - 200)
+    new = profile(member_key, "Meera M", now - 100)
+    store.add_event(old)
+    store.add_event(new)
+    store.add_event(delete(member_key, new["id"]))
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", old)
+        assert receive(ws) == ["OK", old["id"], False, "blocked: deleted by its author"]
+        send(ws, "REQ", "profiles", {"kinds": [0], "authors": [old["pubkey"]]})
+        assert receive(ws) == ["EOSE", "profiles"]
+
+
+def test_author_can_publish_a_new_version_after_deleting(client, store, member_key):
+    now = int(time.time())
+    first = profile(member_key, "Meera", now - 100)
+    store.add_event(first)
+    store.add_event(delete(member_key, first["id"]))
+    again = profile(member_key, "Meera again", now + 60)
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", again)
+        assert receive(ws) == ["OK", again["id"], True, ""]
+
+
+def test_deletion_before_the_event_still_covers_older_versions(client, store, member_key):
+    now = int(time.time())
+    old = profile(member_key, "Meera", now - 200)
+    new = profile(member_key, "Meera M", now - 100)
+    store.add_event(delete(member_key, new["id"]))
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", new)
+        assert receive(ws) == ["OK", new["id"], False, "blocked: deleted by its author"]
+        send(ws, "EVENT", old)
+        assert receive(ws) == ["OK", old["id"], False, "blocked: deleted by its author"]
+
+
+def test_older_version_saved_before_the_deleted_one_arrives_is_removed(store, member_key):
+    now = int(time.time())
+    old = profile(member_key, "Meera", now - 200)
+    new = profile(member_key, "Meera M", now - 100)
+    store.add_event(delete(member_key, new["id"]))
+    assert store.add_event(old)
+    assert not store.add_event(new)
+    assert not store.has_event(old["id"])
+
+
+def test_deleting_one_calendar_event_leaves_others(store, member_key):
+    now = int(time.time())
+    quiz = sign_event(member_key, 31922, "Quiz", [["d", "quiz"]], now - 100)
+    movie = sign_event(member_key, 31922, "Movie", [["d", "movie"]], now - 100)
+    old_quiz = sign_event(member_key, 31922, "Quiz draft", [["d", "quiz"]], now - 200)
+    store.add_event(quiz)
+    store.add_event(movie)
+    store.add_event(delete(member_key, quiz["id"]))
+    assert not store.add_event(old_quiz)
+    assert store.has_event(movie["id"])

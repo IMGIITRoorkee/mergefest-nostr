@@ -43,6 +43,14 @@ CREATE TABLE IF NOT EXISTS deletions (
     PRIMARY KEY (event_id, pubkey)
 );
 
+CREATE TABLE IF NOT EXISTS deleted_slots (
+    pubkey TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    replacement_key TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (pubkey, kind, replacement_key)
+);
+
 CREATE TABLE IF NOT EXISTS members (
     pubkey TEXT PRIMARY KEY,
     handle TEXT NOT NULL UNIQUE,
@@ -170,7 +178,8 @@ class Store:
                 self._add_to_feed(event=event)
                 return True
             # Its author deleted it (NIP-09). A deletion request itself can't be deleted.
-            if event["kind"] != DELETION_KIND and self.is_deleted(event["id"], event["pubkey"]):
+            if self.is_deleted(event):
+                self._delete_slot(event, event["created_at"])
                 return False
             cursor = self.db.execute(
                 """
@@ -193,11 +202,40 @@ class Store:
                 self._add_to_feed(event=event)
         return cursor.rowcount == 1
 
-    def is_deleted(self, event_id: str, pubkey: str) -> bool:
-        row = self.db.execute(
-            "SELECT 1 FROM deletions WHERE event_id = ? AND pubkey = ?", (event_id, pubkey)
-        ).fetchone()
-        return row is not None
+    def is_deleted(self, event: dict) -> bool:
+        if event["kind"] == DELETION_KIND:
+            return False
+        if self.db.execute(
+            "SELECT 1 FROM deletions WHERE event_id = ? AND pubkey = ?",
+            (event["id"], event["pubkey"]),
+        ).fetchone():
+            return True
+        key = _replacement_key(event)
+        return (
+            key is not None
+            and self.db.execute(
+                "SELECT 1 FROM deleted_slots WHERE pubkey = ? AND kind = ?"
+                " AND replacement_key = ? AND until >= ?",
+                (event["pubkey"], event["kind"], key, event["created_at"]),
+            ).fetchone()
+            is not None
+        )
+
+    def _delete_slot(self, event: dict, until: int) -> None:
+        key = _replacement_key(event)
+        if key is None:
+            return
+        self.db.execute(
+            "INSERT INTO deleted_slots (pubkey, kind, replacement_key, until) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (pubkey, kind, replacement_key)"
+            " DO UPDATE SET until = max(deleted_slots.until, excluded.until)",
+            (event["pubkey"], event["kind"], key, until),
+        )
+        self.db.execute(
+            "DELETE FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?"
+            " AND created_at <= ?",
+            (event["pubkey"], event["kind"], key, until),
+        )
 
     def _apply_deletion(self, request: dict) -> None:
         for tag in request["tags"]:
@@ -207,6 +245,13 @@ class Store:
                 "INSERT OR IGNORE INTO deletions (event_id, pubkey) VALUES (?, ?)",
                 (tag[1], request["pubkey"]),
             )
+            row = self.db.execute(
+                "SELECT raw FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
+                (tag[1], request["pubkey"], DELETION_KIND),
+            ).fetchone()
+            if row:
+                target = json.loads(row["raw"])
+                self._delete_slot(target, max(target["created_at"], request["created_at"]))
             # Deleting a deletion request has no effect (NIP-09).
             self.db.execute(
                 "DELETE FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
