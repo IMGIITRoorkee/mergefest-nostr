@@ -455,9 +455,7 @@ class Store:
         # membership predicates instead of using the tag timestamp lead.
         by_event = "authors" in filter_ or "ids" in filter_
         lead = (
-            tags.pop(0)
-            if tags and not by_event and len(tags[0][1]) <= 16 and not tokens
-            else None
+            tags.pop(0) if tags and not by_event and len(tags[0][1]) <= 16 and not tokens else None
         )
         # tags_lookup can stop at these bounds only on its own timestamp column.
         timestamp = "tagged_at" if lead else "created_at"
@@ -522,10 +520,7 @@ class Store:
             params = [arg for value in values for arg in (letter, value, *params)]
         else:
             sql = f"SELECT raw FROM events WHERE {predicate} ORDER BY created_at DESC, id LIMIT ?"
-        return [
-            (0.0, json.loads(row["raw"]))
-            for row in self.db.execute(sql, [*params, limit])
-        ]
+        return [(0.0, json.loads(row["raw"])) for row in self.db.execute(sql, [*params, limit])]
 
     # --------------------------------------------------------------- moderation
 

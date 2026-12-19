@@ -82,9 +82,9 @@ def test_search_threshold_is_applied_before_limit(store, new_key):
     ).fetchone()[0]
     # Without the threshold in SQL, weak consumes limit=1 before Python can reject it.
     assert best_raw_match == weak["id"]
-    assert store.query(
-        [{"kinds": [1], "search": "alpha beta gamma delta", "limit": 1}], 10
-    ) == [strong]
+    assert store.query([{"kinds": [1], "search": "alpha beta gamma delta", "limit": 1}], 10) == [
+        strong
+    ]
 
 
 @pytest.mark.parametrize("kind", [0, 3, 30000])
