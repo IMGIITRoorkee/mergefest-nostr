@@ -1,4 +1,4 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
@@ -8,6 +8,8 @@ type Props = {
   event: Event;
   children?: React.ReactNode;
   context?: string;
+  repostedByLabel?: string;
+  verified?: boolean;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
@@ -15,6 +17,8 @@ type Props = {
   likedByMe?: boolean;
   canLike?: boolean;
   onLike?: (post: Event) => Promise<void> | void;
+  canRepost?: boolean;
+  onRepost?: (post: Event) => Promise<void> | void;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -35,18 +39,25 @@ export function Post({
   handle,
   children,
   context,
+  repostedByLabel,
+  verified,
   likeCount = 0,
   likedByMe = false,
   canLike = false,
   onLike,
+  canRepost = false,
+  onRepost,
 }: Props) {
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
+  const [reposting, setReposting] = useState(false);
+  const [repostError, setRepostError] = useState("");
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showPicture = picture !== undefined && picture !== failedUrl;
+  const showVerifiedTick = Boolean(handle) && (verified ?? true);
 
   async function handleLike() {
     if (!canLike || liking || !onLike) return;
@@ -61,6 +72,19 @@ export function Post({
     }
   }
 
+  async function handleRepost() {
+    if (!canRepost || reposting || !onRepost) return;
+    setReposting(true);
+    setRepostError("");
+    try {
+      await onRepost(event);
+    } catch (err) {
+      setRepostError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReposting(false);
+    }
+  }
+
   return (
     <article className="post">
       <div className="avatar" aria-hidden="true">
@@ -71,14 +95,17 @@ export function Post({
         )}
       </div>
       <div className="post-body">
+        {repostedByLabel && <div className="repost-context">{repostedByLabel}</div>}
         <header className="post-header">
           <strong className="post-name">{name}</strong>
           {handle ? (
             <span className="post-handle">
               @{handle}
-              <span className="tick" title="Verified member of this relay" aria-label="verified">
-                ✓
-              </span>
+              {showVerifiedTick && (
+                <span className="tick" title="Verified member of this relay" aria-label="verified">
+                  ✓
+                </span>
+              )}
             </span>
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
@@ -103,8 +130,18 @@ export function Post({
             </span>
             <span>{likeCount}</span>
           </button>
+          <button
+            type="button"
+            className="repost-button"
+            aria-label="Repost"
+            disabled={!canRepost || reposting}
+            onClick={handleRepost}
+          >
+            {reposting ? "Reposting…" : "Repost"}
+          </button>
           {children}
           {likeError && <span className="error">{likeError}</span>}
+          {repostError && <span className="error">{repostError}</span>}
         </footer>
       </div>
     </article>

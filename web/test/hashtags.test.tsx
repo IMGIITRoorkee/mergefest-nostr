@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+﻿import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Relay, type Event } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
@@ -82,7 +82,7 @@ describe("tag feed", () => {
     const { subscribe } = renderFeed();
     const [filters, handlers] = subscribe.mock.calls[0];
     expect(filters).toEqual([
-      { kinds: [1, 31922, 31923], limit: 200, "#t": ["quiz"] },
+      { kinds: [1, 6, 31922, 31923], limit: 200, "#t": ["quiz"] },
       { kinds: [0] },
     ]);
     expect(screen.getByRole("heading", { name: "#quiz" })).toBeInTheDocument();
@@ -115,7 +115,8 @@ describe("tag feed", () => {
 
     window.history.back();
     await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(4));
-    expect(subscribe.mock.calls[3][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+    expect(subscribe.mock.calls[3][0][0]).toEqual({ kinds: [1, 6, 31922, 31923], limit: 200 });
     expect(close).toHaveBeenCalledTimes(3);
   });
 });
+

@@ -94,3 +94,119 @@ export function countLikes(
     likedByMe: Boolean(viewerPubkey && likers.has(viewerPubkey)),
   };
 }
+
+export const REPOST_KIND = 6;
+
+export type RepostResolution =
+  | { status: "ok"; original: Event; verified: boolean; source: "embedded" | "relay" }
+  | { status: "hidden"; targetId: string }
+  | { status: "missing"; targetId: string };
+
+export function repostTargetId(event: Event): string | null {
+  return targetPostId(event);
+}
+
+export function parseEmbeddedRepost(repost: Event): Event | null {
+  if (!repost.content || repost.content.trim() === "") return null;
+  try {
+    const parsed = JSON.parse(repost.content) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate = parsed as Event;
+    if (
+      typeof candidate.id !== "string" ||
+      typeof candidate.pubkey !== "string" ||
+      typeof candidate.sig !== "string" ||
+      typeof candidate.kind !== "number" ||
+      typeof candidate.created_at !== "number" ||
+      !Array.isArray(candidate.tags) ||
+      typeof candidate.content !== "string"
+    ) {
+      return null;
+    }
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveRepostTarget(
+  event: Event,
+  lookupById?: (id: string) => Event | undefined,
+): Pick<Event, "id" | "pubkey"> {
+  let current: Event = event;
+  const seen = new Set<string>([current.id]);
+
+  while (current.kind === REPOST_KIND) {
+    const embedded = parseEmbeddedRepost(current);
+    if (embedded && !seen.has(embedded.id)) {
+      seen.add(embedded.id);
+      current = embedded;
+      continue;
+    }
+    const targetId = repostTargetId(current);
+    if (!targetId || seen.has(targetId)) break;
+    const fetched = lookupById?.(targetId);
+    if (!fetched) return { id: targetId, pubkey: current.pubkey };
+    seen.add(fetched.id);
+    current = fetched;
+  }
+
+  return { id: current.id, pubkey: current.pubkey };
+}
+
+export function buildRepostEvent(
+  target: Event,
+  secretKey: Uint8Array,
+  relayUrl?: string,
+  lookupById?: (id: string) => Event | undefined,
+  createdAt = Math.floor(Date.now() / 1000),
+): Event {
+  const rootTarget = resolveRepostTarget(target, lookupById);
+  const rootEvent =
+    rootTarget.id === target.id ? target : lookupById?.(rootTarget.id) ?? target;
+  const eTag = relayUrl ? ["e", rootEvent.id, relayUrl] : ["e", rootEvent.id];
+
+  return finalizeEvent(
+    {
+      kind: REPOST_KIND,
+      created_at: createdAt,
+      tags: [eTag, ["p", rootEvent.pubkey]],
+      content: JSON.stringify(rootEvent),
+    },
+    secretKey,
+  );
+}
+
+export async function resolveRepostEvent(
+  repost: Event,
+  deps: {
+    isHidden: (eventId: string) => boolean | Promise<boolean>;
+    fetchById: (eventId: string) => Promise<Event | null>;
+    verifyEventFn?: (event: Event) => boolean;
+  },
+): Promise<RepostResolution> {
+  const targetId = repostTargetId(repost);
+  if (!targetId) return { status: "missing", targetId: "" };
+
+  if (await deps.isHidden(targetId)) {
+    return { status: "hidden", targetId };
+  }
+
+  const verify = deps.verifyEventFn ?? (() => true);
+  const embedded = parseEmbeddedRepost(repost);
+  if (embedded && embedded.id === targetId && verify(embedded)) {
+    if ((await deps.isHidden(embedded.pubkey)) || (await deps.isHidden(embedded.id))) {
+      return { status: "hidden", targetId };
+    }
+    return { status: "ok", original: embedded, verified: true, source: "embedded" };
+  }
+
+  const fetched = await deps.fetchById(targetId);
+  if (!fetched || !verify(fetched)) {
+    return { status: "missing", targetId };
+  }
+  if (await deps.isHidden(fetched.id)) {
+    return { status: "hidden", targetId };
+  }
+  return { status: "ok", original: fetched, verified: true, source: "relay" };
+}

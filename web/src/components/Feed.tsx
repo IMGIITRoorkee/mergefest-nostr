@@ -1,5 +1,5 @@
-import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
-import type { Event, Filter, Relay } from "nostr-tools";
+﻿import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
+import { verifyEvent, type Event, type Filter, type Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
   CALENDAR_KINDS,
@@ -11,7 +11,17 @@ import {
 import type { Handles } from "../lib/handles";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
-import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import {
+  buildLikeEvent,
+  buildRepostEvent,
+  countLikes,
+  parseProfile,
+  REPOST_KIND,
+  repostTargetId,
+  resolveRepostEvent,
+  type Profile,
+  type RepostResolution,
+} from "../lib/posts";
 import { Composer } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
@@ -43,7 +53,7 @@ type Props = {
 };
 
 const PAGE_SIZE = 200;
-const FEED_KINDS = [1, ...CALENDAR_KINDS];
+const FEED_KINDS = [1, REPOST_KIND, ...CALENDAR_KINDS];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
@@ -191,6 +201,12 @@ function PostList({
   const [profileEvents, setProfileEvents] = useState<Record<string, Event>>({});
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
   const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
+  const [repostResolutions, setRepostResolutions] = useState<Record<string, RepostResolution>>({});
+  const [hiddenTargetIds, setHiddenTargetIds] = useState<Set<string>>(() => new Set());
+  const itemsRef = useRef<Event[]>([]);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [cursor, setCursor] = useState<{ oldest: number; count: number } | null>(null);
@@ -239,7 +255,7 @@ function PostList({
       },
       // An unchanged version keeps the normal incremental catch-up on reconnect.
       onvisibility(version) {
-        if (visibility.current !== null && visibility.current !== version) refresh();
+        if (visibility.current !== null && visibility.current !== version) { setRepostResolutions({}); setHiddenTargetIds(new Set()); refresh(); }
         visibility.current = version;
       },
       onevent(event) {
@@ -392,6 +408,86 @@ function PostList({
     });
   }
 
+  useEffect(() => {
+    let cancelled = false;
+    const reposts = items.filter((item) => item.kind === REPOST_KIND);
+    if (reposts.length === 0) return;
+
+    async function fetchById(eventId: string): Promise<Event | null> {
+      return new Promise((resolve) => {
+        let settled = false;
+        let found: Event | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          sub.close();
+          resolve(found);
+        };
+        const timer = setTimeout(finish, 4000);
+        const sub = relay.subscribe([{ ids: [eventId], limit: 1 }], {
+          onevent(ev) {
+            if (ev.id === eventId) found = ev;
+          },
+          oneose: finish,
+          onclose: finish,
+        });
+      });
+    }
+
+    for (const repost of reposts) {
+      if (repostResolutions[repost.id]) continue;
+      const targetId = repostTargetId(repost);
+      if (targetId && hiddenTargetIds.has(targetId)) {
+        void Promise.resolve().then(() => {
+          if (cancelled) return;
+          setRepostResolutions((prev) =>
+            prev[repost.id]?.status === "hidden"
+              ? prev
+              : { ...prev, [repost.id]: { status: "hidden", targetId } },
+          );
+        });
+        continue;
+      }
+
+      void resolveRepostEvent(repost, {
+        isHidden: (id) => hiddenTargetIds.has(id),
+        fetchById,
+        verifyEventFn: verifyEvent,
+      }).then((resolution) => {
+        if (cancelled) return;
+        setRepostResolutions((prev) =>
+          prev[repost.id] ? prev : { ...prev, [repost.id]: resolution },
+        );
+        if (resolution.status === "hidden" && resolution.targetId) {
+          setHiddenTargetIds((prev) => {
+            if (prev.has(resolution.targetId)) return prev;
+            const next = new Set(prev);
+            next.add(resolution.targetId);
+            return next;
+          });
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [relay, items, repostResolutions, hiddenTargetIds]);
+
+  async function handleRepost(post: Event) {
+    if (!secretKey) return;
+    const byId = new Map(itemsRef.current.map((ev) => [ev.id, ev]));
+    const repostEvent = buildRepostEvent(
+      post,
+      secretKey,
+      relay.url,
+      (id) => byId.get(id),
+    );
+    await relay.publish(repostEvent);
+    setItems((current) => addFeedItem(current, repostEvent));
+  }
+
   async function toggleLike(post: Event) {
     if (!secretKey || !viewerPubkey) return;
     const { likedByMe } = countLikes(Object.values(likesById), post.id, viewerPubkey);
@@ -421,7 +517,70 @@ function PostList({
   return (
     <section className="feed" aria-label="Posts">
       {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
-      {items.flatMap((event) => {
+      {items.flatMap((event, index) => {
+        if (event.kind === REPOST_KIND) {
+          const targetId = repostTargetId(event);
+          if (targetId && hiddenTargetIds.has(targetId)) return [];
+          const resolution = repostResolutions[event.id];
+          if (!resolution) return [];
+          if (resolution.status === "hidden" || resolution.status === "missing") return [];
+
+          // Collapse adjacent duplicates of the same original post.
+          const prev = index > 0 ? items[index - 1] : null;
+          const prevOriginalId =
+            prev?.kind === REPOST_KIND
+              ? (() => {
+                  const res = repostResolutions[prev.id];
+                  return res?.status === "ok" ? res.original.id : repostTargetId(prev);
+                })()
+              : prev?.id;
+          if (prevOriginalId && prevOriginalId === resolution.original.id) return [];
+
+          const original = resolution.original;
+          const reposterName =
+            sanitizeProfile(
+              event.pubkey,
+              profiles[event.pubkey],
+              handles,
+              profiles,
+              roles,
+              reserved,
+            )?.name ||
+            handles.get(event.pubkey) ||
+            shortKey(event.pubkey);
+          const reposterLabel = `@${reposterName} reposted`;
+          const raw = countLikes(allLikes, original.id, viewerPubkey);
+          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${original.id}`));
+          const likedByMe = raw.likedByMe && !hidden;
+          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+
+          return (
+            <div key={`repost:${event.id}:${viewerPubkey ?? ""}`}>
+              <Post
+                event={original}
+                repostedByLabel={reposterLabel}
+                verified={resolution.verified}
+                profile={sanitizeProfile(
+                  original.pubkey,
+                  profiles[original.pubkey],
+                  handles,
+                  profiles,
+                  roles,
+                  reserved,
+                )}
+                handle={handles.get(original.pubkey)}
+                likeCount={likeCount}
+                likedByMe={likedByMe}
+                canLike={Boolean(secretKey)}
+                onLike={toggleLike}
+                canRepost={Boolean(secretKey)}
+                onRepost={handleRepost}
+>
+                {secretKey && <Report post={original} relay={relay} secretKey={secretKey} />}
+              </Post>
+            </div>
+          );
+        }
         const calendarEvent = parseCalendarEvent(event);
         if (calendarEvent) {
           const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
@@ -478,7 +637,9 @@ function PostList({
                 likedByMe={likedByMe}
                 canLike={Boolean(secretKey)}
                 onLike={toggleLike}
-                context={
+                canRepost={Boolean(secretKey)}
+                onRepost={handleRepost}
+context={
                   missing
                     ? "In reply to a post outside this feed"
                     : author
@@ -562,3 +723,6 @@ function Reply({
     </button>
   );
 }
+
+
+
