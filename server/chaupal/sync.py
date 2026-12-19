@@ -88,7 +88,7 @@ class Sync:
             self.skip("message too large")
         elif 20000 <= event["kind"] < 30000:
             self.skip("ephemeral event")
-        elif private != (event["kind"] == REPORT_KIND or self.store.is_hidden(event["id"])):
+        elif private != (event["kind"] == REPORT_KIND or self.store.is_event_hidden(event)):
             self.skip("event does not belong in this channel")
         elif self.store.add_event(event):
             self.received += 1
@@ -104,7 +104,7 @@ class Sync:
         if etag(response.content) != response.headers.get("etag"):
             raise ValueError("incomplete backup snapshot")
         remote = response.json()
-        fields = ("members", "bans", "reserved", "hidden", "private")
+        fields = ("members", "bans", "reserved", "hidden", "hidden_slots", "private")
         if not isinstance(remote, dict) or not all(isinstance(remote.get(k), list) for k in fields):
             raise ValueError("invalid backup snapshot")
         self.store.apply_directory(remote)

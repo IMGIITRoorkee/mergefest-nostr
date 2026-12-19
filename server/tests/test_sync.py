@@ -236,6 +236,41 @@ def test_private_snapshot_hides_reports_unhides_and_removals(
     assert backup.is_hidden(post["id"])
 
 
+@pytest.mark.parametrize("kind", [0, 31922, 31923])
+def test_hide_and_restore_slot_after_first_sync(
+    primary, backup, settings, store, new_key, peer, kind
+):
+    club = new_key()
+    store.add_member(public_key(club), "quizclub", "club")
+    key = "quiz:1" if kind else ""
+    tags = [["d", key]] if kind else []
+    address = f"{kind}:{public_key(club)}:{key}"
+    original = sign_event(club, kind, "original", tags, created_at=1)
+    store.add_event(original)
+    Sync(backup, settings, peer).run(primary)
+    assert backup.query([{}], 10) == [original]
+
+    version = backup.visibility_version()
+    assert store.set_hidden_address(address, True)
+    Sync(backup, settings, peer).run(primary)
+    assert backup.visibility_version() != version
+    assert backup.query([{}], 10) == []
+    assert backup.negentropy_items({}, 10) == []
+
+    version = backup.visibility_version()
+    edited = sign_event(club, kind, "edited", tags, created_at=2)
+    store.add_event(edited)
+    Sync(backup, settings, peer).run(primary)
+    assert backup.has_event(edited["id"])
+    assert backup.query([{}], 10) == []
+    assert backup.visibility_version() == version
+
+    assert store.set_hidden_address(address, False)
+    Sync(backup, settings, peer).run(primary)
+    assert backup.visibility_version() != version
+    assert backup.query([{}], 10) == [edited]
+
+
 def test_backup_report_upload_stays_private(primary, backup, settings, store, member_key, peer):
     post = sign_event(member_key, 1, "reported")
     report = sign_event(member_key, REPORT_KIND, "", [["e", post["id"], "spam"]])
