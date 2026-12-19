@@ -11,7 +11,9 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Callable
 
+from .events import parse_expiration
 from .filters import matches
 from .handles import display_name_problem, lookalike
 
@@ -100,7 +102,8 @@ def _replacement_key(event: dict) -> str | None:
 
 
 class Store:
-    def __init__(self, path: str):
+    def __init__(self, path: str, now: Callable[[], float] | None = None):
+        self.now = now or time.time
         # Each process runs the relay in one thread, so one connection is enough. Other
         # processes may be writing too, so wait for them instead of failing.
         self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, check_same_thread=False)
@@ -290,6 +293,9 @@ class Store:
             if len(results) >= limit:
                 break
             event = json.loads(row["raw"])
+            exp, exp_problem = parse_expiration(event)
+            if exp_problem is None and exp is not None and exp <= self.now():
+                continue
             if matches(filter_, event):
                 results.append(event)
         return results

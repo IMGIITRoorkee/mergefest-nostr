@@ -37,7 +37,7 @@ from fastapi import WebSocket
 
 from .calendar import CALENDAR_KINDS
 from .config import Settings
-from .events import check_event, is_text
+from .events import check_event, is_text, parse_expiration
 from .filters import check_filter, matches_any
 from .store import Store
 
@@ -176,9 +176,10 @@ class Client:
 
 
 class Relay:
-    def __init__(self, store: Store, settings: Settings):
+    def __init__(self, store: Store, settings: Settings, now: Callable[[], float] = time.time):
         self.store = store
         self.settings = settings
+        self.now = now or time.time
         self.clients: set[Client] = set()
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
@@ -309,6 +310,13 @@ class Relay:
             return
         if self.store.is_banned(event["pubkey"]):
             client.answer("OK", event_id, False, "restricted: this key has been banned")
+            return
+        exp, exp_problem = parse_expiration(event)
+        if exp_problem:
+            client.answer("OK", event_id, False, f"invalid: {exp_problem}")
+            return
+        if exp is not None and exp <= self.now():
+            client.answer("OK", event_id, False, "invalid: event has expired")
             return
         # Anyone can read, but only members can post.
         member = self.store.member(event["pubkey"])
