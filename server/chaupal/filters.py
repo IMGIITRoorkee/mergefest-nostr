@@ -65,12 +65,18 @@ def normalize_search_text(text: str) -> str:
     return re.sub(r"\s+", " ", _NIP50_EXTENSION.sub(" ", cleaned)).strip()
 
 
-def search_tokens(text: str) -> list[str]:
-    """Extract deduplicated meaningful stemmed tokens for NIP-50 search."""
+def search_query_tokens(text: str) -> list[str]:
+    """Return raw FTS terms for MATCH; the indexed Porter tokenizer stems them once."""
     normalized = normalize_search_text(text)
     if not normalized:
         return []
     words = [word for word in fts_tokens(normalized, stem=False) if word not in _STOPWORDS]
+    return list(dict.fromkeys(words))
+
+
+def search_tokens(text: str) -> list[str]:
+    """Extract deduplicated meaningful stemmed tokens for NIP-50 overlap counting."""
+    words = search_query_tokens(text)
     return list(dict.fromkeys(fts_tokens(" ".join(words), stem=True))) if words else []
 
 

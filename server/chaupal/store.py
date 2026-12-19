@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 
 from .events import MAX_INT, MIN_INT, parse_expiration
-from .filters import is_tag_letter, required_search_hits, search_tokens
+from .filters import is_tag_letter, required_search_hits, search_query_tokens, search_tokens
 from .handles import lookalike
 
 REPORT_KIND = 1984
@@ -484,7 +484,8 @@ class Store:
 
         has_search = "search" in filter_
         if has_search:
-            fts_query = " OR ".join(f'"{token}"' for token in tokens)
+            raw_tokens = search_query_tokens(filter_["search"])
+            fts_query = " OR ".join(f'"{token}"' for token in raw_tokens)
             placeholders = ", ".join("?" for _ in tokens)
             where.append("events_fts MATCH ?")
             params.append(fts_query)

@@ -426,6 +426,15 @@ def test_nip50_search_ranks_before_limit(client, member_key, store):
         assert receive(ws) == ["EOSE", "top"]
 
 
+def test_nip50_search_stems_query_terms_once(client, member_key, store):
+    post = sign_event(member_key, 1, "The decisiveness of the notice matters.", created_at=2000)
+    store.add_event(post)
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "stemmed", {"kinds": [1], "search": "decisiveness"})
+        assert receive(ws) == ["EVENT", "stemmed", post]
+        assert receive(ws) == ["EOSE", "stemmed"]
+
+
 def test_nip50_search_index_tracks_replacements_deletions_and_hidden_posts(
     client, member_key, store
 ):
