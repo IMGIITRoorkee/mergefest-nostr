@@ -121,6 +121,26 @@ def test_invalid_and_refused_posts_dont_count(client, clock, member_key, new_key
             assert post(ws, member_key, f"post {i}")[0] is True
 
 
+def test_resent_events_dont_count(client, clock, member_key):
+    """A bridge that restarts resends posts the relay already saved (#95)."""
+    saved = [sign_event(member_key, 1, f"post {i}") for i in range(LIMIT)]
+    with client.websocket_connect("/") as ws:
+        for event in saved:
+            send(ws, "EVENT", event)
+            assert receive(ws) == ["OK", event["id"], True, ""]
+
+    clock.now += 60
+    with client.websocket_connect("/") as ws:
+        # Many more resends than the limit: each is told it's a duplicate, none refused.
+        for event in saved * 3:
+            send(ws, "EVENT", event)
+            assert receive(ws) == ["OK", event["id"], True, "duplicate: already have this event"]
+        # And the key's minute is still unused, so new posts go through.
+        for i in range(LIMIT):
+            assert post(ws, member_key, f"new {i}") == (True, "")
+        assert post(ws, member_key, "one too many")[0] is False
+
+
 def test_processes_share_the_key_count(settings):
     # Two stores on one database are what two processes see.
     first, second = Store(settings.db_path), Store(settings.db_path)

@@ -333,6 +333,11 @@ class Relay:
                 "restricted: only clubs, bhawans, and departments can post calendar events",
             )
             return
+        # A resend of a saved event (say, a bridge catching up after a restart) changes
+        # nothing, so it's answered before the limit and doesn't use up a slot.
+        if self.store.has_event(event_id):
+            client.answer("OK", event_id, True, "duplicate: already have this event")
+            return
         problem = self.rate_limit(client, event["pubkey"])
         if problem:
             client.answer("OK", event_id, False, f"rate-limited: {problem}")
