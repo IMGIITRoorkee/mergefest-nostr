@@ -15,10 +15,24 @@ type Props = {
   handle?: string;
   canEdit?: boolean;
   onEdit?: (event: CalendarEvent) => void;
+  bookmarkedByMe?: boolean;
+  canBookmark?: boolean;
+  onBookmark?: (event: CalendarEvent) => Promise<void> | void;
 };
 
-export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
+export function EventCard({
+  event,
+  profile,
+  handle,
+  canEdit,
+  onEdit,
+  bookmarkedByMe = false,
+  canBookmark = false,
+  onBookmark,
+}: Props) {
   const [copied, setCopied] = useState(false);
+  const [bookmarking, setBookmarking] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState("");
   const name = profile?.name || handle || shortKey(event.pubkey);
   const { dateLabel, timeLabel } = formatEventSchedule(event);
   const feedUrl = handle ? calendarFeedUrl(handle) : null;
@@ -44,6 +58,19 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
       window.setTimeout(() => setCopied(false), 2500);
     } catch {
       window.prompt("Copy this calendar feed URL to subscribe:", feedUrl);
+    }
+  }
+
+  async function handleBookmark() {
+    if (!canBookmark || bookmarking || !onBookmark) return;
+    setBookmarking(true);
+    setBookmarkError("");
+    try {
+      await onBookmark(event);
+    } catch (err) {
+      setBookmarkError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBookmarking(false);
     }
   }
 
@@ -98,6 +125,22 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
             <button type="button" className="event-btn" onClick={downloadSingleEvent}>
               Add to calendar
             </button>
+            {canBookmark && (
+              <button
+                type="button"
+                className={`bookmark-button${bookmarkedByMe ? " bookmarked" : ""}`}
+                aria-label={bookmarkedByMe ? "Remove bookmark" : "Bookmark"}
+                title={bookmarkedByMe ? "Remove bookmark" : "Bookmark"}
+                aria-pressed={bookmarkedByMe}
+                disabled={bookmarking}
+                onClick={handleBookmark}
+              >
+                <span className="bookmark-icon" aria-hidden="true">
+                  {bookmarkedByMe ? "★" : "☆"}
+                </span>
+                <span>{bookmarkedByMe ? "Saved" : "Bookmark"}</span>
+              </button>
+            )}
             {feedUrl && (
               <>
                 <button
@@ -118,6 +161,7 @@ export function EventCard({ event, profile, handle, canEdit, onEdit }: Props) {
                 Edit
               </button>
             )}
+            {bookmarkError && <span className="error">{bookmarkError}</span>}
           </div>
         </div>
       </div>
