@@ -62,7 +62,7 @@ export function Post({
   }
 
   return (
-    <article className="post">
+    <article className="post" data-id={event.id}>
       <div className="avatar" aria-hidden="true">
         {showPicture ? (
           <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
