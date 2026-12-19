@@ -19,6 +19,9 @@ from .handles import lookalike
 
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
+# Profiles (0) and calendar events (31922, 31923) can be replaced by a newer version, so a hide
+# covers the author's slot for them, not one event id.
+SLOT_KINDS = (0, 31922, 31923)
 
 ROLES = ("student", "club", "bhawan", "department")
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
@@ -37,6 +40,14 @@ CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
 
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
+
+-- Hidden profiles and calendar events, by the author's slot, so a new version stays hidden.
+CREATE TABLE IF NOT EXISTS hidden_slots (
+    pubkey TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    PRIMARY KEY (pubkey, kind, key)
+);
 
 CREATE TABLE IF NOT EXISTS members (
     pubkey TEXT PRIMARY KEY,
@@ -87,6 +98,32 @@ WAL_RETRY_SECONDS = 0.1
 def check_handle(handle: str) -> None:
     if not HANDLE.fullmatch(handle):
         raise ValueError("handle must be 3 to 30 characters: a-z, 0-9, '.', '_' or '-'")
+
+
+_HEX_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def parse_address(address: str) -> tuple[int, str, str] | None:
+    """Split a NIP-01 address "kind:pubkey:d" for a profile or calendar event.
+
+    Returns None for anything else. Profiles (kind 0) have no d, so their d is ignored and
+    always "". Only ASCII digits count as a kind, since int() rejects some characters that
+    isdigit() accepts.
+    """
+    if not isinstance(address, str):
+        return None
+    parts = address.split(":", 2)
+    if len(parts) != 3:
+        return None
+    kind_text, pubkey, d = parts
+    if not (kind_text.isascii() and kind_text.isdigit()):
+        return None
+    kind = int(kind_text)
+    if kind not in SLOT_KINDS or not _HEX_KEY.fullmatch(pubkey):
+        return None
+    if kind == 0:
+        d = ""
+    return kind, pubkey, d
 
 
 def _replacement_key(event: dict) -> str | None:
@@ -337,7 +374,14 @@ class Store:
         return sorted(found.values(), key=lambda e: (-e["created_at"], e["id"]))
 
     def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
-        where = ["kind != ?", "id NOT IN (SELECT id FROM hidden_posts)"]
+        where = [
+            "kind != ?",
+            "id NOT IN (SELECT id FROM hidden_posts)",
+            # Hidden profiles and calendar events, by slot. Every query path uses this clause,
+            # including the one that starts from the tag index.
+            "NOT EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
+            " AND h.kind = events.kind AND h.key = events.replacement_key)",
+        ]
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
         params = [REPORT_KIND, self.now()]
@@ -403,6 +447,21 @@ class Store:
             is not None
         )
 
+    def is_event_hidden(self, event: dict) -> bool:
+        """Whether a moderator hid this post, or the profile or calendar slot it belongs to."""
+        if event["kind"] == 1:
+            return self.is_hidden(event["id"])
+        if event["kind"] in SLOT_KINDS:
+            return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
+        return False
+
+    def _slot_hidden(self, pubkey: str, kind: int, key: str) -> bool:
+        row = self.db.execute(
+            "SELECT 1 FROM hidden_slots WHERE pubkey = ? AND kind = ? AND key = ?",
+            (pubkey, kind, key),
+        ).fetchone()
+        return row is not None
+
     def visibility_version(self) -> str:
         """Changes whenever a post is hidden or unhidden, so the web app knows to reload."""
         return self.db.execute("SELECT value FROM relay_state WHERE key = 'visibility'").fetchone()[
@@ -410,27 +469,76 @@ class Store:
         ]
 
     def set_hidden(self, post_id: str, hidden: bool) -> bool:
-        """Return False for unknown IDs and events that aren't posts.
+        """Hide or restore a post, or the profile or calendar slot an event belongs to.
 
-        Otherwise the visibility version changes, and the feed tells every process."""
+        Return False for unknown IDs and kinds that can't be hidden. Otherwise the visibility
+        version changes, and the feed tells every process."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT pubkey, kind, replacement_key FROM events WHERE id = ?", (post_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            if row["kind"] == 1:
+                if hidden:
+                    self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
+                else:
+                    self.db.execute("DELETE FROM hidden_posts WHERE id = ?", (post_id,))
+            elif row["kind"] in SLOT_KINDS:
+                slot = (row["pubkey"], row["kind"], row["replacement_key"] or "")
+                if hidden:
+                    self.db.execute("INSERT OR IGNORE INTO hidden_slots VALUES (?, ?, ?)", slot)
+                else:
+                    self.db.execute(
+                        "DELETE FROM hidden_slots WHERE pubkey = ? AND kind = ? AND key = ?", slot
+                    )
+            else:
+                return False
+            version = secrets.token_hex(16)
+            self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
+            self._add_to_feed(visibility=version)
+        return True
+
+    def set_hidden_address(self, address: str, hidden: bool) -> bool:
+        """Hide or restore a profile or calendar slot by its address (kind:pubkey:d).
+
+        Unlike a hide by event id, this still works after the author has published a new
+        version, because the address doesn't change. False if the address isn't a slot kind,
+        or nothing is saved there."""
+        slot = parse_address(address)
+        if slot is None:
+            return False
+        kind, pubkey, d = slot
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if not self.db.execute(
-                "SELECT 1 FROM events WHERE id = ? AND kind = 1", (post_id,)
+                "SELECT 1 FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?",
+                (pubkey, kind, d),
             ).fetchone():
                 return False
             if hidden:
-                self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
+                self.db.execute(
+                    "INSERT OR IGNORE INTO hidden_slots VALUES (?, ?, ?)", (pubkey, kind, d)
+                )
             else:
-                self.db.execute("DELETE FROM hidden_posts WHERE id = ?", (post_id,))
+                self.db.execute(
+                    "DELETE FROM hidden_slots WHERE pubkey = ? AND kind = ? AND key = ?",
+                    (pubkey, kind, d),
+                )
             version = secrets.token_hex(16)
             self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
             self._add_to_feed(visibility=version)
         return True
 
     def reported_posts(self) -> list[dict]:
-        """Newest reports first. Count a reporter once even across different reasons."""
-        posts = {}
+        """Newest reports first. Count a reporter once even across different reasons.
+
+        A report on a post names its id. A report on a profile or calendar event also names
+        its slot with an "a" tag (kind:pubkey:d), so it still counts after the author edits it,
+        and the admin sees the latest version.
+        """
+        targets = {}
         reporters = {}
         reasons = {}
         rows = self.db.execute(
@@ -441,37 +549,71 @@ class Store:
             report = json.loads(row["raw"])
             tags = [tag for tag in report["tags"] if len(tag) >= 2]
             target = next((tag for tag in tags if tag[0] == "e"), None)
+            address = next((tag for tag in tags if tag[0] == "a"), None)
             author = next((tag for tag in tags if tag[0] == "p"), None)
-            if not target or not author:
+            if not author or not (target or address):
                 continue
-            post_id = target[1]
             reason = next(
-                (tag[2] for tag in (target, author) if len(tag) >= 3 and tag[2] in REPORT_TYPES),
+                (
+                    tag[2]
+                    for tag in (target, address, author)
+                    if tag and len(tag) >= 3 and tag[2] in REPORT_TYPES
+                ),
                 None,
             )
             if not reason:
                 continue
-            if post_id not in posts:
-                post = self.db.execute(
-                    "SELECT raw FROM events WHERE id = ? AND kind = 1", (post_id,)
-                ).fetchone()
-                if not post:
-                    continue
-                posts[post_id] = json.loads(post["raw"])
-            if posts[post_id]["pubkey"] != author[1]:
+            found = self._report_target(target, address)
+            if found is None:
                 continue
-            reporters.setdefault(post_id, set()).add(report["pubkey"])
-            reasons.setdefault(post_id, set()).add(reason)
+            key, event = found
+            if event["pubkey"] != author[1]:
+                continue
+            targets[key] = event
+            reporters.setdefault(key, set()).add(report["pubkey"])
+            reasons.setdefault(key, set()).add(reason)
 
         return [
             {
-                "post": posts[post_id],
-                "hidden": self.is_hidden(post_id),
+                "post": targets[key],
+                "hidden": self.is_event_hidden(targets[key]),
                 "reporter_count": len(keys),
-                "reasons": sorted(reasons[post_id]),
+                "reasons": sorted(reasons[key]),
+                # Profiles and calendar events are hidden by this address, so a hide still
+                # works after the author publishes a new version.
+                **({"address": f"{key[2]}:{key[1]}:{key[3]}"} if key[0] == "slot" else {}),
             }
-            for post_id, keys in reporters.items()
+            for key, keys in reporters.items()
         ]
+
+    def _report_target(self, target, address) -> tuple[tuple, dict] | None:
+        """The reported event, as it is now, and a key that's the same for every version.
+
+        A report names its slot with an "a" tag. A bad address is ignored, so it can't stop the
+        rest of the queue from loading, and the report falls back to its "e" tag if it has one.
+        """
+        slot = parse_address(address[1]) if address else None
+        if slot:
+            kind, pubkey, d = slot
+            row = self.db.execute(
+                "SELECT raw FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?",
+                (pubkey, kind, d),
+            ).fetchone()
+            if row:
+                return ("slot", pubkey, kind, d), json.loads(row["raw"])
+        if target:
+            kinds = (1, *SLOT_KINDS)
+            placeholders = ", ".join("?" for _ in kinds)
+            row = self.db.execute(
+                f"SELECT raw FROM events WHERE id = ? AND kind IN ({placeholders})",
+                (target[1], *kinds),
+            ).fetchone()
+            if row:
+                event = json.loads(row["raw"])
+                if event["kind"] == 1:
+                    return ("post", event["id"]), event
+                return ("slot", event["pubkey"], event["kind"], _replacement_key(event)), event
+        return None
 
     # ----------------------------------------------------------------- members
 

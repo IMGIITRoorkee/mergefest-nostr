@@ -153,3 +153,184 @@ it("doesn't ban anyone if the admin says no", async () => {
   expect(request).toHaveBeenCalledTimes(2);
   confirm.mockRestore();
 });
+
+it("names the slot when reporting a profile or a calendar event, but not a post", () => {
+  const author = newSecretKey();
+  const profileEvent = finalizeEvent(
+    { kind: 0, content: JSON.stringify({ name: "Rude Name" }), tags: [], created_at: 1 },
+    author,
+  );
+  expect(signReport(profileEvent, "profanity", newSecretKey()).tags).toEqual([
+    ["e", profileEvent.id, "profanity"],
+    ["a", `0:${profileEvent.pubkey}:`],
+    ["p", profileEvent.pubkey],
+  ]);
+  const calendar = finalizeEvent(
+    {
+      kind: 31923,
+      content: "",
+      tags: [
+        ["d", "quiz-1"],
+        ["title", "Quiz"],
+        ["start", "1765000000"],
+      ],
+      created_at: 1,
+    },
+    author,
+  );
+  expect(signReport(calendar, "spam", newSecretKey()).tags).toContainEqual([
+    "a",
+    `31923:${calendar.pubkey}:quiz-1`,
+  ]);
+  expect(signReport(post, "spam", newSecretKey()).tags.some((tag) => tag[0] === "a")).toBe(false);
+});
+
+it("lets members report a profile from a post and a calendar event from its card", () => {
+  const { relay, subscribe } = connectedRelay();
+  const author = newSecretKey();
+  const note = finalizeEvent({ kind: 1, content: "Hello", tags: [], created_at: 3 }, author);
+  const profileEvent = finalizeEvent(
+    { kind: 0, content: JSON.stringify({ name: "Meera" }), tags: [], created_at: 1 },
+    author,
+  );
+  const calendar = finalizeEvent(
+    {
+      kind: 31923,
+      content: "",
+      tags: [
+        ["d", "quiz-1"],
+        ["title", "Quiz night"],
+        ["start", "1765000000"],
+      ],
+      created_at: 2,
+    },
+    author,
+  );
+  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  act(() => {
+    const handlers = subscribe.mock.calls[0][1];
+    handlers.onevent?.(note);
+    handlers.onevent?.(profileEvent);
+    handlers.onevent?.(calendar);
+    handlers.oneose?.();
+  });
+  // The author's post and the event card both offer "Report profile", since both are theirs.
+  expect(screen.getAllByText("Report profile")).toHaveLength(2);
+  expect(screen.getByText("Report event")).toBeInTheDocument();
+});
+
+it("shows a reported profile in the admin queue and hides it by its id", async () => {
+  const profileEvent = finalizeEvent(
+    {
+      kind: 0,
+      content: JSON.stringify({ name: "Rude Name", about: "rude bio" }),
+      tags: [],
+      created_at: 1,
+    },
+    newSecretKey(),
+  );
+  const summary = { post: profileEvent, reporter_count: 1, reasons: ["profanity"], hidden: false };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([summary]))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json([{ ...summary, hidden: true }]));
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  expect(await screen.findByText("Name: Rude Name")).toBeInTheDocument();
+  expect(screen.getByText("rude bio")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Hide"));
+  await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
+  expect(request.mock.calls[2][0]).toBe(
+    window.location.origin + "/api/admin/posts/" + profileEvent.id + "/hide",
+  );
+});
+
+it("shows a reported calendar event as an event card in the admin queue", async () => {
+  const calendar = finalizeEvent(
+    {
+      kind: 31923,
+      content: "",
+      tags: [
+        ["d", "quiz-1"],
+        ["title", "Offensive event"],
+        ["start", "1765000000"],
+      ],
+      created_at: 1,
+    },
+    newSecretKey(),
+  );
+  const summary = { post: calendar, reporter_count: 2, reasons: ["spam"], hidden: false };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json([summary])),
+  );
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  expect(await screen.findByText("Offensive event")).toBeInTheDocument();
+  expect(screen.getByText("2 reporters")).toBeInTheDocument();
+});
+
+it("ignores a d tag on a profile when it signs the report's slot address", () => {
+  const author = newSecretKey();
+  const profileWithD = finalizeEvent(
+    {
+      kind: 0,
+      content: JSON.stringify({ name: "Rude Name" }),
+      tags: [["d", "leftover"]],
+      created_at: 1,
+    },
+    author,
+  );
+  expect(signReport(profileWithD, "profanity", newSecretKey()).tags).toContainEqual([
+    "a",
+    `0:${profileWithD.pubkey}:`,
+  ]);
+});
+
+it("hides a reported profile by its address, so an edit doesn't break the hide", async () => {
+  const address = `0:${"a".repeat(64)}:`;
+  const profileEvent = finalizeEvent(
+    { kind: 0, content: JSON.stringify({ name: "Rude Name" }), tags: [], created_at: 1 },
+    newSecretKey(),
+  );
+  const summary = {
+    post: profileEvent,
+    reporter_count: 1,
+    reasons: ["profanity"],
+    hidden: false,
+    address,
+  };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([summary]))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json([{ ...summary, hidden: true }]));
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  await screen.findByText("Name: Rude Name");
+  fireEvent.click(screen.getByText("Hide"));
+  await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
+  expect(request.mock.calls[2][0]).toBe(
+    window.location.origin + "/api/admin/slots/hide?address=" + encodeURIComponent(address),
+  );
+});
