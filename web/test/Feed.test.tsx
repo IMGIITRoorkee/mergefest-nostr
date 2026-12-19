@@ -556,4 +556,3 @@ describe("Feed likes subscriptions", () => {
     expect(screen.getByRole("button", { name: "Like (3)" })).toBeInTheDocument();
   });
 });
-

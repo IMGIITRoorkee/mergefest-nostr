@@ -162,8 +162,7 @@ export function buildRepostEvent(
   createdAt = Math.floor(Date.now() / 1000),
 ): Event {
   const rootTarget = resolveRepostTarget(target, lookupById);
-  const rootEvent =
-    rootTarget.id === target.id ? target : lookupById?.(rootTarget.id) ?? target;
+  const rootEvent = rootTarget.id === target.id ? target : (lookupById?.(rootTarget.id) ?? target);
   const eTag = relayUrl ? ["e", rootEvent.id, relayUrl] : ["e", rootEvent.id];
 
   return finalizeEvent(

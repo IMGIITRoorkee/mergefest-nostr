@@ -119,4 +119,3 @@ describe("tag feed", () => {
     expect(close).toHaveBeenCalledTimes(3);
   });
 });
-

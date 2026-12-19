@@ -1,5 +1,11 @@
 ﻿import { describe, expect, it, vi } from "vitest";
-import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type Event } from "nostr-tools";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+  verifyEvent,
+  type Event,
+} from "nostr-tools";
 import {
   buildRepostEvent,
   parseEmbeddedRepost,
@@ -20,12 +26,17 @@ describe("NIP-18 repost helpers", () => {
 
     const original = makePost(aliceSk, "Original announcement");
     const bobRepost = buildRepostEvent(original, bobSk, "ws://localhost:8000");
-    const byId = new Map<string, Event>([[original.id, original], [bobRepost.id, bobRepost]]);
+    const byId = new Map<string, Event>([
+      [original.id, original],
+      [bobRepost.id, bobRepost],
+    ]);
 
     const rootTarget = resolveRepostTarget(bobRepost, (id) => byId.get(id));
     expect(rootTarget.id).toBe(original.id);
 
-    const meeraRepost = buildRepostEvent(bobRepost, meeraSk, "ws://localhost:8000", (id) => byId.get(id));
+    const meeraRepost = buildRepostEvent(bobRepost, meeraSk, "ws://localhost:8000", (id) =>
+      byId.get(id),
+    );
     expect(meeraRepost.kind).toBe(REPOST_KIND);
     expect(meeraRepost.tags).toContainEqual(["e", original.id, "ws://localhost:8000"]);
     expect(meeraRepost.tags).toContainEqual(["p", getPublicKey(aliceSk)]);
@@ -64,7 +75,10 @@ describe("NIP-18 repost helpers", () => {
       {
         kind: REPOST_KIND,
         created_at: 1765000100,
-        tags: [["e", original.id], ["p", original.pubkey]],
+        tags: [
+          ["e", original.id],
+          ["p", original.pubkey],
+        ],
         content: JSON.stringify(forgedOriginal),
       },
       meeraSk,
@@ -74,7 +88,10 @@ describe("NIP-18 repost helpers", () => {
       {
         kind: REPOST_KIND,
         created_at: 1765000200,
-        tags: [["e", original.id], ["p", original.pubkey]],
+        tags: [
+          ["e", original.id],
+          ["p", original.pubkey],
+        ],
         content: "",
       },
       meeraSk,

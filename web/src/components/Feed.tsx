@@ -255,7 +255,11 @@ function PostList({
       },
       // An unchanged version keeps the normal incremental catch-up on reconnect.
       onvisibility(version) {
-        if (visibility.current !== null && visibility.current !== version) { setRepostResolutions({}); setHiddenTargetIds(new Set()); refresh(); }
+        if (visibility.current !== null && visibility.current !== version) {
+          setRepostResolutions({});
+          setHiddenTargetIds(new Set());
+          refresh();
+        }
         visibility.current = version;
       },
       onevent(event) {
@@ -478,12 +482,7 @@ function PostList({
   async function handleRepost(post: Event) {
     if (!secretKey) return;
     const byId = new Map(itemsRef.current.map((ev) => [ev.id, ev]));
-    const repostEvent = buildRepostEvent(
-      post,
-      secretKey,
-      relay.url,
-      (id) => byId.get(id),
-    );
+    const repostEvent = buildRepostEvent(post, secretKey, relay.url, (id) => byId.get(id));
     await relay.publish(repostEvent);
     setItems((current) => addFeedItem(current, repostEvent));
   }
@@ -538,9 +537,7 @@ function PostList({
 
           const original = resolution.original;
           const reposterName =
-            profiles[event.pubkey]?.name ||
-            handles.get(event.pubkey) ||
-            shortKey(event.pubkey);
+            profiles[event.pubkey]?.name || handles.get(event.pubkey) || shortKey(event.pubkey);
           const reposterLabel = `@${reposterName} reposted`;
           const raw = countLikes(allLikes, original.id, viewerPubkey);
           const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${original.id}`));
@@ -561,7 +558,7 @@ function PostList({
                 onLike={toggleLike}
                 canRepost={Boolean(secretKey)}
                 onRepost={handleRepost}
->
+              >
                 {secretKey && <Report post={original} relay={relay} secretKey={secretKey} />}
               </Post>
             </div>
@@ -625,7 +622,7 @@ function PostList({
                 onLike={toggleLike}
                 canRepost={Boolean(secretKey)}
                 onRepost={handleRepost}
-context={
+                context={
                   missing
                     ? "In reply to a post outside this feed"
                     : author
@@ -709,6 +706,3 @@ function Reply({
     </button>
   );
 }
-
-
-
