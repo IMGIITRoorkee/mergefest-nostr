@@ -630,6 +630,112 @@ button.link.report {
   padding: 6px 0;
 }
 
+.relay-status {
+  /* Its own line under the like and reply buttons. */
+  flex-basis: 100%;
+  order: 10;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.relay-status summary {
+  cursor: pointer;
+}
+
+.relay-status ul,
+.relay-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.relay-status li {
+  overflow-wrap: anywhere;
+}
+
+.relay-accepted span {
+  color: var(--tick);
+}
+
+.relay-refused span,
+.relay-offline span,
+.relay-timeout span {
+  color: var(--error);
+}
+
+.relay-settings h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.relay-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.relay-list code {
+  overflow-wrap: anywhere;
+}
+
+.relay-controls {
+  display: inline-flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.relay-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.relay-add input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+}
+
+.feed-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.post-via {
+  order: 9;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.relay-ask {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+}
+
+.relay-ask p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.relay-ask-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .your-key {
   background: var(--card);
   border: 1px solid var(--border);
@@ -701,8 +807,80 @@ button.link.report {
   gap: 12px;
 }
 
+.pending-posts {
+  margin-bottom: 12px;
+  border-style: dashed;
+}
+
+.pending-title {
+  margin: 0;
+  padding: 10px 16px 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
 button.secondary-btn {
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
+}
+
+.poll-fields {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.poll-fields legend {
+  padding: 0;
+  font-weight: 600;
+}
+.poll-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+}
+.poll-row input {
+  min-width: 0;
+}
+.poll-row input:is([type="radio"], [type="checkbox"]) {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.poll-card {
+  font-size: 0.92rem;
+}
+.poll-choice {
+  position: relative;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+label.poll-choice {
+  cursor: pointer;
+}
+.poll-choice:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.poll-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+  opacity: 0.14;
+  pointer-events: none;
+}
+.poll-label {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.poll-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: normal;
 }

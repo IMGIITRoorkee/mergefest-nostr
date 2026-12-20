@@ -57,6 +57,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             members = [member] if member else []
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
 
+    @app.get("/api/polls/{poll_id}/results")
+    async def poll_results(poll_id: str, pubkey: str | None = None):
+        poll = store.poll(poll_id)
+        if poll is None:
+            raise HTTPException(404, "unknown poll")
+        results = poll.results(store.poll_votes(poll_id), pubkey)
+        return JSONResponse(results, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/members")
     async def members_list():
         return {
@@ -190,7 +198,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 40, 52, 77, 98],
+        "supported_nips": [1, 5, 11, 40, 52, 77, 88, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,

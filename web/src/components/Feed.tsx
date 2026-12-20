@@ -23,10 +23,13 @@ import {
   type FeedPosts,
   type Profile,
 } from "../lib/posts";
+import { POLL_KIND, parsePoll } from "../lib/polls";
+import { PollCard } from "./PollCard";
 import { Composer } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
+import { RelayStatus } from "./RelayStatus";
 
 const POST_KIND = 1;
 const PROFILE_KIND = 0;
@@ -51,10 +54,14 @@ type Props = {
   onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
   connected?: boolean;
+  /** Sends a post or reply to all your write relays. */
+  publishPost?: (event: Event) => Promise<unknown>;
+  /** Sends your post again to the relays that didn't take it. */
+  onRetry?: (event: Event, urls: string[]) => void;
 };
 
 const PAGE_SIZE = 200;
-const FEED_KINDS = [1, ...CALENDAR_KINDS];
+const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
@@ -224,6 +231,8 @@ function PostList({
   onEditEvent,
   secretKey,
   connected,
+  publishPost,
+  onRetry,
   tag,
   pageSize,
   refresh,
@@ -332,7 +341,7 @@ function PostList({
     let oldest = Infinity;
     let count = 0;
 
-    // Kind 1 is a post, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
+    // Kind 1 is a post, 1068 is a poll, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
     // Profiles are asked for separately so lots of posts can't push them out of the limit.
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
     const profileFilter: Filter = { kinds: [PROFILE_KIND] };
@@ -553,6 +562,29 @@ function PostList({
       <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
         {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
         {items.flatMap((event) => {
+          if (event.kind === POLL_KIND) {
+            const poll = parsePoll(event);
+            if (!poll) return [];
+            return (
+              <Post
+                key={event.id}
+                event={event}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                pollContent={
+                  <PollCard
+                    poll={poll}
+                    relay={relay}
+                    connected={connected ?? relay.connected}
+                    secretKey={secretKey}
+                    pubkey={viewerPubkey ?? undefined}
+                  />
+                }
+              >
+                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+              </Post>
+            );
+          }
           const calendarEvent = parseCalendarEvent(event);
           if (calendarEvent) {
             const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
@@ -622,6 +654,7 @@ function PostList({
                       <Reply
                         relay={relay}
                         connected={connected ?? relay.connected}
+                        publishPost={publishPost}
                         secretKey={secretKey}
                         event={event}
                         expand={() => {
@@ -640,6 +673,9 @@ function PostList({
                       </button>
                     )}
                   </div>
+                  {currentPubkey === event.pubkey && (
+                    <RelayStatus event={event} onRetry={onRetry} />
+                  )}
                   {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
                   {secretKey && profileEvents[event.pubkey] && (
                     <Report
