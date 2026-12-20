@@ -6,13 +6,15 @@ import {
   formatEventSchedule,
   type CalendarEvent,
 } from "../lib/events";
-import { shortKey } from "../lib/keys";
+import { publicKeyOf, shortKey } from "../lib/keys";
 import type { Profile } from "../lib/posts";
+import { Registration } from "./Registration";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 
 type Props = {
   event: CalendarEvent;
+  secretKey?: Uint8Array | null;
   profile?: Profile;
   handle?: string;
   canEdit?: boolean;
@@ -21,13 +23,14 @@ type Props = {
   children?: ReactNode;
 };
 
-export function EventCard({ event, profile, handle, canEdit, onEdit, children }: Props) {
+export function EventCard({ event, secretKey, profile, handle, canEdit, onEdit, children }: Props) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
+  const capacity = event.kind === 31923 && event.rawTags.find((t) => t[0] === "capacity")?.[1];
   const status = eventStatus(event, now);
   const statusClass = status ? status.toLowerCase().replace(/\s+/g, "-") : "";
   const name = profile?.name || handle || shortKey(event.pubkey);
@@ -106,6 +109,14 @@ export function EventCard({ event, profile, handle, canEdit, onEdit, children }:
 
           {event.description && <TextContent content={event.description} />}
 
+          {capacity && secretKey && (
+            <Registration
+              key={publicKeyOf(secretKey)}
+              secret={secretKey}
+              workshop={`31923:${event.pubkey}:${event.dTag}`}
+              capacity={capacity}
+            />
+          )}
           <div className="event-actions">
             <button type="button" className="event-btn" onClick={downloadSingleEvent}>
               Add to calendar

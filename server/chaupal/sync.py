@@ -21,6 +21,7 @@ from .events import check_event, check_expiration, sign_event
 from .negentropy import Negentropy
 from .nip77 import IDLE_SECONDS, MAX_ROUNDS, MAX_SCAN
 from .peer import BATCH_SIZE, encode, etag, fits_message
+from .registrations import CapacityError
 from .store import REPORT_KIND, Store
 
 
@@ -90,8 +91,12 @@ class Sync:
             self.skip("ephemeral event")
         elif private != (event["kind"] == REPORT_KIND or self.store.is_event_hidden(event)):
             self.skip("event does not belong in this channel")
-        elif self.store.add_event(event):
-            self.received += 1
+        else:
+            try:
+                if self.store.add_event(event):
+                    self.received += 1
+            except CapacityError as error:
+                self.skip(str(error))
 
     def snapshot(self, http):
         local = self.store.backup_snapshot()

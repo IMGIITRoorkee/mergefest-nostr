@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
 
+from . import registrations
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
@@ -173,6 +174,7 @@ class Store:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            self.db.executescript(registrations.SCHEMA)
             self._index_replacements()
             self._index_tags()
             self._backfill_expirations()
@@ -306,6 +308,7 @@ class Store:
                 self._add_to_feed(event=event)
                 return True
             key = _replacement_key(event)
+            registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
                 """
                 INSERT OR IGNORE INTO events
@@ -611,6 +614,7 @@ class Store:
             self.db.executemany(
                 "INSERT INTO members VALUES (:pubkey, :handle, :role, :joined_at)", members
             )
+            registrations.release_departed(self.db)
             self.db.execute("DELETE FROM banned_keys")
             self.db.executemany(
                 "INSERT INTO banned_keys (pubkey, handle, role, banned_at)"
@@ -912,6 +916,7 @@ class Store:
             (pubkey, handle, role, int(time.time())),
         )
         self.db.execute("DELETE FROM members WHERE pubkey = ?", (pubkey,))
+        registrations.release_departed(self.db)
 
     def unban_handle(self, handle: str) -> str:
         """Lift a ban. Returns the role the key had, which isn't given back automatically."""
@@ -939,6 +944,7 @@ class Store:
         check_handle(handle)
         with self.db:
             cursor = self.db.execute("DELETE FROM members WHERE handle = ?", (handle,))
+            registrations.release_departed(self.db)
             if cursor.rowcount == 0:
                 raise ValueError("no member has that handle")
 

@@ -1,0 +1,113 @@
+import base64
+import hashlib
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+from chaupal.events import public_key, sign_event
+from chaupal.store import Store
+
+PATH = "/api/registrations"
+
+
+@pytest.fixture
+def workshop(store, new_key):
+    club = new_key()
+    author = public_key(club)
+    store.add_member(author, "makers", "club")
+    users = [new_key() for _ in range(3)]
+    for secret, name in zip(users, ["tara", "mira", "lina"], strict=True):
+        store.add_member(public_key(secret), name)
+    store.add_event(event(club, "1", 0))
+    return club, users, f"31923:{author}:lab"
+
+
+def event(club, limit, offset):
+    tags = [["d", "lab"], ["title", "Lab"], ["start", "2000000000"]]
+    if limit:
+        tags.append(["capacity", limit])
+    return sign_event(club, 31923, "", tags, int(time.time()) - 10 + offset)
+
+
+def signed(secret, address, action="status", revision=0):
+    body = json.dumps(dict(workshop=address, action=action, revision=revision)).encode()
+    auth = sign_event(
+        secret,
+        27235,
+        "",
+        [
+            ["u", "http://testserver" + PATH],
+            ["method", "POST"],
+            ["payload", hashlib.sha256(body).hexdigest()],
+        ],
+    )
+    token = base64.b64encode(json.dumps(auth).encode()).decode()
+    return dict(content=body, headers={"Authorization": "Nostr " + token})
+
+
+def test_race_lost_reply_restart_and_replay(client, workshop, settings):
+    club, users, address = workshop
+
+    def post(key):
+        return client.post(PATH, **signed(key, address, "join")).json()
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(post, users[:2]))
+    assert sorted((r["seated"], r["position"]) for r in results) == [(False, 1), (True, 0)]
+    winner, second = sorted(users[:2], key=lambda k: results[users.index(k)]["position"])
+    assert post(second)["position"] == 1
+    assert post(winner)["revision"] == 1
+    assert post(users[2])["position"] == 2
+    counts = client.post(PATH, **signed(club, address)).json()
+    assert (counts["taken"], counts["waiting"]) == (1, 2)
+    from chaupal.registrations import registration
+
+    reopened = Store(settings.db_path)
+    try:
+        assert registration(reopened, public_key(second), address)["position"] == 1
+        assert registration(reopened, public_key(winner), address)["seated"]
+    finally:
+        reopened.close()
+    old = signed(second, address, "join")
+    client.post(PATH, **signed(second, address, "leave", 1))
+    assert client.post(PATH, **old).status_code == 409
+    assert client.post(PATH, **signed(second, address, "join", 2)).json()["position"] == 2
+    client.post(PATH, **signed(winner, address, "leave", 1))
+    assert client.post(PATH, **signed(users[2], address)).json()["seated"]
+    old["content"] += b" "
+    assert client.post(PATH, **old).status_code == 401
+
+
+@pytest.mark.parametrize("operation", ["remove_member", "ban_member", "ban_key"])
+def test_moderation_and_private_socket(client, workshop, store, operation):
+    _, users, address = workshop
+    for user in users:
+        client.post(PATH, **signed(user, address, "join"))
+    ticket = client.post(PATH, **signed(users[1], address, "ticket")).json()["ticket"]
+    with client.websocket_connect(PATH + "/live") as ws:
+        ws.send_text(ticket)
+        initial = ws.receive_json()
+        assert initial["position"] == 1 and "waiting" not in initial
+        getattr(store, operation)(public_key(users[0]) if operation == "ban_key" else "tara")
+        assert ws.receive_json()["seated"]
+    with client.websocket_connect(PATH + "/live") as ws:
+        ws.send_text(ticket)
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+
+
+def test_external_replacement(client, store, new_key):
+    club = new_key()
+    store.add_member(public_key(club), "makers", "club")
+    store.add_event(event(club, "30", 0))
+    with client.websocket_connect("/") as ws:
+        for offset, limit in enumerate(["25", None, "30"], 1):
+            edit = event(club, limit, offset)
+            ws.send_json(["EVENT", edit])
+            _, _, accepted, message = ws.receive_json()
+            assert accepted == (limit == "30")
+            if not accepted:
+                assert "fixed" in message

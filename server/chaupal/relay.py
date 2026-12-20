@@ -42,6 +42,7 @@ from .config import Settings
 from .events import check_event, check_expiration, is_text
 from .filters import check_filter, matches_any
 from .nip77 import Sessions
+from .registrations import CapacityError
 from .store import Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
@@ -358,7 +359,11 @@ class Relay:
             problem = self.rate_limit(client, event["pubkey"])
             if problem:
                 return False, f"rate-limited: {problem}"
-        if not self.store.add_event(event):
+        try:
+            saved = self.store.add_event(event)
+        except CapacityError as error:
+            return False, f"invalid: {error}"
+        if not saved:
             if self.store.has_event(event["id"]):
                 return True, "duplicate: already have this event"
             return False, "invalid: event has been superseded"

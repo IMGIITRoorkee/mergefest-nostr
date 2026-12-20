@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSock
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
-from . import __version__
+from . import __version__, registrations
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
@@ -29,6 +29,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Chaupal", version=__version__)
     app.state.settings = settings
     app.state.store = store
+    registrations.install(app, store)
     app.state.relay = relay
 
     # Nostr apps on other sites need to read nostr.json and the relay info (NIP-05, NIP-11).
