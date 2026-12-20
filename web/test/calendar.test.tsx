@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { waitFor, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
@@ -10,6 +10,7 @@ import {
   istDateTimeToUnix,
   parseCalendarEvent,
   upsertFeedItem,
+  slugifyDTag,
 } from "../src/lib/events";
 import { newSecretKey } from "../src/lib/keys";
 import { FakeRelay } from "./fakeRelay";
@@ -186,11 +187,14 @@ describe("NIP-52 calendar events", () => {
         editingEvent={parsed}
       />,
     );
-
+    await user.clear(screen.getByLabelText("Title"));
+    await user.type(screen.getByLabelText("Title"), "Updated Quiz");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(relay.published).toHaveLength(1);
     const saved = relay.published[0];
+    expect(saved.tags).toContainEqual(["title", "Updated Quiz"]);
+    expect(saved.tags).toContainEqual(["d", "seeded-quiz"]);
     expect(saved.tags).toContainEqual(["t", "quiz"]);
     expect(saved.tags).toContainEqual(["start", String(startTs)]);
     expect(saved.tags).toContainEqual(["end", String(endTs)]);
@@ -401,5 +405,157 @@ describe("NIP-52 calendar events", () => {
     expect(screen.getByText("LHC")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add to calendar" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Subscribe" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["General Quiz", "General Quiz"],
+    ["संगीत", "नाटक"],
+    ["Good", "Good!"],
+  ])("generates different IDs for %s and %s", (a, b) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1797501600000);
+
+    try {
+      const first = slugifyDTag(a);
+      const second = slugifyDTag(b);
+
+      expect(first).not.toBe(second);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it.each([
+    ["Set time", 31923],
+    ["Whole day", 31922],
+  ])("publishes two %s events in the same second", async (mode, kind) => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    const secretKey = newSecretKey();
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1797501600000);
+
+    try {
+      async function publishEvent(title: string) {
+        const { unmount } = render(
+          <Composer
+            relay={relay as unknown as Relay}
+            secretKey={secretKey}
+            connected={true}
+            canCreateEvents={true}
+          />,
+        );
+
+        await user.click(screen.getByRole("button", { name: "Event" }));
+
+        await user.click(screen.getByRole("button", { name: String(mode) }));
+
+        await user.type(screen.getByLabelText("Title"), title);
+
+        fireEvent.change(screen.getByLabelText("Date"), {
+          target: { value: "2026-12-25" },
+        });
+
+        if (mode === "Set time") {
+          fireEvent.change(screen.getByLabelText("Start time (IST)"), {
+            target: { value: "10:00" },
+          });
+        }
+
+        const previousCount = relay.published.length;
+
+        await user.click(screen.getByRole("button", { name: "Publish event" }));
+
+        await waitFor(() => {
+          expect(relay.published).toHaveLength(previousCount + 1);
+        });
+
+        unmount();
+      }
+
+      await publishEvent("संगीत");
+      await publishEvent("नाटक");
+
+      expect(relay.published).toHaveLength(2);
+
+      const first = relay.published[0];
+      const second = relay.published[1];
+
+      expect(first.kind).toBe(kind);
+      expect(second.kind).toBe(kind);
+      expect(first.pubkey).toBe(second.pubkey);
+      expect(first.created_at).toBe(second.created_at);
+
+      const firstDTag = first.tags.find((tag) => tag[0] === "d")?.[1];
+      const secondDTag = second.tags.find((tag) => tag[0] === "d")?.[1];
+
+      expect(firstDTag).toBeTruthy();
+      expect(secondDTag).toBeTruthy();
+      expect(firstDTag).not.toBe(secondDTag);
+
+      const feed = upsertFeedItem(upsertFeedItem([], first), second);
+
+      expect(feed).toHaveLength(2);
+      const firstIcs = buildSingleEventIcs(parseCalendarEvent(first)!);
+      const secondIcs = buildSingleEventIcs(parseCalendarEvent(second)!);
+
+      const firstUid = firstIcs
+        .replace(/\r\n /g, "")
+        .split("\r\n")
+        .find((line) => line.startsWith("UID:"));
+
+      const secondUid = secondIcs
+        .replace(/\r\n /g, "")
+        .split("\r\n")
+        .find((line) => line.startsWith("UID:"));
+
+      expect(firstUid).toBeDefined();
+      expect(secondUid).toBeDefined();
+      expect(firstUid).not.toBe(secondUid);
+      clock.mockReturnValue(1797501601000);
+
+      const { unmount } = render(
+        <Composer
+          relay={relay as unknown as Relay}
+          secretKey={secretKey}
+          connected={true}
+          canCreateEvents={true}
+          editingEvent={parseCalendarEvent(first)!}
+        />,
+      );
+
+      await user.clear(screen.getByLabelText("Title"));
+      await user.type(screen.getByLabelText("Title"), "Updated Event");
+
+      fireEvent.change(screen.getByLabelText("Date"), {
+        target: { value: "2026-12-26" },
+      });
+
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+      await waitFor(() => {
+        expect(relay.published).toHaveLength(3);
+      });
+
+      unmount();
+
+      const edited = relay.published[2];
+
+      expect(edited.tags).toContainEqual(["d", firstDTag]);
+      expect(edited.tags).toContainEqual(["title", "Updated Event"]);
+
+      const updatedFeed = upsertFeedItem(feed, edited);
+
+      expect(updatedFeed).toHaveLength(2);
+      expect(updatedFeed.map((item) => item.id)).toContain(second.id);
+      expect(updatedFeed.map((item) => item.id)).toContain(edited.id);
+
+      const editedUid = buildSingleEventIcs(parseCalendarEvent(edited)!)
+        .replace(/\r\n /g, "")
+        .split("\r\n")
+        .find((line) => line.startsWith("UID:"));
+
+      expect(editedUid).toBe(firstUid);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

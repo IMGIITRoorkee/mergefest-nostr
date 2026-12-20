@@ -246,6 +246,23 @@ button.tab.active {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
+  /* The feed keeps your place itself when posts are added above, in every browser. */
+  overflow-anchor: none;
+}
+
+/* Stays at the top of the screen while you scroll through the feed, but takes up no room. */
+.new-posts {
+  position: sticky;
+  top: 12px;
+  z-index: 1;
+  height: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.new-posts button {
+  height: fit-content;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
 }
 
 .load-older {

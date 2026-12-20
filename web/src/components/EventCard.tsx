@@ -58,7 +58,7 @@ export function EventCard({ event, profile, handle, canEdit, onEdit, children }:
   }
 
   return (
-    <article className="post">
+    <article className="post" data-id={event.id}>
       <div className="avatar" aria-hidden="true">
         {name.charAt(0).toUpperCase()}
       </div>
