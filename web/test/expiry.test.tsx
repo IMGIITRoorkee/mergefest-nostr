@@ -44,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -207,7 +208,6 @@ describe("An open feed", () => {
     HTMLElement.prototype.scrollIntoView = () => {};
     fireEvent.click(button);
     expect(shownPosts()).toEqual(["Post 2", "Post 1"]);
-    top.mockRestore();
   });
 
   it("says there are no posts once the last one expires", () => {
