@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Event } from "nostr-tools";
 import { Post } from "../src/components/Post";
+import { formatFullTime } from "../src/lib/posts";
 
 const event: Event = {
   id: "1".repeat(64),
@@ -20,6 +21,20 @@ describe("Post", () => {
     expect(screen.getByText("@quizclub")).toBeInTheDocument();
     expect(screen.getByLabelText("verified")).toBeInTheDocument();
     expect(screen.getByText("Quiz on Friday, 6 pm")).toBeInTheDocument();
+  });
+
+  it("shows a relative time and keeps the full date and time in the tooltip", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date((event.created_at + 3 * 3600) * 1000));
+      render(<Post event={event} />);
+      const time = screen.getByText("3h");
+      expect(time.tagName).toBe("TIME");
+      expect(time).toHaveAttribute("title", formatFullTime(event.created_at));
+      expect(time).toHaveAttribute("datetime", new Date(event.created_at * 1000).toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a short key and no tick for someone who isn't a member", () => {

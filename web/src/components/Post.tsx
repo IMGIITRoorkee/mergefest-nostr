@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Event } from "nostr-tools";
-import { formatTime, type Profile } from "../lib/posts";
+import { formatFullTime, formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
 import { TextContent } from "./TextContent";
 
@@ -83,7 +83,11 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <time className="post-time" dateTime={new Date(event.created_at * 1000).toISOString()}>
+          <time
+            className="post-time"
+            dateTime={new Date(event.created_at * 1000).toISOString()}
+            title={formatFullTime(event.created_at)}
+          >
             {formatTime(event.created_at)}
           </time>
         </header>
