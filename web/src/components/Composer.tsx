@@ -15,8 +15,10 @@ import { publicKeyOf } from "../lib/keys";
 type Props = {
   relay: Relay;
   secretKey: Uint8Array;
-  /** Whether the relay is connected. Without it you can write, but not post. */
+  /** Whether there's a relay to post to. Without one you can write, but not post. */
   connected: boolean;
+  /** Sends a post to all your write relays. Without it, posts go to `relay` only. */
+  publishPost?: (event: Event) => Promise<unknown>;
   reply?: { parent: Event; close: () => void };
   canCreateEvents?: boolean;
   editingEvent?: CalendarEvent | null;
@@ -95,6 +97,7 @@ export function Composer({
   relay,
   secretKey,
   connected,
+  publishPost,
   reply,
   canCreateEvents = false,
   editingEvent = null,
@@ -171,7 +174,7 @@ export function Composer({
         },
         secretKey,
       );
-      await relay.publish(event);
+      await (publishPost ? publishPost(event) : relay.publish(event));
       // Only forget the draft once the relay has accepted the post, and only if the box still
       // holds what was posted: text typed while waiting is a newer draft and stays.
       setText((current) => (current === submitted ? "" : current));
