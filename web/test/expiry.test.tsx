@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
 import { Feed } from "../src/components/Feed";
@@ -77,6 +77,7 @@ describe("Reading an expiry", () => {
     [59 * 60, "Expires in 59 minutes"],
     [60, "Expires in 1 minute"],
     [20, "Expires in less than a minute"],
+    [0, "Expired"],
   ])("counts down: %i seconds", (left, label) => {
     expect(expiryLabel(NOW + left, NOW)).toBe(label);
   });
@@ -119,10 +120,10 @@ describe("hideExpired", () => {
 });
 
 describe("An open feed", () => {
-  function open(posts: Event[]) {
+  function open(posts: Event[], secretKey?: Uint8Array) {
     const relay = new FakeRelay();
     relay.connected = true;
-    render(<Feed relay={relay as unknown as Relay} handles={new Map()} />);
+    render(<Feed relay={relay as unknown as Relay} handles={new Map()} secretKey={secretKey} />);
     const subscription = relay.subscriptions.find((s) => s.filters[0].kinds?.includes(1))!;
     act(() => {
       posts.forEach((p) => subscription.onevent(p));
@@ -168,6 +169,45 @@ describe("An open feed", () => {
     pass(60);
     expect(screen.queryByText("Yes")).not.toBeInTheDocument();
     expect(screen.getByText(/No posts yet/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["cancelled", "Cancel"],
+    ["sent", "Send reply"],
+  ])("keeps a post while you write a reply to it, until it's %s", async (_, button) => {
+    open([post(1), post(2, { expires: NOW + 60 })], newSecretKey());
+    fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0]);
+    const box = screen.getByLabelText("New reply");
+    fireEvent.change(box, { target: { value: "Is it still there?" } });
+    pass(90);
+    expect(box).toBeInTheDocument();
+    expect(box).toHaveValue("Is it still there?");
+    expect(screen.getByText("Expired")).toBeInTheDocument();
+
+    const form = box.closest("form")!;
+    await act(async () => fireEvent.click(within(form).getByRole("button", { name: button })));
+    expect(box).not.toBeInTheDocument();
+    expect(shownPosts()).toEqual(["Post 1"]);
+  });
+
+  it("takes an expired post off the new posts button before you click it", () => {
+    const top = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    top.mockReturnValue({ top: -100, bottom: 100 } as DOMRect);
+    const subscription = open([post(1)]);
+    act(() => {
+      subscription.onevent(post(2));
+      subscription.onevent(post(3, { expires: NOW + 60 }));
+    });
+    const button = screen.getByRole("button", { name: /new post/ });
+    expect(button).toHaveTextContent("2 new posts");
+    pass(60);
+    expect(button).toHaveTextContent("1 new post");
+    expect(button).not.toHaveTextContent("posts");
+
+    HTMLElement.prototype.scrollIntoView = () => {};
+    fireEvent.click(button);
+    expect(shownPosts()).toEqual(["Post 2", "Post 1"]);
+    top.mockRestore();
   });
 
   it("says there are no posts once the last one expires", () => {

@@ -19,9 +19,10 @@ export function isExpired(event: Pick<Event, "tags">, now: number): boolean {
   return at !== null && at <= now;
 }
 
-/** Like "Expires in 2 days", "Expires in 3 hours" or "Expires in 1 minute". */
+/** Like "Expires in 2 days", "Expires in 3 hours" or "Expires in 1 minute", then "Expired". */
 export function expiryLabel(at: number, now: number): string {
   const left = at - now;
+  if (left <= 0) return "Expired";
   const units: [number, string][] = [
     [Math.round(left / 60), "minute"],
     [Math.round(left / HOUR), "hour"],
@@ -52,9 +53,14 @@ export function expirationTags(after: RemoveAfter, custom: string, now: number):
 
 /**
  * Take expired posts out of threads. One that still has replies to show stays as a row marked
- * `expired`, so that they keep their place and it's clear what's missing.
+ * `expired`, so that they keep their place and it's clear what's missing. Posts in `replyingTo`
+ * have a reply being written under them, so they stay until it's sent or cancelled.
  */
-export function hideExpired(threads: Row[][], now: number): Row[][] {
+export function hideExpired(
+  threads: Row[][],
+  now: number,
+  replyingTo: ReadonlySet<string> = new Set(),
+): Row[][] {
   return threads
     .map((rows) => {
       const kept: Row[] = [];
@@ -62,7 +68,7 @@ export function hideExpired(threads: Row[][], now: number): Row[][] {
       // This is how deep the nearest kept row after this one is.
       let next = 0;
       for (const row of [...rows].reverse()) {
-        const expired = isExpired(row.event, now);
+        const expired = isExpired(row.event, now) && !replyingTo.has(row.event.id);
         if (expired && next <= row.depth) continue;
         kept.unshift(expired ? { ...row, expired } : row);
         next = row.depth;

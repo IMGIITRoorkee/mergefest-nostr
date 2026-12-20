@@ -250,6 +250,8 @@ function PostList({
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const items = feed.shown;
   const list = useRef<HTMLElement>(null);
+  // Posts you're writing a reply to. They stay on the page if they expire, or the text would go too.
+  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
@@ -559,7 +561,11 @@ function PostList({
   if (loading) return <p className="muted">Loading posts…</p>;
   const allLikes = Object.values(likesById);
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
-  const groups = hideExpired(groupThreads(items.filter((item) => item.kind === 1)), now);
+  const groups = hideExpired(
+    groupThreads(items.filter((item) => item.kind === 1)),
+    now,
+    replyingTo,
+  );
   const others = items.filter((item) => item.kind !== 1 && !isExpired(item, now));
   if (groups.length === 0 && others.length === 0 && waiting === 0 && until === null)
     return <p className="muted">No posts yet. Say hello!</p>;
@@ -701,9 +707,15 @@ function PostList({
                           publishPost={publishPost}
                           secretKey={secretKey}
                           event={event}
-                          expand={() => {
+                          onOpen={() => {
                             if (!expanded) toggleThread(rootId);
+                            setReplyingTo((ids) => new Set(ids).add(event.id));
                           }}
+                          onClose={() =>
+                            setReplyingTo(
+                              (ids) => new Set([...ids].filter((id) => id !== event.id)),
+                            )
+                          }
                         />
                       )}
                       {showReplies}
@@ -748,17 +760,28 @@ function PostList({
 
 function Reply({
   event,
-  expand,
+  onOpen,
+  onClose,
   ...props
-}: React.ComponentProps<typeof Composer> & { event: Event; expand: () => void }) {
+}: React.ComponentProps<typeof Composer> & {
+  event: Event;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
   const [open, setOpen] = useState(false);
-  if (open) return <Composer {...props} reply={{ parent: event, close: () => setOpen(false) }} />;
+  if (open) {
+    const close = () => {
+      setOpen(false);
+      onClose();
+    };
+    return <Composer {...props} reply={{ parent: event, close }} />;
+  }
   return (
     <button
       type="button"
       className="link"
       onClick={() => {
-        expand();
+        onOpen();
         setOpen(true);
       }}
     >
