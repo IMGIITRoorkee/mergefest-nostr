@@ -5,6 +5,7 @@ import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
+import { YourKey } from "./components/YourKey";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
@@ -15,6 +16,7 @@ export default function App() {
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
+  const [showKey, setShowKey] = useState(false);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
@@ -39,6 +41,7 @@ export default function App() {
     forgetSecretKey();
     setSecretKey(null);
     setEditingEvent(null);
+    setShowKey(false);
     setEditingProfile(false);
   }
 
@@ -55,9 +58,23 @@ export default function App() {
             <button
               type="button"
               className="link"
-              onClick={() => setEditingProfile((open) => !open)}
+              onClick={() => {
+                setEditingProfile((open) => !open);
+                setShowKey(false);
+              }}
             >
               {editingProfile ? "Close profile" : "Edit profile"}
+            </button>
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setShowKey((open) => !open);
+                setEditingProfile(false);
+              }}
+              aria-expanded={showKey}
+            >
+              Your key
             </button>
             <button type="button" className="link" onClick={logOut}>
               Log out
@@ -68,44 +85,53 @@ export default function App() {
 
       <main>
         {error && <p className="error">{error}</p>}
-        {secretKey ? (
-          <Admin key={pubkey} secretKey={secretKey} handles={handles}>
-            {relay && (
-              <>
-                {editingProfile && pubkey && (
-                  <EditProfile
-                    key={pubkey}
+        {secretKey && pubkey ? (
+          showKey ? (
+            <YourKey
+              key={pubkey}
+              secretKey={secretKey}
+              pubkey={pubkey}
+              onClose={() => setShowKey(false)}
+            />
+          ) : (
+            <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+              {relay && (
+                <>
+                  {editingProfile && (
+                    <EditProfile
+                      key={pubkey}
+                      relay={relay}
+                      secretKey={secretKey}
+                      pubkey={pubkey}
+                      connected={status === "connected"}
+                      onClose={() => setEditingProfile(false)}
+                    />
+                  )}
+                  <Composer
+                    key={editingEvent ? editingEvent.id : "new"}
                     relay={relay}
                     secretKey={secretKey}
-                    pubkey={pubkey}
                     connected={status === "connected"}
-                    onClose={() => setEditingProfile(false)}
+                    canCreateEvents={allowEvents}
+                    editingEvent={editingEvent}
+                    onCancelEdit={() => setEditingEvent(null)}
                   />
-                )}
-                <Composer
-                  key={editingEvent ? editingEvent.id : "new"}
-                  relay={relay}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  canCreateEvents={allowEvents}
-                  editingEvent={editingEvent}
-                  onCancelEdit={() => setEditingEvent(null)}
-                />
-                <Feed
-                  relay={relay}
-                  handles={handles}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  currentPubkey={pubkey}
-                  canCreateEvents={allowEvents}
-                  onEditEvent={(ev) => {
-                    setEditingEvent(ev);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                />
-              </>
-            )}
-          </Admin>
+                  <Feed
+                    relay={relay}
+                    handles={handles}
+                    secretKey={secretKey}
+                    connected={status === "connected"}
+                    currentPubkey={pubkey}
+                    canCreateEvents={allowEvents}
+                    onEditEvent={(ev) => {
+                      setEditingEvent(ev);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  />
+                </>
+              )}
+            </Admin>
+          )
         ) : (
           <>
             <Join relay={relay} onReady={rememberKey} />

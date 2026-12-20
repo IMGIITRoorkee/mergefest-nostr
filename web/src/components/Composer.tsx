@@ -23,16 +23,7 @@ type Props = {
   onCancelEdit?: () => void;
 };
 
-const MANAGED_EVENT_TAGS = new Set([
-  "d",
-  "title",
-  "name",
-  "start",
-  "start_tzid",
-  "end",
-  "location",
-  "t",
-]);
+const MANAGED_EVENT_TAGS = new Set(["d", "title", "name", "start", "end", "t"]);
 
 /** Where an account's unsent post is kept. Keyed by public key; the secret key is never stored. */
 export function draftStorageKey(pubkey: string) {
@@ -215,9 +206,21 @@ export function Composer({
         ["title", cleanTitle],
       ];
 
+      // The form only shows minutes and hides same-day end dates.
+      // Compare each endpoint separately before converting the displayed values.
+      const keepStart =
+        editingEvent && startDate === initial.startDate && startTime === initial.startTime;
+      const keepEnd = editingEvent && endDate === initial.endDate && endTime === initial.endTime;
+
       if (activeKind === 31922) {
         tags.push(["start", startDate]);
-        if (endDate && endDate >= startDate) {
+        if (keepEnd && editingEvent.end) {
+          if (editingEvent.end <= startDate) {
+            setError("End date must not be before start.");
+            return;
+          }
+          tags.push(["end", editingEvent.end]);
+        } else if (endDate && endDate >= startDate) {
           tags.push(["end", addDaysToIsoDate(endDate, 1)]);
         }
       } else {
@@ -226,14 +229,19 @@ export function Composer({
           setSending(false);
           return;
         }
-        const startTs = istDateTimeToUnix(startDate, startTime);
+        const startTs = keepStart
+          ? Number(editingEvent.start)
+          : istDateTimeToUnix(startDate, startTime);
         tags.push(["start", String(startTs)]);
-        tags.push(["start_tzid", "Asia/Kolkata"]);
+        if (!editingEvent) tags.push(["start_tzid", "Asia/Kolkata"]);
         if (endTime || endDate) {
           const effectiveEndDate = endDate || startDate;
           const effectiveEndTime = endTime || startTime;
-          let endTs = istDateTimeToUnix(effectiveEndDate, effectiveEndTime);
-          if (!endDate && endTs <= startTs) {
+          let endTs =
+            keepEnd && editingEvent.end
+              ? Number(editingEvent.end)
+              : istDateTimeToUnix(effectiveEndDate, effectiveEndTime);
+          if (!keepEnd && !endDate && endTs <= startTs) {
             endTs += 24 * 60 * 60;
           } else if (endTs <= startTs) {
             setError("End date and time must be after start.");
@@ -244,15 +252,23 @@ export function Composer({
         }
       }
 
-      if (location.trim()) {
+      // Only the first venue is visible in the editor.
+      const firstLocation = editingEvent?.rawTags.find(([key]) => key === "location");
+      if (!firstLocation && location.trim()) {
         tags.push(["location", location.trim()]);
       }
 
       // Preserve any existing tags that the edit form doesn't manage directly (such as seeded #quiz tags).
       const seenHashtags = new Set<string>();
       if (editingEvent) {
+        const removedEnd = activeKind === 31923 && editingEvent.end && !endTime && !endDate;
         for (const existingTag of editingEvent.rawTags) {
           if (!Array.isArray(existingTag) || existingTag.length === 0) continue;
+          if (existingTag === firstLocation && location.trim() !== initial.location) {
+            if (location.trim()) tags.push(["location", location.trim()]);
+            continue;
+          }
+          if (removedEnd && existingTag[0] === "end_tzid") continue;
           if (!MANAGED_EVENT_TAGS.has(existingTag[0])) {
             tags.push([...existingTag]);
           } else if (existingTag[0] === "t" && typeof existingTag[1] === "string") {
