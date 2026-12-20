@@ -3,8 +3,10 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
 import { Feed } from "../src/components/Feed";
+import { FollowingFeed } from "../src/components/FollowingFeed";
 import { expirationTags, expiresAt, expiryLabel, hideExpired, isExpired } from "../src/lib/expiry";
 import { newSecretKey } from "../src/lib/keys";
+import { RelayPool } from "../src/lib/pool";
 import { groupThreads } from "../src/lib/threads";
 import { FakeRelay } from "./fakeRelay";
 
@@ -186,6 +188,49 @@ describe("An open feed", () => {
     pass(30 * DAY);
     expect(shownPosts()).toEqual(["Post 1", "Post 2"]);
     expect(screen.queryByText(/xpire/)).not.toBeInTheDocument();
+  });
+});
+
+describe("The Following feed", () => {
+  it("counts down and takes the post out when it expires", async () => {
+    const url = "ws://localhost:8000/";
+    const me = "b".repeat(64);
+    const relay = new FakeRelay(url);
+    relay.succeed();
+    const pool = new RelayPool({ makeRelay: (u) => new FakeRelay(u) as unknown as Relay });
+    pool.setMain(url, relay as unknown as Relay);
+    render(
+      <FollowingFeed
+        pool={pool}
+        ourUrl={url}
+        pubkey={me}
+        readRelays={[url]}
+        trusted={[url]}
+        onAllow={() => {}}
+        handles={new Map()}
+      />,
+    );
+    const pass = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+    const send = async (kind: number, events: Event[]) => {
+      const sub = relay.subscriptions.find((s) => s.filters.some((f) => f.kinds?.includes(kind)))!;
+      act(() => {
+        events.forEach((event) => sub.onevent(event));
+        sub.oneose();
+      });
+      await pass(0);
+    };
+    await pass(0);
+    const follows = { ...post(9), pubkey: me, kind: 3, tags: [["p", "a".repeat(64)]] };
+    await send(3, [follows]);
+    await send(10002, []);
+    await send(1, [post(1), post(2, { expires: NOW + 120 }), post(3, { expires: NOW - 5 })]);
+
+    expect(screen.getByText("Post 2")).toBeInTheDocument();
+    expect(screen.getByText("Expires in 2 minutes")).toBeInTheDocument();
+    expect(screen.queryByText("Post 3")).not.toBeInTheDocument();
+    await pass(120);
+    expect(screen.queryByText("Post 2")).not.toBeInTheDocument();
+    expect(screen.getByText("Post 1")).toBeInTheDocument();
   });
 });
 

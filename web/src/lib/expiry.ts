@@ -76,13 +76,13 @@ export function hideExpired(threads: Row[][], now: number): Row[][] {
  * The time in seconds, kept up to date as the labels count down and as each event expires.
  * `beforeChange` runs just before the page changes.
  */
-export function useExpiryClock(events: Event[], beforeChange: () => void): number {
+export function useExpiryClock(events: Event[], beforeChange?: () => void): number {
   const [now, setNow] = useState(() => Date.now() / 1000);
 
   // Also catches up after a phone or laptop sleeps, as long timers come late then.
   useEffect(() => {
     const id = setInterval(() => {
-      beforeChange();
+      beforeChange?.();
       setNow(Date.now() / 1000);
     }, CLOCK_MS);
     return () => clearInterval(id);
@@ -94,7 +94,7 @@ export function useExpiryClock(events: Event[], beforeChange: () => void): numbe
     if (wait > CLOCK_MS) return; // The clock above gets there first.
     const id = setTimeout(
       () => {
-        beforeChange();
+        beforeChange?.();
         setNow(Date.now() / 1000);
       },
       Math.max(0, wait),
