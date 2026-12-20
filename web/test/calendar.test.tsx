@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
@@ -194,6 +194,104 @@ describe("NIP-52 calendar events", () => {
     expect(saved.tags).toContainEqual(["t", "quiz"]);
     expect(saved.tags).toContainEqual(["start", String(startTs)]);
     expect(saved.tags).toContainEqual(["end", String(endTs)]);
+  });
+
+  describe("editing imported events", () => {
+    const venues = [
+      ["location", "Hall A"],
+      ["location", "Hall B"],
+    ];
+    const quiz = makeEvent({
+      tags: [
+        ["d", "quiz"],
+        ["title", "Quzi"],
+        ["start", "1800000045"],
+        ["end", "1800003645"],
+        ["start_tzid", "Europe/Paris"],
+        ["end_tzid", "Europe/Paris"],
+        ...venues,
+        ["r", "https://example.org/rules"],
+      ],
+    });
+    const secretKey = newSecretKey();
+
+    async function edit(event: Event, label: RegExp, value: string) {
+      const relay = new FakeRelay();
+      const view = render(
+        <Composer
+          relay={relay as unknown as Relay}
+          secretKey={secretKey}
+          connected
+          canCreateEvents
+          editingEvent={parseCalendarEvent(event)}
+        />,
+      );
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      view.unmount();
+      return relay.published[0];
+    }
+
+    it("preserves the schedule, venues and links through a title edit and a second edit", async () => {
+      const renamed = await edit(quiz, /^Title$/, "Quiz");
+      const updated = await edit(renamed, /Details/, "Bring a pen");
+      expect(updated.content).toBe("Bring a pen");
+      for (const event of [renamed, updated]) {
+        expect(event.tags).toEqual([["d", "quiz"], ["title", "Quiz"], ...quiz.tags.slice(2)]);
+        const calendar = parseCalendarEvent(event)!;
+        expect(formatEventSchedule(calendar)).toEqual(
+          formatEventSchedule(parseCalendarEvent(quiz)!),
+        );
+        expect(buildSingleEventIcs(calendar)).toContain("DTSTART:20270115T080045Z");
+        expect(buildSingleEventIcs(calendar)).toContain("DTEND:20270115T090045Z");
+      }
+    });
+
+    it.each([
+      [/Start time/, "13:00", "start", "end", "1800003645"],
+      [/End time/, "15:00", "end", "start", "1800000045"],
+    ] as const)("changes only %s", async (label, time, changed, other, original) => {
+      const saved = await edit(quiz, label, time);
+      expect(saved.tags).toContainEqual([changed, String(istDateTimeToUnix("2027-01-15", time))]);
+      expect(saved.tags).toContainEqual([other, original]);
+      expect(saved.tags).toContainEqual([other + "_tzid", "Europe/Paris"]);
+    });
+
+    it("rejects a start after an unchanged end instead of moving the end overnight", async () => {
+      expect(await edit(quiz, /Start time/, "15:00")).toBeUndefined();
+    });
+
+    it("removes the end zone when clearing the end", async () => {
+      const saved = await edit(quiz, /End time/, "");
+      expect(saved.tags.some(([key]) => key === "end" || key === "end_tzid")).toBe(false);
+    });
+
+    it("does not add a missing end or zone", async () => {
+      const saved = await edit({ ...quiz, tags: quiz.tags.slice(0, 3) }, /Details/, "Quiz rules");
+      expect(saved.tags).toEqual(quiz.tags.slice(0, 3));
+    });
+
+    it("keeps an explicit one-day exclusive end and all venues", async () => {
+      const day = makeEvent({
+        kind: 31922,
+        tags: [
+          ["d", "day"],
+          ["title", "Quiz"],
+          ["start", "2027-01-15"],
+          ["end", "2027-01-16"],
+          ...venues,
+        ],
+      });
+      expect((await edit(day, /Details/, "Updated")).tags).toEqual(day.tags);
+    });
+
+    it("changes only the visible venue", async () => {
+      const saved = await edit(quiz, /Place/, "Hall C");
+      expect(saved.tags.filter(([key]) => key === "location")).toEqual([
+        ["location", "Hall C"],
+        venues[1],
+      ]);
+    });
   });
 
   it("disables event publishing while offline", async () => {
