@@ -1,12 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   buildSingleEventIcs,
   calendarFeedUrl,
+  eventStatus,
   formatEventSchedule,
   type CalendarEvent,
 } from "../lib/events";
 import { shortKey } from "../lib/keys";
-import { formatTime, type Profile } from "../lib/posts";
+import type { Profile } from "../lib/posts";
+import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 
 type Props = {
@@ -21,6 +23,13 @@ type Props = {
 
 export function EventCard({ event, profile, handle, canEdit, onEdit, children }: Props) {
   const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const status = eventStatus(event, now);
+  const statusClass = status ? status.toLowerCase().replace(/\s+/g, "-") : "";
   const name = profile?.name || handle || shortKey(event.pubkey);
   const { dateLabel, timeLabel } = formatEventSchedule(event);
   const feedUrl = handle ? calendarFeedUrl(handle) : null;
@@ -50,7 +59,7 @@ export function EventCard({ event, profile, handle, canEdit, onEdit, children }:
   }
 
   return (
-    <article className="post">
+    <article className="post" data-id={event.id}>
       <div className="avatar" aria-hidden="true">
         {name.charAt(0).toUpperCase()}
       </div>
@@ -67,14 +76,15 @@ export function EventCard({ event, profile, handle, canEdit, onEdit, children }:
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <time className="post-time" dateTime={new Date(event.createdAt * 1000).toISOString()}>
-            {formatTime(event.createdAt)}
-          </time>
+          <RelativeTime createdAt={event.createdAt} />
         </header>
 
-        <div className="event-card">
-          <div className="event-badge">
-            {event.kind === 31922 ? "Whole-day event" : "Campus event"}
+        <div className={status === "Ended" ? "event-card event-card-ended" : "event-card"}>
+          <div className="event-card-top">
+            <div className="event-badge">
+              {event.kind === 31922 ? "Whole-day event" : "Campus event"}
+            </div>
+            {status && <span className={`event-status event-status-${statusClass}`}>{status}</span>}
           </div>
           <h3 className="event-title">{event.title}</h3>
           <dl className="event-meta">

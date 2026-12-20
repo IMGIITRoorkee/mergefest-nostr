@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { newSecretKey } from "../src/lib/keys";
 import { Feed } from "../src/components/Feed";
@@ -189,8 +190,8 @@ describe("Loading older posts", () => {
     fireEvent.click(button);
     expect(button).toBeDisabled();
     expect(postSubs(relay)[1].filters).toEqual([
-      { kinds: [1, 31922, 31923], "#t": ["quiz"], since: oldest, until: oldest },
-      { kinds: [1, 31922, 31923], "#t": ["quiz"], until: oldest - 1, limit: 200 },
+      { kinds: [1, 1068, 31922, 31923], "#t": ["quiz"], since: oldest, until: oldest },
+      { kinds: [1, 1068, 31922, 31923], "#t": ["quiz"], until: oldest - 1, limit: 200 },
     ]);
     const ties = Array.from({ length: 201 }, (_, i) => post(`Tie ${i}`, oldest));
     const older = posts.map((p) => post(`Older ${p.content}`, p.created_at - 200));
@@ -293,7 +294,7 @@ describe("Feed after a reconnect", () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
     expect(first.subscriptions[0].filters).toEqual([
-      { kinds: [1, 31922, 31923], "#t": ["quiz"], limit: 200 },
+      { kinds: [1, 1068, 31922, 31923], "#t": ["quiz"], limit: 200 },
       { kinds: [0] },
     ]);
     send(first, [post("round one", NOW - 100)]);
@@ -303,7 +304,7 @@ describe("Feed after a reconnect", () => {
     rerender(feed(second));
     // Profiles have no hashtags, so only the posts are filtered by tag.
     expect(second.subscriptions[0].filters).toEqual([
-      { kinds: [1, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
+      { kinds: [1, 1068, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
@@ -554,5 +555,248 @@ describe("Feed likes subscriptions", () => {
 
     expect(screen.getByRole("button", { name: "Like (1000)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Like (3)" })).toBeInTheDocument();
+  });
+});
+
+describe("Feed while you're reading", () => {
+  // jsdom doesn't lay pages out, so this stands in: the feed starts 200 px down the page and
+  // every post is 100 px tall. `scrolled` is how far down the page you've scrolled.
+  const FEED_TOP = 200;
+  const POST_HEIGHT = 100;
+  let scrolled = 0;
+  const scrollBy = vi.fn((_x: number, y: number) => (scrolled += y));
+  const scrollIntoView = vi.fn();
+  const me = "b".repeat(64);
+
+  function rect(top: number, height: number) {
+    return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    scrolled = 0;
+    scrollBy.mockClear();
+    scrollIntoView.mockClear();
+    vi.stubGlobal("scrollBy", scrollBy);
+    Element.prototype.scrollIntoView = scrollIntoView;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains("feed")) return rect(FEED_TOP - scrolled, 10_000) as DOMRect;
+      if (this.classList.contains("post")) {
+        // Posts sit in thread rows, so count them in the order they're on the page.
+        const index = Array.from(document.querySelectorAll(".feed .post")).indexOf(this);
+        return rect(FEED_TOP + index * POST_HEIGHT - scrolled, POST_HEIGHT) as DOMRect;
+      }
+      return rect(0, 0) as DOMRect;
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function scrollTo(y: number) {
+    scrolled = y;
+    fireEvent.scroll(window);
+  }
+
+  /** A feed with three posts on screen, scrolled down to the third. */
+  function readingFeed(props: { currentPubkey?: string } = {}) {
+    const relay = connectedRelay();
+    render(<Feed relay={relay as unknown as Relay} handles={new Map()} {...props} />);
+    send(relay, [post("one", NOW - 100), post("two", NOW - 200), post("three", NOW - 300)]);
+    scrollTo(450);
+    return relay;
+  }
+
+  const live = (relay: FakeRelay, ...posts: Event[]) => send(relay, posts, { eose: false });
+  const newPostsButton = () => screen.queryByRole("button", { name: /new post/ });
+
+  it("shows new posts straight away at the top of the feed", () => {
+    const relay = connectedRelay();
+    render(feed(relay));
+    send(relay, [post("one", NOW - 100)]);
+    live(relay, post("new", NOW));
+    expect(shownPosts()).toEqual(["new", "one"]);
+    expect(newPostsButton()).not.toBeInTheDocument();
+  });
+
+  it("holds new posts back when you've scrolled down, and counts them", () => {
+    const relay = readingFeed();
+    live(relay, post("new", NOW - 50));
+    expect(shownPosts()).toEqual(["one", "two", "three"]);
+    expect(newPostsButton()).toHaveTextContent("1 new post");
+    expect(newPostsButton()).not.toHaveTextContent("posts");
+
+    live(relay, post("newer", NOW - 20), post("newest", NOW - 10), post("new", NOW - 50));
+    expect(newPostsButton()).toHaveTextContent("3 new posts");
+    // Nothing on screen moved, so there was nothing to put back.
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("shows the new posts and scrolls up when the button is pressed with the keyboard", async () => {
+    // userEvent waits on real timers between key presses.
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    const relay = readingFeed();
+    live(relay, post("new", NOW - 50), post("newer", NOW - 20));
+
+    await user.tab();
+    expect(newPostsButton()).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(shownPosts()).toEqual(["newer", "new", "one", "two", "three"]);
+    expect(newPostsButton()).not.toBeInTheDocument();
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+    expect(screen.getByRole("region", { name: "Posts" })).toHaveFocus();
+  });
+
+  it("shows a reply in its thread straight away while you're reading, and keeps your place", () => {
+    const relay = connectedRelay();
+    render(feed(relay));
+    // Threads only link 64-character hex ids, so these posts use real-looking ones.
+    const root = { ...post("root", NOW - 100), id: "1".repeat(64) };
+    const middle = { ...post("middle", NOW - 200), id: "2".repeat(64) };
+    const reading = { ...post("reading", NOW - 300), id: "3".repeat(64) };
+    send(relay, [root, middle, reading]);
+    scrollTo(450);
+    const readingPost = () =>
+      [...document.querySelectorAll<HTMLElement>(".feed .post")].find(
+        (element) => element.dataset.id === reading.id,
+      )!;
+    const before = readingPost().getBoundingClientRect().top;
+
+    const reply: Event = {
+      ...post("a reply", NOW - 10),
+      id: "4".repeat(64),
+      tags: [["e", root.id, "", "root"]],
+    };
+    live(relay, reply);
+
+    // It goes into its thread, under the root, and isn't counted as a new post.
+    expect(shownPosts()).toEqual(["root", "a reply", "middle", "reading"]);
+    expect(newPostsButton()).not.toBeInTheDocument();
+    // It landed above what you were reading, so the page scrolled to keep that post still.
+    expect(scrollBy).toHaveBeenCalledWith(0, POST_HEIGHT);
+    expect(readingPost().getBoundingClientRect().top).toBe(before);
+  });
+
+  it("holds a reply whose thread isn't on screen, like a new post", () => {
+    const relay = readingFeed();
+    const reply: Event = {
+      ...post("reply to an older post", NOW - 10),
+      id: "5".repeat(64),
+      tags: [["e", "9".repeat(64), "", "root"]],
+    };
+    live(relay, reply);
+    // There's no thread on screen to put it in, so it waits behind the button.
+    expect(shownPosts()).toEqual(["one", "two", "three"]);
+    expect(newPostsButton()).toHaveTextContent("1 new post");
+
+    fireEvent.click(newPostsButton()!);
+    expect(shownPosts()).toContain("reply to an older post");
+    expect(newPostsButton()).not.toBeInTheDocument();
+  });
+
+  it("shows your own new post straight away, without the others", () => {
+    const relay = readingFeed({ currentPubkey: me });
+    live(relay, post("theirs", NOW - 50), { ...post("mine", NOW), pubkey: me });
+    expect(shownPosts()).toEqual(["mine", "one", "two", "three"]);
+    expect(newPostsButton()).toHaveTextContent("1 new post");
+    // Your post went in above what you were reading, so the page scrolled to make up for it.
+    expect(scrollBy).toHaveBeenCalledWith(0, POST_HEIGHT);
+  });
+
+  it("shows a late older post without counting it, and keeps your place", () => {
+    const relay = readingFeed();
+    // You're reading "three". This post goes in between "one" and "two", above it.
+    live(relay, post("late", NOW - 150));
+    expect(shownPosts()).toEqual(["one", "late", "two", "three"]);
+    expect(newPostsButton()).not.toBeInTheDocument();
+    expect(scrollBy).toHaveBeenCalledWith(0, POST_HEIGHT);
+  });
+
+  it("shows the waiting posts when you scroll back up to the top by hand", () => {
+    const relay = readingFeed();
+    live(relay, post("new", NOW - 50));
+    act(() => scrollTo(FEED_TOP - 10));
+    expect(shownPosts()).toEqual(["new", "one", "two", "three"]);
+    expect(newPostsButton()).not.toBeInTheDocument();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("tells screen readers once a burst of posts has stopped arriving", () => {
+    const relay = readingFeed();
+    const status = screen.getByRole("status");
+    live(relay, post("a", NOW - 50));
+    act(() => vi.advanceTimersByTime(500));
+    live(relay, post("b", NOW - 40));
+    act(() => vi.advanceTimersByTime(500));
+    live(relay, post("c", NOW - 30));
+    expect(status).toBeEmptyDOMElement();
+
+    act(() => vi.advanceTimersByTime(1000));
+    expect(status).toHaveTextContent("3 new posts");
+  });
+
+  it("doesn't announce a second, bigger burst while it's still arriving", () => {
+    const relay = readingFeed();
+    const status = screen.getByRole("status");
+    // A first burst of three settles and is announced.
+    live(relay, post("a", NOW - 30), post("b", NOW - 29), post("c", NOW - 28));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(status).toHaveTextContent("3 new posts");
+    fireEvent.click(newPostsButton()!);
+    expect(status).toBeEmptyDOMElement();
+
+    // A second burst of ten arrives a post at a time. When the third lands, the count is 3
+    // again, but it's still arriving, so nothing should be announced yet.
+    for (let i = 0; i < 10; i++) {
+      live(relay, post(`burst ${i}`, NOW - 20 + i));
+      act(() => vi.advanceTimersByTime(100));
+      expect(status).toBeEmptyDOMElement();
+    }
+    act(() => vi.advanceTimersByTime(1000));
+    expect(status).toHaveTextContent("10 new posts");
+  });
+
+  it("counts a reply to a waiting post as part of that post, not a new one", () => {
+    const relay = readingFeed();
+    const waitingPost: Event = { ...post("a new post", NOW - 30), id: "6".repeat(64) };
+    const reply: Event = {
+      ...post("a reply to it", NOW - 20),
+      id: "7".repeat(64),
+      tags: [["e", waitingPost.id, "", "root"]],
+    };
+    live(relay, waitingPost, reply);
+    // The reply will show inside the new post's thread, so the button stands for one post.
+    expect(newPostsButton()).toHaveTextContent("1 new post");
+
+    fireEvent.click(newPostsButton()!);
+    expect(shownPosts()).toEqual(["a new post", "a reply to it", "one", "two", "three"]);
+  });
+
+  it("doesn't hold back posts that come with the first load", () => {
+    const relay = connectedRelay();
+    render(feed(relay));
+    scrollTo(450);
+    send(relay, [post("one", NOW - 100), post("two", NOW - 200)]);
+    expect(shownPosts()).toEqual(["one", "two"]);
+  });
+
+  it("holds back posts caught up after a reconnect", () => {
+    const first = connectedRelay();
+    const { rerender } = render(feed(first));
+    send(first, [post("one", NOW - 100), post("two", NOW - 200), post("three", NOW - 300)]);
+    scrollTo(450);
+
+    first.drop();
+    const second = connectedRelay();
+    rerender(feed(second));
+    send(second, [post("missed", NOW - 30), post("one", NOW - 100)]);
+    expect(shownPosts()).toEqual(["one", "two", "three"]);
+    expect(newPostsButton()).toHaveTextContent("1 new post");
   });
 });

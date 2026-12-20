@@ -120,6 +120,8 @@ jobs:
         env:
           CHAUPAL_DB: conformance.db
           CHAUPAL_OPEN_JOIN: "1"
+          # The suite posts dozens of events a second from one key; it checks NIP-01, not limits.
+          CHAUPAL_MAX_EVENTS_PER_MINUTE: "100000"
         run: |
           uvicorn chaupal.app:create_app --factory --host 127.0.0.1 --port 8000 &
           SERVER_PID=$!

@@ -69,7 +69,10 @@ def test_optional_pubkey_valid(monkeypatch):
     assert Settings.from_env().pubkey == pubkey
 
 
-@pytest.mark.parametrize("bad_pubkey", ["not-a-pubkey", "a" * 63, "a" * 65, "g" * 64])
+@pytest.mark.parametrize(
+    "bad_pubkey",
+    ["not-a-pubkey", "a" * 63, "a" * 65, "g" * 64, "npub1" + "a" * 58],
+)
 def test_optional_pubkey_invalid(monkeypatch, bad_pubkey):
     monkeypatch.setenv("CHAUPAL_PUBKEY", bad_pubkey)
     with pytest.raises(SystemExit) as exc_info:
