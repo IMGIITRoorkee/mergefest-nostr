@@ -74,6 +74,15 @@ CREATE TABLE IF NOT EXISTS feed (
     visibility TEXT
 );
 
+-- When each key last posted, for the rate limit. Every process counts from here, so a key
+-- gets the same limit whichever process it posts through. Rows older than a minute go.
+CREATE TABLE IF NOT EXISTS recent_posts (
+    pubkey TEXT NOT NULL,
+    posted_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recent_posts_pubkey ON recent_posts (pubkey, posted_at);
+CREATE INDEX IF NOT EXISTS recent_posts_posted_at ON recent_posts (posted_at);
+
 -- Small values every process shares: the visibility version, and the last feed row deleted.
 CREATE TABLE IF NOT EXISTS relay_state (
     key TEXT PRIMARY KEY,
@@ -264,6 +273,23 @@ class Store:
         self.db.close()
 
     # ------------------------------------------------------------------ events
+
+    def take_post_slot(self, pubkey: str, now: float, per_minute: int) -> bool:
+        """Count a post by this key, unless it has posted `per_minute` times in the last minute.
+
+        Returns whether it may post. The count and the new row happen in one write, so two
+        processes can't both take the last slot.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM recent_posts WHERE posted_at <= ?", (now - 60,))
+            (count,) = self.db.execute(
+                "SELECT COUNT(*) FROM recent_posts WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if count >= per_minute:
+                return False
+            self.db.execute("INSERT INTO recent_posts VALUES (?, ?)", (pubkey, now))
+        return True
 
     def add_event(self, event: dict) -> bool:
         """Return whether this is a new event accepted by the store.

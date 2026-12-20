@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
@@ -22,7 +22,18 @@ import {
 import type { Handles } from "../lib/handles";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
-import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import {
+  buildLikeEvent,
+  countLikes,
+  emptyFeed,
+  newPostCount,
+  newPostsLabel,
+  parseProfile,
+  receivePost,
+  showWaiting,
+  type FeedPosts,
+  type Profile,
+} from "../lib/posts";
 import { Composer } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
@@ -33,6 +44,8 @@ const PROFILE_KIND = 0;
 const REACTION_KIND = 7;
 const RELAY_PAGE_LIMIT = 500;
 const HIDDEN_LIKES_KEY = "chaupal:hidden-likes";
+
+type FeedTab = "all" | "bookmarks";
 
 function readHiddenLikes(): Set<string> {
   try {
@@ -53,8 +66,6 @@ type Props = {
   connected?: boolean;
 };
 
-type FeedTab = "all" | "bookmarks";
-
 const PAGE_SIZE = 200;
 const FEED_KINDS = [1, ...CALENDAR_KINDS];
 
@@ -63,10 +74,39 @@ const FEED_KINDS = [1, ...CALENDAR_KINDS];
 // fine, because upsertFeedItem skips the ones it has.
 const OVERLAP_SECONDS = 60;
 
+// How long posts have to stop arriving before screen readers are told how many are new.
+const ANNOUNCE_DELAY_MS = 1000;
+
 // nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
 // is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
 // the ping in useRelay takes to notice a dead connection.
 const EOSE_TIMEOUT_MS = 60_000;
+
+/** Whether you've scrolled past the top of the feed, so a post added there would push down what you're reading. */
+function scrolledDown(list: HTMLElement | null): boolean {
+  return list !== null && list.getBoundingClientRect().top < 0;
+}
+
+/** Where an element is from the top of the page, not of the screen, so scrolling doesn't change it. */
+function pageTop(element: Element): number {
+  return element.getBoundingClientRect().top + window.scrollY;
+}
+
+/**
+ * The posts in the feed, however they're wrapped: replies sit inside their thread's row, so
+ * they're not direct children of the list.
+ */
+function postElements(list: HTMLElement): HTMLElement[] {
+  return Array.from(list.querySelectorAll<HTMLElement>("[data-id]"));
+}
+
+type Anchor = { id: string; top: number };
+
+/** The first post you can see, and where it is. */
+function firstVisiblePost(list: HTMLElement): Anchor | null {
+  const element = postElements(list).find((post) => post.getBoundingClientRect().bottom > 0);
+  return element ? { id: element.dataset.id!, top: pageTop(element) } : null;
+}
 
 function addFeedItem(items: Event[], event: Event) {
   if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return items;
@@ -123,16 +163,10 @@ function currentTag() {
   return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
 }
 
-function currentView(): FeedTab {
-  return new URLSearchParams(window.location.search).get("view") === "bookmarks"
-    ? "bookmarks"
-    : "all";
-}
-
 export function Feed(props: Props) {
   const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
-  const [activeTab, setActiveTab] = useState<FeedTab>(currentView);
+  const [view, setView] = useState<FeedTab>("all");
   const [pageSize, setPageSize] = useState<number | null>(PAGE_SIZE);
 
   useEffect(() => {
@@ -154,26 +188,10 @@ export function Feed(props: Props) {
   }, [props.relay]);
 
   useEffect(() => {
-    const update = () => {
-      setTag(currentTag());
-      setActiveTab(currentView());
-    };
+    const update = () => setTag(currentTag());
     window.addEventListener("popstate", update);
     return () => window.removeEventListener("popstate", update);
   }, []);
-
-  function selectTab(next: FeedTab) {
-    setActiveTab(next);
-    const url = new URL(window.location.href);
-    if (next === "bookmarks") url.searchParams.set("view", "bookmarks");
-    else url.searchParams.delete("view");
-    if (url.href !== window.location.href) window.history.pushState(null, "", url.href);
-  }
-
-  const viewerPubkey = props.secretKey
-    ? publicKeyOf(props.secretKey)
-    : (props.currentPubkey ?? null);
-  const effectiveTab: FeedTab = viewerPubkey ? activeTab : "all";
 
   function navigate(event: MouseEvent) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
@@ -184,34 +202,33 @@ export function Feed(props: Props) {
     if (link.href === window.location.href) return;
     window.history.pushState(null, "", link.href);
     setTag(currentTag());
-    selectTab("all");
   }
 
   return (
     <div onClick={navigate}>
-      {viewerPubkey && (
-        <div className="feed-tabs" role="tablist" aria-label="Feed views">
+      {Boolean(props.secretKey || props.currentPubkey) && (
+        <div className="feed-tabs" role="tablist" aria-label="Feed view">
           <button
             type="button"
             role="tab"
-            className={`tab${effectiveTab === "all" ? " active" : ""}`}
-            aria-selected={effectiveTab === "all"}
-            onClick={() => selectTab("all")}
+            aria-selected={view === "all"}
+            className={view === "all" ? "pill active" : "pill"}
+            onClick={() => setView("all")}
           >
             All posts
           </button>
           <button
             type="button"
             role="tab"
-            className={`tab${effectiveTab === "bookmarks" ? " active" : ""}`}
-            aria-selected={effectiveTab === "bookmarks"}
-            onClick={() => selectTab("bookmarks")}
+            aria-selected={view === "bookmarks"}
+            className={view === "bookmarks" ? "pill active" : "pill"}
+            onClick={() => setView("bookmarks")}
           >
             Bookmarks
           </button>
         </div>
       )}
-      {tag && effectiveTab === "all" && (
+      {view === "all" && tag && (
         <div className="tag-header">
           <h2>#{tag}</h2>
           <a className="hashtag" href={window.location.pathname}>
@@ -222,8 +239,8 @@ export function Feed(props: Props) {
       <PostList
         key={revision + ":" + tag}
         {...props}
-        tag={tag}
-        view={effectiveTab}
+        tag={view === "bookmarks" ? "" : tag}
+        view={view}
         pageSize={pageSize}
         refresh={refresh}
       />
@@ -231,7 +248,11 @@ export function Feed(props: Props) {
   );
 }
 
-/** Matching posts and campus events, newest first, with new ones appearing as they arrive. */
+/**
+ * Matching posts and campus events, newest first. New ones appear as they arrive while you're at
+ * the top of the feed. Further down they wait behind a "3 new posts" button, so what you're
+ * reading stays put.
+ */
 function PostList({
   relay,
   handles,
@@ -245,10 +266,13 @@ function PostList({
   pageSize,
   refresh,
 }: Props & { tag: string; view: FeedTab; pageSize: number | null; refresh: () => void }) {
-  const [items, setItems] = useState<Event[]>([]);
   const [bookmarkedExtraItems, setBookmarkedExtraItems] = useState<Event[]>([]);
   const [bookmarkEvents, setBookmarkEvents] = useState<Event[]>([]);
   const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
+  const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
+  const items = feed.shown;
+  const waiting = newPostCount(feed);
+  const list = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
@@ -265,6 +289,71 @@ function PostList({
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : (currentPubkey ?? null);
   const canBookmark = Boolean(secretKey);
+
+  // Posts in the first load are never held back: there's nothing to read yet.
+  const loaded = useRef(false);
+
+  // The subscription below reads this, so that logging in doesn't start it again.
+  const me = currentPubkey ?? undefined;
+  const myKey = useRef(me);
+  useEffect(() => {
+    myKey.current = me;
+  }, [me]);
+
+  // A post you can see and where it was before the feed changed, to put it back there after.
+  const anchor = useRef<Anchor | null>(null);
+
+  // Set when you ask to see the new posts, to scroll up to them once they're on the page.
+  const scrollUp = useRef(false);
+
+  // Runs after every change to the page, before the browser draws it.
+  useLayoutEffect(() => {
+    const element = list.current;
+    const saved = anchor.current;
+    anchor.current = null;
+    if (!element) return;
+
+    if (scrollUp.current) {
+      scrollUp.current = false;
+      element.scrollIntoView({ block: "start" });
+      // The button has gone, so keyboard and screen reader users carry on from the top.
+      element.focus({ preventScroll: true });
+      return;
+    }
+
+    // Your own post, a reply, or one that arrives late and older than the newest can still go in
+    // above what you're reading. Not every browser keeps your place by itself (scroll anchoring),
+    // so we do it, and `overflow-anchor: none` on the feed stops the ones that do from doing it too.
+    if (!saved) return;
+    const post = postElements(element).find((p) => p.dataset.id === saved.id);
+    const moved = post ? pageTop(post) - saved.top : 0;
+    if (moved !== 0) window.scrollBy(0, moved);
+  });
+
+  // Scrolling back up to the top by hand shows what was waiting.
+  useEffect(() => {
+    function onScroll() {
+      if (!scrolledDown(list.current)) setFeed(showWaiting);
+    }
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Screen readers hear the count once posts stop arriving, not once for every post in a burst.
+  // This remembers which waiting posts settled, not how many: after they're shown, a new burst
+  // that passes the same number on its way up mustn't look settled.
+  const [settled, setSettled] = useState<Event[] | null>(null);
+  useEffect(() => {
+    if (feed.waiting.length === 0) return;
+    const timer = setTimeout(() => setSettled(feed.waiting), ANNOUNCE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [feed.waiting]);
+  const announcement = waiting > 0 && settled === feed.waiting ? newPostsLabel(waiting) : "";
+
+  function showNew() {
+    scrollUp.current = true;
+    setFeed(showWaiting);
+  }
 
   // We have everything up to this time (in seconds), or 0 if the first load hasn't finished.
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
@@ -332,7 +421,12 @@ function PostList({
             count++;
             oldest = Math.min(oldest, event.created_at);
           }
-          setItems((current) => addFeedItem(current, event));
+          // Skip calendar events whose start/end tags are missing, broken, or out of range.
+          if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
+          const hold = loaded.current && scrolledDown(list.current);
+          // Several posts can arrive before the page changes: keep the first place we saw.
+          if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
+          setFeed((current) => receivePost(current, event, { hold, me: myKey.current }));
         }
       },
       oneose() {
@@ -340,6 +434,7 @@ function PostList({
         // moved syncedTo before this and the connection dropped, we'd never ask for the
         // older ones.
         caughtUp = true;
+        loaded.current = true;
         if (filter.since === undefined) setCursor({ oldest, count });
         syncedTo.current = newest;
         setLoading(false);
@@ -348,14 +443,52 @@ function PostList({
   }, [relay, tag, attempt, refresh]);
 
   useEffect(() => {
+    const button = loadButton.current;
+    if (!button || paging !== "idle" || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setPaging("loading");
+      },
+      { rootMargin: "0px 0px 300px" },
+    );
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [until, paging]);
+
+  useEffect(() => {
+    if (until === null || paging !== "loading" || !relay.connected) return;
+
+    // Fetch the entire boundary second separately so ties cannot fill the older page.
+    const filter: Filter = { kinds: FEED_KINDS, until };
+    if (tag) filter["#t"] = [tag];
+    const filters: Filter[] = [{ ...filter, since: until }];
+    if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
+
+    const page: Event[] = [];
+    const retry = () => setPaging("error");
+    return subscribeToPosts(relay, filters, {
+      ontimeout: retry,
+      onclose: retry,
+      onevent(event) {
+        page.push(event);
+      },
+      oneose() {
+        const older = page.filter((event) => event.created_at < until);
+        setFeed((current) => ({ ...current, shown: page.reduce(addFeedItem, current.shown) }));
+        setCursor({ oldest: Math.min(...older.map((p) => p.created_at)), count: older.length });
+        setPaging("idle");
+      },
+    });
+  }, [relay, tag, until, paging, pageSize]);
+
+  useEffect(() => {
     if (!viewerPubkey) return;
     const sub = relay.subscribe([{ kinds: [BOOKMARK_LIST_KIND], authors: [viewerPubkey] }], {
       onevent(event) {
         if (event.kind !== BOOKMARK_LIST_KIND || event.pubkey !== viewerPubkey) return;
-        setBookmarkEvents((current) => {
-          if (current.some((e) => e.id === event.id)) return current;
-          return [...current, event];
-        });
+        setBookmarkEvents((current) =>
+          current.some((e) => e.id === event.id) ? current : [...current, event],
+        );
       },
       oneose() {},
     });
@@ -405,7 +538,7 @@ function PostList({
     let active = true;
     const sub = relay.subscribe(filters, {
       onevent(event) {
-        if (active) setBookmarkedExtraItems((current) => addFeedItem(current, event));
+        if (active) setBookmarkedExtraItems((current) => upsertFeedItem(current, event));
       },
       oneose() {
         if (active) setLoadedBookmarksSig(bookmarkRefsSignature);
@@ -416,45 +549,6 @@ function PostList({
       sub.close();
     };
   }, [relay, view, viewerPubkey, bookmarkRefsSignature]);
-
-  useEffect(() => {
-    const button = loadButton.current;
-    if (!button || paging !== "idle" || !window.IntersectionObserver) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) setPaging("loading");
-      },
-      { rootMargin: "0px 0px 300px" },
-    );
-    observer.observe(button);
-    return () => observer.disconnect();
-  }, [until, paging]);
-
-  useEffect(() => {
-    if (until === null || paging !== "loading" || !relay.connected) return;
-
-    // Fetch the entire boundary second separately so ties cannot fill the older page.
-    const filter: Filter = { kinds: FEED_KINDS, until };
-    if (tag) filter["#t"] = [tag];
-    const filters: Filter[] = [{ ...filter, since: until }];
-    if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
-
-    const page: Event[] = [];
-    const retry = () => setPaging("error");
-    return subscribeToPosts(relay, filters, {
-      ontimeout: retry,
-      onclose: retry,
-      onevent(event) {
-        page.push(event);
-      },
-      oneose() {
-        const older = page.filter((event) => event.created_at < until);
-        setItems((current) => page.reduce(addFeedItem, current));
-        setCursor({ oldest: Math.min(...older.map((p) => p.created_at)), count: older.length });
-        setPaging("idle");
-      },
-    });
-  }, [relay, tag, until, paging, pageSize]);
 
   useEffect(() => {
     likesClosed.current = false;
@@ -548,54 +642,66 @@ function PostList({
     );
   }
 
-  async function toggleBookmarkRef(target: BookmarkRef) {
+  async function updateBookmarks(target: BookmarkRef) {
     if (!secretKey || !viewerPubkey) return;
-    const nextListEvent = buildSignedBookmarkList(activeBookmarkList, target, secretKey);
-    await relay.publish(nextListEvent);
-    setBookmarkEvents((c) =>
-      c.some((e) => e.id === nextListEvent.id) ? c : [...c, nextListEvent],
+    const signed = buildSignedBookmarkList(activeBookmarkList, target, secretKey);
+    await relay.publish(signed);
+    setBookmarkEvents((current) =>
+      current.some((e) => e.id === signed.id) ? current : [...current, signed],
     );
   }
+
   async function togglePostBookmark(post: Event) {
-    await toggleBookmarkRef(bookmarkRefForEvent(post));
+    await updateBookmarks(bookmarkRefForEvent(post));
   }
-  async function toggleCalendarBookmark(ce: CalendarEvent) {
-    await toggleBookmarkRef(bookmarkRefForCalendarEvent(ce));
+
+  async function toggleCalendarBookmark(calendarEvent: CalendarEvent) {
+    await updateBookmarks(bookmarkRefForCalendarEvent(calendarEvent));
   }
+
   if (view === "bookmarks") {
-    const combinedItems = [...items];
-    for (const extra of bookmarkedExtraItems) {
-      if (!combinedItems.some((item) => item.id === extra.id)) combinedItems.push(extra);
-    }
-    const bookmarkedItems = resolveBookmarkedItems(combinedItems, activeBookmarkList);
     const publicNote = <p className="muted">Bookmarks are saved as public relay events.</p>;
-    if (bookmarksLoading && bookmarkedItems.length === 0)
+    if (!viewerPubkey) {
+      return (
+        <div>
+          {publicNote}
+          <p className="muted">Log in to view your bookmarks.</p>
+        </div>
+      );
+    }
+    const candidateMap = new Map<string, Event>();
+    for (const item of items) candidateMap.set(item.id, item);
+    for (const extra of bookmarkedExtraItems) candidateMap.set(extra.id, extra);
+    const bookmarkedItems = resolveBookmarkedItems([...candidateMap.values()], activeBookmarkList);
+    if (bookmarksLoading && bookmarkedItems.length === 0) {
       return (
         <div>
           {publicNote}
           <p className="muted">Loading bookmarks…</p>
         </div>
       );
-    if (bookmarkedItems.length === 0)
+    }
+    if (bookmarkedItems.length === 0) {
       return (
         <div>
           {publicNote}
           <p className="muted">No bookmarked posts or events yet.</p>
         </div>
       );
+    }
     const allLikes = Object.values(likesById);
     return (
       <section className="feed" aria-label="Bookmarks">
         {publicNote}
         {bookmarkedItems.map((event) => {
-          const ce = parseCalendarEvent(event);
-          if (ce) {
+          const calendarEvent = parseCalendarEvent(event);
+          if (calendarEvent) {
             const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
-            const ref = bookmarkRefForCalendarEvent(ce);
+            const ref = bookmarkRefForCalendarEvent(calendarEvent);
             return (
               <EventCard
-                key={`${event.pubkey}:${event.kind}:${ce.dTag}`}
-                event={ce}
+                key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
+                event={calendarEvent}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 canEdit={canEdit}
@@ -603,7 +709,19 @@ function PostList({
                 canBookmark={canBookmark}
                 bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
                 onBookmark={toggleCalendarBookmark}
-              />
+              >
+                {secretKey && (
+                  <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
+                )}
+                {secretKey && profileEvents[event.pubkey] && (
+                  <Report
+                    post={profileEvents[event.pubkey]}
+                    relay={relay}
+                    secretKey={secretKey}
+                    label="Report profile"
+                  />
+                )}
+              </EventCard>
             );
           }
           const raw = countLikes(allLikes, event.id, viewerPubkey);
@@ -633,6 +751,7 @@ function PostList({
       </section>
     );
   }
+
   if (loading) return <p className="muted">Loading posts…</p>;
   if (items.length === 0 && until === null)
     return <p className="muted">No posts yet. Say hello!</p>;
@@ -643,105 +762,41 @@ function PostList({
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
   return (
-    <section className="feed" aria-label="Posts">
-      {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
-      {items.flatMap((event) => {
-        const calendarEvent = parseCalendarEvent(event);
-        if (calendarEvent) {
-          const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
-          const ref = bookmarkRefForCalendarEvent(calendarEvent);
-          return (
-            <EventCard
-              key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
-              event={calendarEvent}
-              profile={profiles[event.pubkey]}
-              handle={handles.get(event.pubkey)}
-              canEdit={canEdit}
-              onEdit={onEditEvent}
-              canBookmark={canBookmark}
-              bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
-              onBookmark={toggleCalendarBookmark}
-            >
-              {secretKey && (
-                <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
-              )}
-              {secretKey && profileEvents[event.pubkey] && (
-                <Report
-                  post={profileEvents[event.pubkey]}
-                  relay={relay}
-                  secretKey={secretKey}
-                  label="Report profile"
-                />
-              )}
-            </EventCard>
-          );
-        }
-        const rows = threads.get(event.id);
-        if (!rows) return [];
-        const rootId = rows[0].event.id;
-        const expanded = !collapsed.has(rootId);
-        const count = rows.length - 1;
-        return rows.map(({ event, depth, parent, missing }) => {
-          const author =
-            parent &&
-            (profiles[parent.pubkey]?.name ||
-              handles.get(parent.pubkey) ||
-              shortKey(parent.pubkey));
-          const raw = countLikes(allLikes, event.id, viewerPubkey);
-          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-          const likedByMe = raw.likedByMe && !hidden;
-          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
-          const ref = bookmarkRefForEvent(event);
-          return (
-            <div
-              key={`${event.id}:${viewerPubkey ?? ""}`}
-              hidden={depth > 0 && !expanded}
-              className={depth ? "thread-reply" : undefined}
-              style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
-            >
-              <Post
-                event={event}
+    <>
+      {/* No height of its own, so showing the button doesn't move the posts. */}
+      <div className="new-posts">
+        {waiting > 0 && (
+          <button type="button" onClick={showNew}>
+            <span aria-hidden="true">↑ </span>
+            {newPostsLabel(waiting)}
+          </button>
+        )}
+      </div>
+      <p className="visually-hidden" role="status">
+        {announcement}
+      </p>
+      <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
+        {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
+        {items.flatMap((event) => {
+          const calendarEvent = parseCalendarEvent(event);
+          if (calendarEvent) {
+            const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
+            const ref = bookmarkRefForCalendarEvent(calendarEvent);
+            return (
+              <EventCard
+                key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
+                event={calendarEvent}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
-                likeCount={likeCount}
-                likedByMe={likedByMe}
-                canLike={Boolean(secretKey)}
-                onLike={toggleLike}
+                canEdit={canEdit}
+                onEdit={onEditEvent}
                 canBookmark={canBookmark}
                 bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
-                onBookmark={togglePostBookmark}
-                context={
-                  missing
-                    ? "In reply to a post outside this feed"
-                    : author
-                      ? "↳ Replying to " + author
-                      : undefined
-                }
+                onBookmark={toggleCalendarBookmark}
               >
-                <div className="reply-actions">
-                  {secretKey && (
-                    <Reply
-                      relay={relay}
-                      connected={connected ?? relay.connected}
-                      secretKey={secretKey}
-                      event={event}
-                      expand={() => {
-                        if (!expanded) toggleThread(rootId);
-                      }}
-                    />
-                  )}
-                  {depth === 0 && count > 0 && (
-                    <button
-                      type="button"
-                      className="link"
-                      aria-expanded={expanded}
-                      onClick={() => toggleThread(rootId)}
-                    >
-                      {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
-                    </button>
-                  )}
-                </div>
-                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                {secretKey && (
+                  <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
+                )}
                 {secretKey && profileEvents[event.pubkey] && (
                   <Report
                     post={profileEvents[event.pubkey]}
@@ -750,27 +805,105 @@ function PostList({
                     label="Report profile"
                   />
                 )}
-              </Post>
-            </div>
-          );
-        });
-      })}
-      {until !== null && (
-        <button
-          ref={loadButton}
-          className="load-older"
-          type="button"
-          disabled={paging === "loading" || !relay.connected}
-          onClick={() => setPaging("loading")}
-        >
-          {paging === "loading"
-            ? "Loading older posts…"
-            : paging === "error"
-              ? "Retry loading older posts"
-              : "Load older posts"}
-        </button>
-      )}
-    </section>
+              </EventCard>
+            );
+          }
+          const rows = threads.get(event.id);
+          if (!rows) return [];
+          const rootId = rows[0].event.id;
+          const expanded = !collapsed.has(rootId);
+          const count = rows.length - 1;
+          return rows.map(({ event, depth, parent, missing }) => {
+            const author =
+              parent &&
+              (profiles[parent.pubkey]?.name ||
+                handles.get(parent.pubkey) ||
+                shortKey(parent.pubkey));
+            const raw = countLikes(allLikes, event.id, viewerPubkey);
+            const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
+            const likedByMe = raw.likedByMe && !hidden;
+            const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+            const ref = bookmarkRefForEvent(event);
+            return (
+              <div
+                key={`${event.id}:${viewerPubkey ?? ""}`}
+                hidden={depth > 0 && !expanded}
+                className={depth ? "thread-reply" : undefined}
+                style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
+              >
+                <Post
+                  event={event}
+                  profile={profiles[event.pubkey]}
+                  handle={handles.get(event.pubkey)}
+                  likeCount={likeCount}
+                  likedByMe={likedByMe}
+                  canLike={Boolean(secretKey)}
+                  onLike={toggleLike}
+                  canBookmark={canBookmark}
+                  bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
+                  onBookmark={togglePostBookmark}
+                  context={
+                    missing
+                      ? "In reply to a post outside this feed"
+                      : author
+                        ? "↳ Replying to " + author
+                        : undefined
+                  }
+                >
+                  <div className="reply-actions">
+                    {secretKey && (
+                      <Reply
+                        relay={relay}
+                        connected={connected ?? relay.connected}
+                        secretKey={secretKey}
+                        event={event}
+                        expand={() => {
+                          if (!expanded) toggleThread(rootId);
+                        }}
+                      />
+                    )}
+                    {depth === 0 && count > 0 && (
+                      <button
+                        type="button"
+                        className="link"
+                        aria-expanded={expanded}
+                        onClick={() => toggleThread(rootId)}
+                      >
+                        {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+                      </button>
+                    )}
+                  </div>
+                  {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                  {secretKey && profileEvents[event.pubkey] && (
+                    <Report
+                      post={profileEvents[event.pubkey]}
+                      relay={relay}
+                      secretKey={secretKey}
+                      label="Report profile"
+                    />
+                  )}
+                </Post>
+              </div>
+            );
+          });
+        })}
+        {until !== null && (
+          <button
+            ref={loadButton}
+            className="load-older"
+            type="button"
+            disabled={paging === "loading" || !relay.connected}
+            onClick={() => setPaging("loading")}
+          >
+            {paging === "loading"
+              ? "Loading older posts…"
+              : paging === "error"
+                ? "Retry loading older posts"
+                : "Load older posts"}
+          </button>
+        )}
+      </section>
+    </>
   );
 }
 

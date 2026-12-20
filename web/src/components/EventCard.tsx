@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   buildSingleEventIcs,
   calendarFeedUrl,
+  eventStatus,
   formatEventSchedule,
   type CalendarEvent,
 } from "../lib/events";
@@ -36,6 +37,13 @@ export function EventCard({
   const [copied, setCopied] = useState(false);
   const [bookmarking, setBookmarking] = useState(false);
   const [bookmarkError, setBookmarkError] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const status = eventStatus(event, now);
+  const statusClass = status ? status.toLowerCase().replace(/\s+/g, "-") : "";
   const name = profile?.name || handle || shortKey(event.pubkey);
   const { dateLabel, timeLabel } = formatEventSchedule(event);
   const feedUrl = handle ? calendarFeedUrl(handle) : null;
@@ -78,7 +86,7 @@ export function EventCard({
   }
 
   return (
-    <article className="post">
+    <article className="post" data-id={event.id}>
       <div className="avatar" aria-hidden="true">
         {name.charAt(0).toUpperCase()}
       </div>
@@ -100,9 +108,12 @@ export function EventCard({
           </time>
         </header>
 
-        <div className="event-card">
-          <div className="event-badge">
-            {event.kind === 31922 ? "Whole-day event" : "Campus event"}
+        <div className={status === "Ended" ? "event-card event-card-ended" : "event-card"}>
+          <div className="event-card-top">
+            <div className="event-badge">
+              {event.kind === 31922 ? "Whole-day event" : "Campus event"}
+            </div>
+            {status && <span className={`event-status event-status-${statusClass}`}>{status}</span>}
           </div>
           <h3 className="event-title">{event.title}</h3>
           <dl className="event-meta">

@@ -194,6 +194,7 @@ def relay_info(settings: Settings) -> dict:
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,
+            "max_subscriptions": settings.max_subscriptions,
             "restricted_writes": True,
         },
     }

@@ -52,6 +52,9 @@ The server reads a few settings from environment variables, all optional:
 | `CHAUPAL_MAX_MESSAGE_BYTES` | `65536` | Bigger messages are refused |
 | `CHAUPAL_MAX_LIMIT` | `500` | The most events one filter can ask for |
 | `CHAUPAL_MAX_QUEUE` | `256` | A client with more new events than this waiting to be sent is disconnected |
+| `CHAUPAL_MAX_EVENTS_PER_MINUTE` | `30` | Events one key can post in any 60 seconds. One connection gets the same, whatever keys it uses. |
+| `CHAUPAL_MAX_SUBSCRIPTIONS` | `20` | Subscriptions one connection can have open |
+| `CHAUPAL_MAX_FILTERS` | `10` | Filters one `REQ` can have |
 | `CHAUPAL_SYNC_PUBKEY` | unset | On the primary, allow this backup's 64-character hex public key to read private data and upload signed events |
 
 ### Keeping a backup relay in sync
