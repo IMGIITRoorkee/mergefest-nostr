@@ -49,6 +49,17 @@ describe("keys", () => {
     expect(backup.startsWith("ncryptsec1")).toBe(true);
     expect(decryptSecretKey(backup, "campus-chai-42")).toEqual(key);
     expect(decryptSecretKey(`  ${backup}\n`, "campus-chai-42")).toEqual(key);
+
+    const exactMin = encryptSecretKey(key, "ten-chars!", 12);
+    expect(decryptSecretKey(exactMin, "ten-chars!")).toEqual(key);
+  });
+
+  it("refuses short passwords when creating a backup", () => {
+    const key = newSecretKey();
+    expect(() => encryptSecretKey(key, "")).toThrow("Enter a password");
+    for (const shortPassword of ["1", "1234", "123456789", "          "]) {
+      expect(() => encryptSecretKey(key, shortPassword)).toThrow("at least 10 characters");
+    }
   });
 
   it("fails clearly with a wrong password or invalid backup", () => {
@@ -59,6 +70,5 @@ describe("keys", () => {
       "doesn't look like an encrypted backup",
     );
     expect(() => decryptSecretKey(backup, "")).toThrow("Enter the password");
-    expect(() => encryptSecretKey(key, "")).toThrow("Enter a password");
   });
 });

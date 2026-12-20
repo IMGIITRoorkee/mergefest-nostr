@@ -67,6 +67,46 @@ describe("YourKey", () => {
     }
   });
 
+  it("refuses short passwords before downloading a backup", () => {
+    const secretKey = newSecretKey();
+    const pubkey = publicKeyOf(secretKey);
+    const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    const createObjectURL = vi.fn();
+
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      render(<YourKey secretKey={secretKey} pubkey={pubkey} onClose={() => {}} />);
+
+      expect(
+        screen.getByText(/short passwords can be guessed if someone finds the file/i),
+      ).toBeInTheDocument();
+
+      for (const shortPassword of ["1", "123456789", "          "]) {
+        fireEvent.change(screen.getByLabelText("Password"), { target: { value: shortPassword } });
+        fireEvent.change(screen.getByLabelText("Confirm password"), {
+          target: { value: shortPassword },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Download encrypted backup" }));
+
+        expect(
+          screen.getByText("Use at least 10 characters (a few words as a passphrase works well)."),
+        ).toBeInTheDocument();
+      }
+      expect(createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      if (originalCreateObjectURL) {
+        Object.defineProperty(URL, "createObjectURL", originalCreateObjectURL);
+      } else {
+        delete (URL as { createObjectURL?: unknown }).createObjectURL;
+      }
+    }
+  });
+
   it("refuses mismatched passwords and downloads a valid encrypted backup when they match", async () => {
     const secretKey = newSecretKey();
     const pubkey = publicKeyOf(secretKey);
@@ -95,9 +135,9 @@ describe("YourKey", () => {
     try {
       render(<YourKey secretKey={secretKey} pubkey={pubkey} onClose={() => {}} />);
 
-      fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pass-one" } });
+      fireEvent.change(screen.getByLabelText("Password"), { target: { value: "campus-pass-one" } });
       fireEvent.change(screen.getByLabelText("Confirm password"), {
-        target: { value: "pass-two" },
+        target: { value: "campus-pass-two" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Download encrypted backup" }));
 
@@ -105,7 +145,7 @@ describe("YourKey", () => {
       expect(createObjectURL).not.toHaveBeenCalled();
 
       fireEvent.change(screen.getByLabelText("Confirm password"), {
-        target: { value: "pass-one" },
+        target: { value: "campus-pass-one" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Download encrypted backup" }));
 
@@ -113,7 +153,7 @@ describe("YourKey", () => {
       expect(savedBlob).not.toBeNull();
       const encrypted = (await readBlobText(savedBlob!)).trim();
       expect(encrypted.startsWith("ncryptsec1")).toBe(true);
-      expect(decryptSecretKey(encrypted, "pass-one")).toEqual(secretKey);
+      expect(decryptSecretKey(encrypted, "campus-pass-one")).toEqual(secretKey);
       expect(screen.getByText(/Encrypted backup downloaded/i)).toBeInTheDocument();
     } finally {
       if (originalCreateObjectURL) {
@@ -160,7 +200,7 @@ describe("Join restore from backup", () => {
 
   it("loads an uploaded backup file and restores it", async () => {
     const secretKey = newSecretKey();
-    const encrypted = encryptSecretKey(secretKey, "file-pass", 12);
+    const encrypted = encryptSecretKey(secretKey, "file-passphrase", 12);
     const onReady = vi.fn();
     const file = new File([encrypted], "chaupal-backup.txt", { type: "text/plain" });
 
@@ -173,7 +213,7 @@ describe("Join restore from backup", () => {
     expect(await screen.findByText("Loaded: chaupal-backup.txt")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Backup password"), {
-      target: { value: "file-pass" },
+      target: { value: "file-passphrase" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
 

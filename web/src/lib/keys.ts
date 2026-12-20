@@ -10,6 +10,8 @@ import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 
 const STORAGE_KEY = "chaupal:secret-key";
 
+export const MIN_BACKUP_PASSWORD_LENGTH = 10;
+
 export function newSecretKey(): Uint8Array {
   return generateSecretKey();
 }
@@ -68,6 +70,11 @@ export function encodeSecretKey(secretKey: Uint8Array): string {
 export function encryptSecretKey(secretKey: Uint8Array, password: string, logn?: number): string {
   if (!password) {
     throw new Error("Enter a password to protect your backup.");
+  }
+  if (password.trim().length < MIN_BACKUP_PASSWORD_LENGTH) {
+    throw new Error(
+      `Use at least ${MIN_BACKUP_PASSWORD_LENGTH} characters (a few words as a passphrase works well).`,
+    );
   }
   return logn === undefined
     ? nip49.encrypt(secretKey, password)

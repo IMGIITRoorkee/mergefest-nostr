@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { encodePublicKey, encodeSecretKey, encryptSecretKey } from "../lib/keys";
+import {
+  encodePublicKey,
+  encodeSecretKey,
+  encryptSecretKey,
+  MIN_BACKUP_PASSWORD_LENGTH,
+} from "../lib/keys";
 
 type Props = {
   secretKey: Uint8Array;
@@ -61,6 +66,12 @@ export function YourKey({ secretKey, pubkey, onClose }: Props) {
 
     if (!password) {
       setBackupError("Enter a password to protect your backup.");
+      return;
+    }
+    if (password.trim().length < MIN_BACKUP_PASSWORD_LENGTH) {
+      setBackupError(
+        `Use at least ${MIN_BACKUP_PASSWORD_LENGTH} characters (a few words as a passphrase works well).`,
+      );
       return;
     }
     if (password !== confirmPassword) {
@@ -133,9 +144,14 @@ export function YourKey({ secretKey, pubkey, onClose }: Props) {
                 setBackupMessage("");
               }}
               autoComplete="new-password"
+              aria-describedby="backup-password-hint"
               required
             />
           </label>
+          <p id="backup-password-hint" className="muted">
+            Use at least {MIN_BACKUP_PASSWORD_LENGTH} characters, like a few words together — short
+            passwords can be guessed if someone finds the file.
+          </p>
           <label>
             Confirm password
             <input
