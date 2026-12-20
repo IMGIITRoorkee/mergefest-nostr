@@ -84,6 +84,49 @@ jobs:
       - name: Build
         run: npm run build
 
+  conformance:
+    name: NIP-01 conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: "**/pyproject.toml"
+
+      - name: Install server and conformance
+        run: |
+          pip install -e ./server
+          pip install -e "./conformance[dev]"
+
+      - name: Lint conformance
+        run: |
+          ruff check conformance
+          ruff format --check conformance
+
+      - name: Run conformance against Chaupal
+        env:
+          CHAUPAL_DB: conformance.db
+          CHAUPAL_OPEN_JOIN: "1"
+        run: |
+          uvicorn chaupal.app:create_app --factory --host 127.0.0.1 --port 8000 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/ >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          pytest conformance \
+            --relay-url=ws://127.0.0.1:8000 \
+            --join-url=http://127.0.0.1:8000/api/join \
+            --require-writes \
+            --known-failures=conformance/chaupal_known_failures.json
+
   secrets:
     name: No secrets committed
     runs-on: ubuntu-latest
@@ -122,7 +165,7 @@ jobs:
     # The one check branch protection requires, so matrix or job renames never break it.
     name: CI passed
     if: always()
-    needs: [server, web, secrets, workflows]
+    needs: [server, web, conformance, secrets, workflows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

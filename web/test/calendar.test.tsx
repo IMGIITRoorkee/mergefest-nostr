@@ -11,7 +11,7 @@ import {
   parseCalendarEvent,
   upsertFeedItem,
 } from "../src/lib/events";
-import { newSecretKey } from "../src/lib/keys";
+import { newSecretKey, publicKeyOf } from "../src/lib/keys";
 import { storedKeySigner } from "../src/lib/signer";
 import { FakeRelay } from "./fakeRelay";
 
@@ -182,6 +182,7 @@ describe("NIP-52 calendar events", () => {
       <Composer
         relay={relay as unknown as Relay}
         signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
         connected={true}
         canCreateEvents={true}
         editingEvent={parsed}
@@ -206,6 +207,7 @@ describe("NIP-52 calendar events", () => {
       <Composer
         relay={relay as unknown as Relay}
         signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
         connected={true}
         canCreateEvents={true}
       />,
@@ -218,6 +220,7 @@ describe("NIP-52 calendar events", () => {
       <Composer
         relay={relay as unknown as Relay}
         signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
         connected={false}
         canCreateEvents={true}
       />,

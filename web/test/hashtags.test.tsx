@@ -4,10 +4,11 @@ import { Relay, type Event } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
 import { Feed } from "../src/components/Feed";
 import { hashtagTags } from "../src/lib/hashtags";
-import { newSecretKey } from "../src/lib/keys";
+import { newSecretKey, publicKeyOf } from "../src/lib/keys";
 import { storedKeySigner } from "../src/lib/signer";
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
 
@@ -31,7 +32,15 @@ describe("hashtags", () => {
   it("publishes the tags with the original post text", async () => {
     const relay = new Relay("ws://localhost:8000");
     const publish = vi.spyOn(relay, "publish").mockResolvedValue("");
-    render(<Composer relay={relay} signer={storedKeySigner(newSecretKey())} connected />);
+    const secretKey = newSecretKey();
+    render(
+      <Composer
+        relay={relay}
+        signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
+        connected
+      />,
+    );
     const content = "Quiz on Friday #Quiz #LHC";
     fireEvent.change(screen.getByLabelText("New post"), { target: { value: content } });
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
@@ -50,6 +59,7 @@ describe("hashtags", () => {
 });
 
 function renderFeed() {
+  vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 500 } }));
   const close = vi.fn();
   const relay = new Relay("ws://localhost:8000");
   // The feed ignores EOSE from a relay that isn't connected.
@@ -102,19 +112,19 @@ describe("tag feed", () => {
       handlers.onevent?.(post(content));
       handlers.oneose?.();
     });
-    const link = screen.getByRole("link");
+    const link = screen.getByRole("link", { name: "#Quiz" });
     expect(link).toHaveAttribute("href", "?tag=quiz");
     expect(link).toHaveTextContent("#Quiz");
     expect(screen.getByRole("article")).toHaveTextContent(content);
     fireEvent.click(link);
     expect(window.location.search).toBe("?tag=quiz");
-    expect(close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
-    expect(subscribe.mock.calls[1][0][0]["#t"]).toEqual(["quiz"]);
+    expect(subscribe.mock.calls[2][0][0]["#t"]).toEqual(["quiz"]);
 
     window.history.back();
-    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(3));
-    expect(subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
-    expect(close).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(4));
+    expect(subscribe.mock.calls[3][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+    expect(close).toHaveBeenCalledTimes(3);
   });
 });

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
+import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
 import type { CalendarEvent } from "./lib/events";
@@ -24,6 +25,7 @@ export default function App() {
   });
   const [pubkey, setPubkey] = useState<string | null>(null);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
@@ -95,24 +97,39 @@ export default function App() {
     setSigner(null);
     setPubkey(null);
     setEditingEvent(null);
+    setEditingProfile(false);
   }
 
   const content =
     relay && signer ? (
       <>
-        <Composer
-          key={editingEvent ? editingEvent.id : "new"}
-          relay={relay}
-          signer={signer}
-          connected={status === "connected"}
-          canCreateEvents={allowEvents}
-          editingEvent={editingEvent}
-          onCancelEdit={() => setEditingEvent(null)}
-        />
+        {editingProfile && pubkey && (
+          <EditProfile
+            key={pubkey}
+            relay={relay}
+            signer={signer}
+            pubkey={pubkey}
+            connected={status === "connected"}
+            onClose={() => setEditingProfile(false)}
+          />
+        )}
+        {pubkey && (
+          <Composer
+            key={editingEvent ? editingEvent.id : "new"}
+            relay={relay}
+            signer={signer}
+            pubkey={pubkey}
+            connected={status === "connected"}
+            canCreateEvents={allowEvents}
+            editingEvent={editingEvent}
+            onCancelEdit={() => setEditingEvent(null)}
+          />
+        )}
         <Feed
           relay={relay}
           handles={handles}
           signer={signer}
+          connected={status === "connected"}
           currentPubkey={pubkey}
           canCreateEvents={allowEvents}
           onEditEvent={(ev) => {
@@ -135,6 +152,13 @@ export default function App() {
         {pubkey && (
           <div className="me">
             <span>{myHandle ? `@${myHandle}` : shortKey(pubkey)}</span>
+            <button
+              type="button"
+              className="link"
+              onClick={() => setEditingProfile((open) => !open)}
+            >
+              {editingProfile ? "Close profile" : "Edit profile"}
+            </button>
             <button type="button" className="link" onClick={logOut}>
               Log out
             </button>

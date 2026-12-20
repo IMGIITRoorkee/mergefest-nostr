@@ -1,5 +1,5 @@
 import type { Event } from "nostr-tools";
-
+import type { Signer } from "./signer";
 /** What a kind 0 event says about a person or club (NIP-01). */
 export type Profile = {
   name?: string;
@@ -39,4 +39,55 @@ export function formatTime(createdAt: number): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+/** Per NIP-25, kind 7 with content "+" or "" is a like/upvote. */
+export function isLikeEvent(event: Event): boolean {
+  return event.kind === 7 && (event.content === "+" || event.content === "");
+}
+
+/** Per NIP-25, the target event id is the last "e" tag on the reaction event. */
+export function targetPostId(event: Event): string | null {
+  for (let i = event.tags.length - 1; i >= 0; i--) {
+    const tag = event.tags[i];
+    if (tag[0] === "e" && typeof tag[1] === "string" && tag[1].length > 0) {
+      return tag[1];
+    }
+  }
+  return null;
+}
+
+/** Build and sign a NIP-25 like event (kind 7) for a post. */
+export async function buildLikeEvent(
+  post: Pick<Event, "id" | "pubkey">,
+  signer: Signer,
+  createdAt = Math.floor(Date.now() / 1000),
+): Promise<Event> {
+  return signer.signEvent({
+    kind: 7,
+    created_at: createdAt,
+    tags: [
+      ["e", post.id],
+      ["p", post.pubkey],
+    ],
+    content: "+",
+  });
+}
+
+/** Count unique likers for a post and whether viewerPubkey is among them. */
+export function countLikes(
+  reactions: Iterable<Event>,
+  postId: string,
+  viewerPubkey?: string | null,
+): { count: number; likedByMe: boolean } {
+  const likers = new Set<string>();
+  for (const event of reactions) {
+    if (!isLikeEvent(event)) continue;
+    if (targetPostId(event) !== postId) continue;
+    likers.add(event.pubkey);
+  }
+  return {
+    count: likers.size,
+    likedByMe: Boolean(viewerPubkey && likers.has(viewerPubkey)),
+  };
 }
