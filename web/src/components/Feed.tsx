@@ -491,7 +491,7 @@ function PostList({
   }, [relay, tag, until, paging, pageSize]);
 
   useEffect(() => {
-    if (!viewerPubkey || (items.length === 0 && view !== "bookmarks")) return;
+    if (!viewerPubkey || (loading && view !== "bookmarks")) return;
     const sub = relay.subscribe([{ kinds: [BOOKMARK_LIST_KIND], authors: [viewerPubkey] }], {
       onevent(event) {
         if (event.kind !== BOOKMARK_LIST_KIND || event.pubkey !== viewerPubkey) return;
@@ -502,7 +502,7 @@ function PostList({
       oneose() {},
     });
     return () => sub.close();
-  }, [relay, viewerPubkey, items.length, view]);
+  }, [relay, viewerPubkey, loading, view]);
 
   const activeBookmarkList = viewerPubkey
     ? selectNewestBookmarkList(bookmarkEvents, viewerPubkey)

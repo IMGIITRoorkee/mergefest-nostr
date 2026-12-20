@@ -70,6 +70,7 @@ function sendFeedEvents(relay: FakeRelay, events: Event[]) {
   const sub = [...relay.subscriptions]
     .reverse()
     .find((s) => !s.closed && s.filters.some((f) => f.kinds?.includes(1)))!;
+  if (!sub) return;
   act(() => {
     events.forEach((ev) => sub.onevent(ev));
     sub.oneose();
@@ -77,9 +78,16 @@ function sendFeedEvents(relay: FakeRelay, events: Event[]) {
 }
 
 function sendBookmarkEvents(relay: FakeRelay, events: Event[]) {
-  const sub = [...relay.subscriptions]
+  let sub = [...relay.subscriptions]
     .reverse()
-    .find((s) => !s.closed && s.filters.some((f) => f.kinds?.includes(BOOKMARK_LIST_KIND)))!;
+    .find((s) => !s.closed && s.filters.some((f) => f.kinds?.includes(BOOKMARK_LIST_KIND)));
+  if (!sub) {
+    sendFeedEvents(relay, []);
+    sub = [...relay.subscriptions]
+      .reverse()
+      .find((s) => !s.closed && s.filters.some((f) => f.kinds?.includes(BOOKMARK_LIST_KIND)))!;
+  }
+  if (!sub) return;
   act(() => {
     events.forEach((ev) => sub.onevent(ev));
     sub.oneose();
