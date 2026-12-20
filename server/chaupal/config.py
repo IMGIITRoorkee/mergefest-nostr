@@ -1,7 +1,7 @@
 """Settings, read from environment variables so they can change without editing code."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 def _flag(name: str, default: bool) -> bool:
@@ -51,10 +51,12 @@ class Settings:
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
     sync_pubkey: str = ""
+    metrics_token: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            metrics_token=os.getenv("CHAUPAL_METRICS_TOKEN", "").strip(),
             sync_pubkey=os.getenv("CHAUPAL_SYNC_PUBKEY", "").strip().lower(),
             admins=frozenset(
                 key.strip().lower()

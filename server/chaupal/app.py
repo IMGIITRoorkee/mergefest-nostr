@@ -6,6 +6,7 @@ Run it with:
 """
 
 import json
+import secrets
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,6 +38,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.websocket("/")
     async def websocket(websocket: WebSocket):
         await relay.serve(websocket)
+
+    if relay.metrics is not None:
+        expected = settings.metrics_token.encode()
+
+        @app.get("/metrics", include_in_schema=False)
+        async def metrics(request: Request):
+            scheme, _, token = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() != "bearer" or not secrets.compare_digest(token.encode(), expected):
+                raise HTTPException(
+                    401, "Metrics token required", headers={"WWW-Authenticate": "Bearer"}
+                )
+            clients = relay.clients
+            return Response(
+                relay.metrics.render(len(clients), sum(len(c.subscriptions) for c in clients)),
+                media_type="text/plain; version=0.0.4; charset=utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
 
     @app.get("/")
     async def home(request: Request):

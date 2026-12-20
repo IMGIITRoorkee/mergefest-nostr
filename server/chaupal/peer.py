@@ -83,14 +83,17 @@ async def upload(request: Request):
     results = []
     for event in events:
         if not fits_message(event, limit):
-            results.append((False, "invalid: event too large or malformed"))
+            result = (False, "invalid: event too large or malformed")
         elif (
             isinstance(event, dict)
             and isinstance(event.get("kind"), int)
             and 20000 <= event["kind"] < 30000
         ):
-            results.append((False, "invalid: ephemeral event"))
+            result = (False, "invalid: ephemeral event")
         else:
-            results.append(relay.accept_event(event))
+            result = relay.accept_event(event)
             await asyncio.sleep(0)
+        results.append(result)
+        if relay.metrics:
+            relay.metrics.event(*result)
     return results
