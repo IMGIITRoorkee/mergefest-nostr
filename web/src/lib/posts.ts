@@ -109,13 +109,33 @@ export function parseProfile(event: Event): Profile | null {
   }
 }
 
-/** Like "11 Dec, 6:05 pm". */
-export function formatTime(createdAt: number): string {
+/** Full date and time like "11 Dec, 6:05 pm". */
+export function formatFullTime(createdAt: number): string {
   return new Date(createdAt * 1000).toLocaleString("en-IN", {
     day: "numeric",
     month: "short",
     hour: "numeric",
     minute: "2-digit",
+  });
+}
+
+/** Relative time like "just now", "5m", "3h", "yesterday", "3d", or a date for older posts. */
+export function formatTime(createdAt: number, now = Math.floor(Date.now() / 1000)): string {
+  const diff = now - createdAt;
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  const days = Math.floor(diff / 86400);
+  if (days === 1) return "yesterday";
+  if (days < 7) return `${days}d`;
+
+  const date = new Date(createdAt * 1000);
+  const nowDate = new Date(now * 1000);
+  const includeYear = date.getFullYear() !== nowDate.getFullYear();
+  return date.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    ...(includeYear ? { year: "numeric" } : {}),
   });
 }
 
