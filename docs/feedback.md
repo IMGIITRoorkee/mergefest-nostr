@@ -1,0 +1,69 @@
+# Feedback boxes
+
+Use a trusted build of the web client. The representative must check the
+downloaded roster against independent records, including one account per
+student, and distribute their public key outside the relay. A relay admin
+cannot approve with a configured admin key. A dishonest representative,
+compromised client, shared account or false roster can defeat these guarantees.
+
+## Deployment
+
+The ordinary relay runs without Node. To enable boxes, use the source checkout
+with Node 24 on PATH and run these commands in web.
+
+```sh
+npm ci
+node proofs.mjs
+npm run build
+```
+
+Serve dist over HTTPS with SPA fallback for /feedback and /benchmark.
+Forward /api to the relay. From server run
+`uvicorn chaupal.app:create_app --factory --no-access-log`.
+Disable proxy, CDN, tracing and body logs for the whole origin. For nginx
+use `access_log off` at server scope, avoid forwarding client addresses and
+disable request buffering to disk. Inspect error logs independently. For
+optional Tor access serve this same trusted build and API through an onion
+service, or use Tor Browser over HTTPS. Do not silently retry on another origin.
+
+Opening the first box or checking a proof starts a local Node process over
+stdin/stdout. Missing Node or an unavailable verifier blocks those operations.
+Run pytest after installing the assets to exercise real proofs in CI.
+
+## Data and checks
+
+1. Enrollment stores a Nostr-signed public commitment per member. The browser
+   keeps a password-encrypted NIP-49 backup. Keep it separate from login keys.
+   A replacement references the previous registration. Restore the old backup
+   for an existing box, even after replacing it. Without it that box is lost.
+2. The organiser signs the question, deadline, ordered registration IDs and
+   Semaphore root. Every enrolled current member is included regardless of role.
+   These records are public. Each box keeps its original signed roster.
+3. The standalone page fetches public boxes without credentials and keeps
+   rosters and proving assets in memory. Drafts are plaintext local storage.
+   Avoid shared devices. Reload to retry with the same identity. A lost receipt
+   may leave a draft even after success. The unique box/nullifier pair prevents
+   double counting. The answer request contains only box, text and proof.
+4. The proof binds SHA-256 of the exact UTF-8 answer to the signed event ID
+   as scope. The database saves the answer and proof without a sender,
+   arrival timestamp or IP. SQLite journals, backups and traffic timing can
+   still reveal order. No claim of secure deletion is made.
+5. The relay sees answers before closing. Every 30 seconds and on public reads,
+   closed boxes below five are emptied. Otherwise answers are returned shuffled.
+   The browser checks signatures, reconstructed root, proofs and unique
+   nullifiers. Compare the organiser key and downloaded snapshot independently.
+   A dishonest server can omit answers or show different views.
+6. An admin signs the box, nullifier and reason. Hiding clears the text but
+   keeps its digest, proof and spent nullifier. Compare the moderator key with
+   the published admin list. Copies already downloaded cannot be recalled.
+
+## Measurement
+
+Use /benchmark on a physical mid-range phone in a fresh tab and again on reload.
+Record model, browser, tree and proof times, JS transfer and file sizes.
+The synthetic 16,384-leaf tree excludes signed roster downloads and signature
+checking. Depth 16 supports 65,536 leaves. Local 4.13.0 circuit files are
+1,843,806 bytes WASM and 3,408,199 bytes zkey. Check the actual /api/feedback
+response separately. It includes all snapshots and published proofs and grows
+with the number of boxes. The proving files are checked against pinned hashes
+during setup and are not committed.

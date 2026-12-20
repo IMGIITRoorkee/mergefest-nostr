@@ -16,6 +16,7 @@ from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .events import HEX_64
+from .feedback import router as feedback_router
 from .peer import router as peer_router
 from .relay import Relay
 from .store import Store
@@ -27,6 +28,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     relay = Relay(store, settings)
 
     app = FastAPI(title="Chaupal", version=__version__)
+    app.include_router(feedback_router(store, settings))
     app.state.settings = settings
     app.state.store = store
     app.state.relay = relay

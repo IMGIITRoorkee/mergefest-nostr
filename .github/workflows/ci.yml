@@ -34,6 +34,13 @@ jobs:
           cache: pip
           cache-dependency-path: server/pyproject.toml
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install feedback verifier and test artifacts
+        working-directory: web
+        run: npm ci && node proofs.mjs
+
       - name: Install
         run: pip install -e ".[dev]"
 
