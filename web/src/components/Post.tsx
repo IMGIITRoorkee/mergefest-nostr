@@ -7,6 +7,7 @@ import { TextContent } from "./TextContent";
 type Props = {
   event: Event;
   children?: React.ReactNode;
+  pollContent?: React.ReactNode;
   context?: string;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
@@ -34,6 +35,7 @@ export function Post({
   profile,
   handle,
   children,
+  pollContent,
   context,
   likeCount = 0,
   likedByMe = false,
@@ -62,7 +64,7 @@ export function Post({
   }
 
   return (
-    <article className="post">
+    <article className="post" data-id={event.id}>
       <div className="avatar" aria-hidden="true">
         {showPicture ? (
           <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
@@ -89,20 +91,23 @@ export function Post({
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
+        {pollContent}
         <footer className="post-actions">
-          <button
-            type="button"
-            className={`like-button${likedByMe ? " liked" : ""}`}
-            aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
-            aria-pressed={likedByMe}
-            disabled={!canLike || liking}
-            onClick={handleLike}
-          >
-            <span className="like-icon" aria-hidden="true">
-              {likedByMe ? "♥" : "♡"}
-            </span>
-            <span>{likeCount}</span>
-          </button>
+          {event.kind === 1 && (
+            <button
+              type="button"
+              className={`like-button${likedByMe ? " liked" : ""}`}
+              aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
+              aria-pressed={likedByMe}
+              disabled={!canLike || liking}
+              onClick={handleLike}
+            >
+              <span className="like-icon" aria-hidden="true">
+                {likedByMe ? "♥" : "♡"}
+              </span>
+              <span>{likeCount}</span>
+            </button>
+          )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
         </footer>

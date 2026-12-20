@@ -24,7 +24,7 @@ def test_relay_info(client):
     assert response.status_code == 200
     info = response.json()
     assert info["name"] == "Chaupal"
-    assert 1 in info["supported_nips"]
+    assert {1, 40, 77, 88} <= set(info["supported_nips"])
     assert info["limitation"]["restricted_writes"] is True
 
 
@@ -210,10 +210,11 @@ def test_admin_routes_require_signed_admin_request(client, settings, new_key, me
             assert response.status_code == 403
 
 
-def test_admin_report_summary_and_visibility(client, store, settings, new_key, member_key):
+@pytest.mark.parametrize("kind", [1, 1068])
+def test_admin_report_summary_and_visibility(client, store, settings, new_key, member_key, kind):
     admin = new_key()
     settings.admins = {public_key(admin)}
-    post = sign_event(new_key(), 1, "example")
+    post = sign_event(new_key(), kind, "example")
     store.add_event(post)
     tags = [["e", post["id"], "spam"], ["p", post["pubkey"]]]
     for i in range(10):

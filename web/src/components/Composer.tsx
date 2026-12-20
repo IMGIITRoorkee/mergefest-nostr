@@ -9,30 +9,24 @@ import {
   type CalendarKind,
 } from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
+import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
 
 type Props = {
   relay: Relay;
   secretKey: Uint8Array;
-  /** Whether the relay is connected. Without it you can write, but not post. */
+  /** Whether there's a relay to post to. Without one you can write, but not post. */
   connected: boolean;
+  /** Sends a post to all your write relays. Without it, posts go to `relay` only. */
+  publishPost?: (event: Event) => Promise<unknown>;
   reply?: { parent: Event; close: () => void };
   canCreateEvents?: boolean;
   editingEvent?: CalendarEvent | null;
   onCancelEdit?: () => void;
 };
 
-const MANAGED_EVENT_TAGS = new Set([
-  "d",
-  "title",
-  "name",
-  "start",
-  "start_tzid",
-  "end",
-  "location",
-  "t",
-]);
+const MANAGED_EVENT_TAGS = new Set(["d", "title", "name", "start", "end", "t"]);
 
 /** Where an account's unsent post is kept. Keyed by public key; the secret key is never stored. */
 export function draftStorageKey(pubkey: string) {
@@ -104,13 +98,14 @@ export function Composer({
   relay,
   secretKey,
   connected,
+  publishPost,
   reply,
   canCreateEvents = false,
   editingEvent = null,
   onCancelEdit,
 }: Props) {
   const initial = initialEventFields(editingEvent);
-  const [mode, setMode] = useState<"post" | "event">(initial.mode);
+  const [mode, setMode] = useState<"post" | "event" | "poll">(initial.mode);
   const draftKey = draftStorageKey(publicKeyOf(secretKey));
   const [text, setText] = useState(() => (reply ? "" : readDraft(draftKey)));
   const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
@@ -180,7 +175,7 @@ export function Composer({
         },
         secretKey,
       );
-      await relay.publish(event);
+      await (publishPost ? publishPost(event) : relay.publish(event));
       // Only forget the draft once the relay has accepted the post, and only if the box still
       // holds what was posted: text typed while waiting is a newer draft and stays.
       setText((current) => (current === submitted ? "" : current));
@@ -215,9 +210,21 @@ export function Composer({
         ["title", cleanTitle],
       ];
 
+      // The form only shows minutes and hides same-day end dates.
+      // Compare each endpoint separately before converting the displayed values.
+      const keepStart =
+        editingEvent && startDate === initial.startDate && startTime === initial.startTime;
+      const keepEnd = editingEvent && endDate === initial.endDate && endTime === initial.endTime;
+
       if (activeKind === 31922) {
         tags.push(["start", startDate]);
-        if (endDate && endDate >= startDate) {
+        if (keepEnd && editingEvent.end) {
+          if (editingEvent.end <= startDate) {
+            setError("End date must not be before start.");
+            return;
+          }
+          tags.push(["end", editingEvent.end]);
+        } else if (endDate && endDate >= startDate) {
           tags.push(["end", addDaysToIsoDate(endDate, 1)]);
         }
       } else {
@@ -226,14 +233,19 @@ export function Composer({
           setSending(false);
           return;
         }
-        const startTs = istDateTimeToUnix(startDate, startTime);
+        const startTs = keepStart
+          ? Number(editingEvent.start)
+          : istDateTimeToUnix(startDate, startTime);
         tags.push(["start", String(startTs)]);
-        tags.push(["start_tzid", "Asia/Kolkata"]);
+        if (!editingEvent) tags.push(["start_tzid", "Asia/Kolkata"]);
         if (endTime || endDate) {
           const effectiveEndDate = endDate || startDate;
           const effectiveEndTime = endTime || startTime;
-          let endTs = istDateTimeToUnix(effectiveEndDate, effectiveEndTime);
-          if (!endDate && endTs <= startTs) {
+          let endTs =
+            keepEnd && editingEvent.end
+              ? Number(editingEvent.end)
+              : istDateTimeToUnix(effectiveEndDate, effectiveEndTime);
+          if (!keepEnd && !endDate && endTs <= startTs) {
             endTs += 24 * 60 * 60;
           } else if (endTs <= startTs) {
             setError("End date and time must be after start.");
@@ -244,15 +256,23 @@ export function Composer({
         }
       }
 
-      if (location.trim()) {
+      // Only the first venue is visible in the editor.
+      const firstLocation = editingEvent?.rawTags.find(([key]) => key === "location");
+      if (!firstLocation && location.trim()) {
         tags.push(["location", location.trim()]);
       }
 
       // Preserve any existing tags that the edit form doesn't manage directly (such as seeded #quiz tags).
       const seenHashtags = new Set<string>();
       if (editingEvent) {
+        const removedEnd = activeKind === 31923 && editingEvent.end && !endTime && !endDate;
         for (const existingTag of editingEvent.rawTags) {
           if (!Array.isArray(existingTag) || existingTag.length === 0) continue;
+          if (existingTag === firstLocation && location.trim() !== initial.location) {
+            if (location.trim()) tags.push(["location", location.trim()]);
+            continue;
+          }
+          if (removedEnd && existingTag[0] === "end_tzid") continue;
           if (!MANAGED_EVENT_TAGS.has(existingTag[0])) {
             tags.push([...existingTag]);
           } else if (existingTag[0] === "t" && typeof existingTag[1] === "string") {
@@ -299,26 +319,36 @@ export function Composer({
 
   return (
     <section className="composer">
-      {canCreateEvents && !editingEvent && (
-        <div className="composer-tabs" role="tablist" aria-label="Composer mode">
-          <button
-            type="button"
-            className={mode === "post" ? "tab active" : "tab"}
-            onClick={() => (setMode("post"), setError(""))}
-          >
-            Post
-          </button>
-          <button
-            type="button"
-            className={mode === "event" ? "tab active" : "tab"}
-            onClick={() => (setMode("event"), setError(""))}
-          >
-            Event
-          </button>
-        </div>
+      {!reply && !editingEvent && (
+        <>
+          <div className="composer-tabs" role="group" aria-label="Composer mode">
+            {(["post", "poll", "event"] as const).map((item) =>
+              item === "event" && !canCreateEvents ? null : (
+                <button
+                  type="button"
+                  key={item}
+                  aria-pressed={mode === item}
+                  className={mode === item ? "tab active" : "tab"}
+                  onClick={() => {
+                    setMode(item);
+                    setError("");
+                  }}
+                >
+                  {item === "post" ? "Note" : item === "poll" ? "Poll" : "Event"}
+                </button>
+              ),
+            )}
+          </div>
+          <PollComposer
+            hidden={mode !== "poll"}
+            relay={relay}
+            secretKey={secretKey}
+            connected={connected}
+          />
+        </>
       )}
 
-      {!showEventForm ? (
+      {mode === "poll" && !editingEvent ? null : !showEventForm ? (
         <form onSubmit={submitPost}>
           <textarea
             value={text}

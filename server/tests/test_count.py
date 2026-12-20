@@ -53,6 +53,25 @@ def test_count_uses_tag_index_and_deduplicates_before_limit(store, monkeypatch):
     assert not any("SCAN events" in step for step in plan), plan
 
 
+def test_count_req_and_negentropy_share_tag_filters_but_keep_their_own_caps(store):
+    for i in range(1, 5):
+        store.add_event(note(i, [["t", "quiz"], ["t", "club"]], 1))
+    store.set_hidden(note(4, [])["id"], True)
+    tags = {"#t": ["quiz", "club"], "since": 1}
+    assert len(store.query([tags], 1)) == 1
+    assert store.count([tags]) == len(store.negentropy_items(tags, 3)) == 3
+    with pytest.raises(ValueError, match="too many events"):
+        store.negentropy_items(tags, 2)
+
+    for extra in ({}, {"authors": [note(2, [])["pubkey"]]}, {"#t": []}):
+        limited = {**tags, "limit": 2, **extra}
+        expected = store.query([limited], 10)
+        assert store.count([limited]) == len(expected)
+        assert store.negentropy_items(limited, 2) == [
+            (event["created_at"], bytes.fromhex(event["id"])) for event in expected
+        ]
+
+
 def test_count_matches_req_for_overlapping_filters(store):
     rng = random.Random(45)
     values = ["quiz", "x", "y", "a'b", ""]

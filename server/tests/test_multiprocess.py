@@ -57,7 +57,13 @@ class Relays:
         process = subprocess.Popen(
             command,
             cwd=SERVER,
-            env={**os.environ, "CHAUPAL_DB": self.db, "CHAUPAL_ADMINS": public_key(self.admin)},
+            env={
+                **os.environ,
+                "CHAUPAL_DB": self.db,
+                "CHAUPAL_ADMINS": public_key(self.admin),
+                # These tests post bursts on purpose; the rate limit has its own tests.
+                "CHAUPAL_MAX_EVENTS_PER_MINUTE": "1000000",
+            },
             stdout=log,
             stderr=subprocess.STDOUT,
         )

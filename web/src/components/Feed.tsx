@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
@@ -11,11 +11,25 @@ import {
 import type { Handles } from "../lib/handles";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
-import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
+import {
+  buildLikeEvent,
+  countLikes,
+  emptyFeed,
+  newPostCount,
+  newPostsLabel,
+  parseProfile,
+  receivePost,
+  showWaiting,
+  type FeedPosts,
+  type Profile,
+} from "../lib/posts";
+import { POLL_KIND, parsePoll } from "../lib/polls";
+import { PollCard } from "./PollCard";
 import { Composer } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
+import { RelayStatus } from "./RelayStatus";
 
 const POST_KIND = 1;
 const PROFILE_KIND = 0;
@@ -40,20 +54,53 @@ type Props = {
   onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
   connected?: boolean;
+  /** Sends a post or reply to all your write relays. */
+  publishPost?: (event: Event) => Promise<unknown>;
+  /** Sends your post again to the relays that didn't take it. */
+  onRetry?: (event: Event, urls: string[]) => void;
 };
 
 const PAGE_SIZE = 200;
-const FEED_KINDS = [1, ...CALENDAR_KINDS];
+const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
 // fine, because upsertFeedItem skips the ones it has.
 const OVERLAP_SECONDS = 60;
 
+// How long posts have to stop arriving before screen readers are told how many are new.
+const ANNOUNCE_DELAY_MS = 1000;
+
 // nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
 // is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
 // the ping in useRelay takes to notice a dead connection.
 const EOSE_TIMEOUT_MS = 60_000;
+
+/** Whether you've scrolled past the top of the feed, so a post added there would push down what you're reading. */
+function scrolledDown(list: HTMLElement | null): boolean {
+  return list !== null && list.getBoundingClientRect().top < 0;
+}
+
+/** Where an element is from the top of the page, not of the screen, so scrolling doesn't change it. */
+function pageTop(element: Element): number {
+  return element.getBoundingClientRect().top + window.scrollY;
+}
+
+/**
+ * The posts in the feed, however they're wrapped: replies sit inside their thread's row, so
+ * they're not direct children of the list.
+ */
+function postElements(list: HTMLElement): HTMLElement[] {
+  return Array.from(list.querySelectorAll<HTMLElement>("[data-id]"));
+}
+
+type Anchor = { id: string; top: number };
+
+/** The first post you can see, and where it is. */
+function firstVisiblePost(list: HTMLElement): Anchor | null {
+  const element = postElements(list).find((post) => post.getBoundingClientRect().bottom > 0);
+  return element ? { id: element.dataset.id!, top: pageTop(element) } : null;
+}
 
 function addFeedItem(items: Event[], event: Event) {
   if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return items;
@@ -171,7 +218,11 @@ export function Feed(props: Props) {
   );
 }
 
-/** Matching posts and campus events, newest first, with new ones appearing as they arrive. */
+/**
+ * Matching posts and campus events, newest first. New ones appear as they arrive while you're at
+ * the top of the feed. Further down they wait behind a "3 new posts" button, so what you're
+ * reading stays put.
+ */
 function PostList({
   relay,
   handles,
@@ -180,11 +231,16 @@ function PostList({
   onEditEvent,
   secretKey,
   connected,
+  publishPost,
+  onRetry,
   tag,
   pageSize,
   refresh,
 }: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
-  const [items, setItems] = useState<Event[]>([]);
+  const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
+  const items = feed.shown;
+  const waiting = newPostCount(feed);
+  const list = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
@@ -200,6 +256,71 @@ function PostList({
   const loadButton = useRef<HTMLButtonElement>(null);
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : null;
+
+  // Posts in the first load are never held back: there's nothing to read yet.
+  const loaded = useRef(false);
+
+  // The subscription below reads this, so that logging in doesn't start it again.
+  const me = currentPubkey ?? undefined;
+  const myKey = useRef(me);
+  useEffect(() => {
+    myKey.current = me;
+  }, [me]);
+
+  // A post you can see and where it was before the feed changed, to put it back there after.
+  const anchor = useRef<Anchor | null>(null);
+
+  // Set when you ask to see the new posts, to scroll up to them once they're on the page.
+  const scrollUp = useRef(false);
+
+  // Runs after every change to the page, before the browser draws it.
+  useLayoutEffect(() => {
+    const element = list.current;
+    const saved = anchor.current;
+    anchor.current = null;
+    if (!element) return;
+
+    if (scrollUp.current) {
+      scrollUp.current = false;
+      element.scrollIntoView({ block: "start" });
+      // The button has gone, so keyboard and screen reader users carry on from the top.
+      element.focus({ preventScroll: true });
+      return;
+    }
+
+    // Your own post, a reply, or one that arrives late and older than the newest can still go in
+    // above what you're reading. Not every browser keeps your place by itself (scroll anchoring),
+    // so we do it, and `overflow-anchor: none` on the feed stops the ones that do from doing it too.
+    if (!saved) return;
+    const post = postElements(element).find((p) => p.dataset.id === saved.id);
+    const moved = post ? pageTop(post) - saved.top : 0;
+    if (moved !== 0) window.scrollBy(0, moved);
+  });
+
+  // Scrolling back up to the top by hand shows what was waiting.
+  useEffect(() => {
+    function onScroll() {
+      if (!scrolledDown(list.current)) setFeed(showWaiting);
+    }
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Screen readers hear the count once posts stop arriving, not once for every post in a burst.
+  // This remembers which waiting posts settled, not how many: after they're shown, a new burst
+  // that passes the same number on its way up mustn't look settled.
+  const [settled, setSettled] = useState<Event[] | null>(null);
+  useEffect(() => {
+    if (feed.waiting.length === 0) return;
+    const timer = setTimeout(() => setSettled(feed.waiting), ANNOUNCE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [feed.waiting]);
+  const announcement = waiting > 0 && settled === feed.waiting ? newPostsLabel(waiting) : "";
+
+  function showNew() {
+    scrollUp.current = true;
+    setFeed(showWaiting);
+  }
 
   // We have everything up to this time (in seconds), or 0 if the first load hasn't finished.
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
@@ -220,7 +341,7 @@ function PostList({
     let oldest = Infinity;
     let count = 0;
 
-    // Kind 1 is a post, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
+    // Kind 1 is a post, 1068 is a poll, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
     // Profiles are asked for separately so lots of posts can't push them out of the limit.
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
     const profileFilter: Filter = { kinds: [PROFILE_KIND] };
@@ -267,7 +388,12 @@ function PostList({
             count++;
             oldest = Math.min(oldest, event.created_at);
           }
-          setItems((current) => addFeedItem(current, event));
+          // Skip calendar events whose start/end tags are missing, broken, or out of range.
+          if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
+          const hold = loaded.current && scrolledDown(list.current);
+          // Several posts can arrive before the page changes: keep the first place we saw.
+          if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
+          setFeed((current) => receivePost(current, event, { hold, me: myKey.current }));
         }
       },
       oneose() {
@@ -275,6 +401,7 @@ function PostList({
         // moved syncedTo before this and the connection dropped, we'd never ask for the
         // older ones.
         caughtUp = true;
+        loaded.current = true;
         if (filter.since === undefined) setCursor({ oldest, count });
         syncedTo.current = newest;
         setLoading(false);
@@ -314,7 +441,7 @@ function PostList({
       },
       oneose() {
         const older = page.filter((event) => event.created_at < until);
-        setItems((current) => page.reduce(addFeedItem, current));
+        setFeed((current) => ({ ...current, shown: page.reduce(addFeedItem, current.shown) }));
         setCursor({ oldest: Math.min(...older.map((p) => p.created_at)), count: older.length });
         setPaging("idle");
       },
@@ -419,97 +546,60 @@ function PostList({
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
   return (
-    <section className="feed" aria-label="Posts">
-      {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
-      {items.flatMap((event) => {
-        const calendarEvent = parseCalendarEvent(event);
-        if (calendarEvent) {
-          const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
-          return (
-            <EventCard
-              key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
-              event={calendarEvent}
-              profile={profiles[event.pubkey]}
-              handle={handles.get(event.pubkey)}
-              canEdit={canEdit}
-              onEdit={onEditEvent}
-            >
-              {secretKey && (
-                <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
-              )}
-              {secretKey && profileEvents[event.pubkey] && (
-                <Report
-                  post={profileEvents[event.pubkey]}
-                  relay={relay}
-                  secretKey={secretKey}
-                  label="Report profile"
-                />
-              )}
-            </EventCard>
-          );
-        }
-        const rows = threads.get(event.id);
-        if (!rows) return [];
-        const rootId = rows[0].event.id;
-        const expanded = !collapsed.has(rootId);
-        const count = rows.length - 1;
-        return rows.map(({ event, depth, parent, missing }) => {
-          const author =
-            parent &&
-            (profiles[parent.pubkey]?.name ||
-              handles.get(parent.pubkey) ||
-              shortKey(parent.pubkey));
-          const raw = countLikes(allLikes, event.id, viewerPubkey);
-          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-          const likedByMe = raw.likedByMe && !hidden;
-          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
-          return (
-            <div
-              key={`${event.id}:${viewerPubkey ?? ""}`}
-              hidden={depth > 0 && !expanded}
-              className={depth ? "thread-reply" : undefined}
-              style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
-            >
+    <>
+      {/* No height of its own, so showing the button doesn't move the posts. */}
+      <div className="new-posts">
+        {waiting > 0 && (
+          <button type="button" onClick={showNew}>
+            <span aria-hidden="true">↑ </span>
+            {newPostsLabel(waiting)}
+          </button>
+        )}
+      </div>
+      <p className="visually-hidden" role="status">
+        {announcement}
+      </p>
+      <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
+        {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
+        {items.flatMap((event) => {
+          if (event.kind === POLL_KIND) {
+            const poll = parsePoll(event);
+            if (!poll) return [];
+            return (
               <Post
+                key={event.id}
                 event={event}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
-                likeCount={likeCount}
-                likedByMe={likedByMe}
-                canLike={Boolean(secretKey)}
-                onLike={toggleLike}
-                context={
-                  missing
-                    ? "In reply to a post outside this feed"
-                    : author
-                      ? "↳ Replying to " + author
-                      : undefined
+                pollContent={
+                  <PollCard
+                    poll={poll}
+                    relay={relay}
+                    connected={connected ?? relay.connected}
+                    secretKey={secretKey}
+                    pubkey={viewerPubkey ?? undefined}
+                  />
                 }
               >
-                <div className="reply-actions">
-                  {secretKey && (
-                    <Reply
-                      relay={relay}
-                      connected={connected ?? relay.connected}
-                      secretKey={secretKey}
-                      event={event}
-                      expand={() => {
-                        if (!expanded) toggleThread(rootId);
-                      }}
-                    />
-                  )}
-                  {depth === 0 && count > 0 && (
-                    <button
-                      type="button"
-                      className="link"
-                      aria-expanded={expanded}
-                      onClick={() => toggleThread(rootId)}
-                    >
-                      {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
-                    </button>
-                  )}
-                </div>
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+              </Post>
+            );
+          }
+          const calendarEvent = parseCalendarEvent(event);
+          if (calendarEvent) {
+            const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
+            return (
+              <EventCard
+                key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
+                event={calendarEvent}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                canEdit={canEdit}
+                onEdit={onEditEvent}
+              >
+                {secretKey && (
+                  <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
+                )}
                 {secretKey && profileEvents[event.pubkey] && (
                   <Report
                     post={profileEvents[event.pubkey]}
@@ -518,27 +608,105 @@ function PostList({
                     label="Report profile"
                   />
                 )}
-              </Post>
-            </div>
-          );
-        });
-      })}
-      {until !== null && (
-        <button
-          ref={loadButton}
-          className="load-older"
-          type="button"
-          disabled={paging === "loading" || !relay.connected}
-          onClick={() => setPaging("loading")}
-        >
-          {paging === "loading"
-            ? "Loading older posts…"
-            : paging === "error"
-              ? "Retry loading older posts"
-              : "Load older posts"}
-        </button>
-      )}
-    </section>
+              </EventCard>
+            );
+          }
+          const rows = threads.get(event.id);
+          if (!rows) return [];
+          const rootId = rows[0].event.id;
+          const expanded = !collapsed.has(rootId);
+          const count = rows.length - 1;
+          return rows.map(({ event, depth, parent, missing }) => {
+            const author =
+              parent &&
+              (profiles[parent.pubkey]?.name ||
+                handles.get(parent.pubkey) ||
+                shortKey(parent.pubkey));
+            const raw = countLikes(allLikes, event.id, viewerPubkey);
+            const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
+            const likedByMe = raw.likedByMe && !hidden;
+            const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+            return (
+              <div
+                key={`${event.id}:${viewerPubkey ?? ""}`}
+                hidden={depth > 0 && !expanded}
+                className={depth ? "thread-reply" : undefined}
+                style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
+              >
+                <Post
+                  event={event}
+                  profile={profiles[event.pubkey]}
+                  handle={handles.get(event.pubkey)}
+                  likeCount={likeCount}
+                  likedByMe={likedByMe}
+                  canLike={Boolean(secretKey)}
+                  onLike={toggleLike}
+                  context={
+                    missing
+                      ? "In reply to a post outside this feed"
+                      : author
+                        ? "↳ Replying to " + author
+                        : undefined
+                  }
+                >
+                  <div className="reply-actions">
+                    {secretKey && (
+                      <Reply
+                        relay={relay}
+                        connected={connected ?? relay.connected}
+                        publishPost={publishPost}
+                        secretKey={secretKey}
+                        event={event}
+                        expand={() => {
+                          if (!expanded) toggleThread(rootId);
+                        }}
+                      />
+                    )}
+                    {depth === 0 && count > 0 && (
+                      <button
+                        type="button"
+                        className="link"
+                        aria-expanded={expanded}
+                        onClick={() => toggleThread(rootId)}
+                      >
+                        {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+                      </button>
+                    )}
+                  </div>
+                  {currentPubkey === event.pubkey && (
+                    <RelayStatus event={event} onRetry={onRetry} />
+                  )}
+                  {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                  {secretKey && profileEvents[event.pubkey] && (
+                    <Report
+                      post={profileEvents[event.pubkey]}
+                      relay={relay}
+                      secretKey={secretKey}
+                      label="Report profile"
+                    />
+                  )}
+                </Post>
+              </div>
+            );
+          });
+        })}
+        {until !== null && (
+          <button
+            ref={loadButton}
+            className="load-older"
+            type="button"
+            disabled={paging === "loading" || !relay.connected}
+            onClick={() => setPaging("loading")}
+          >
+            {paging === "loading"
+              ? "Loading older posts…"
+              : paging === "error"
+                ? "Retry loading older posts"
+                : "Load older posts"}
+          </button>
+        )}
+      </section>
+    </>
   );
 }
 
