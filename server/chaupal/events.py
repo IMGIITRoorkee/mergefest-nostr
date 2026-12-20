@@ -112,6 +112,13 @@ def parse_expiration(event: dict) -> tuple[int | None, str | None]:
     return None, None
 
 
+def check_expiration(event: dict, now: float) -> str | None:
+    expiration, problem = parse_expiration(event)
+    if expiration is not None and expiration <= now:
+        return "event has expired"
+    return problem
+
+
 def verify_signature(pubkey: str, id_: str, sig: str) -> bool:
     try:
         key = PublicKeyXOnly(bytes.fromhex(pubkey))
