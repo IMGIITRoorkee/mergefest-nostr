@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { Event } from "nostr-tools";
-import { formatFullTime, formatTime, type Profile } from "../lib/posts";
+import type { Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 
 type Props = {
@@ -83,13 +84,7 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <time
-            className="post-time"
-            dateTime={new Date(event.created_at * 1000).toISOString()}
-            title={formatFullTime(event.created_at)}
-          >
-            {formatTime(event.created_at)}
-          </time>
+          <RelativeTime createdAt={event.created_at} />
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Event } from "nostr-tools";
 import { Post } from "../src/components/Post";
 import { formatFullTime } from "../src/lib/posts";
@@ -25,14 +25,39 @@ describe("Post", () => {
 
   it("shows a relative time and keeps the full date and time in the tooltip", () => {
     vi.useFakeTimers();
+    let unmount: (() => void) | undefined;
     try {
       vi.setSystemTime(new Date((event.created_at + 3 * 3600) * 1000));
-      render(<Post event={event} />);
+      ({ unmount } = render(<Post event={event} />));
       const time = screen.getByText("3h");
       expect(time.tagName).toBe("TIME");
       expect(time).toHaveAttribute("title", formatFullTime(event.created_at));
       expect(time).toHaveAttribute("datetime", new Date(event.created_at * 1000).toISOString());
     } finally {
+      unmount?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it("updates relative times every minute while the page stays open", () => {
+    vi.useFakeTimers();
+    let unmount: (() => void) | undefined;
+    try {
+      vi.setSystemTime(new Date(event.created_at * 1000));
+      ({ unmount } = render(<Post event={event} />));
+      expect(screen.getByText("just now")).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(screen.getByText("1m")).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(59 * 60_000);
+      });
+      expect(screen.getByText("1h")).toBeInTheDocument();
+    } finally {
+      unmount?.();
       vi.useRealTimers();
     }
   });
