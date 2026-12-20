@@ -51,6 +51,8 @@ class FakeSocket:
 @pytest.fixture
 def relay(store, settings):
     settings.max_queue = 10
+    # These tests post bursts on purpose; the rate limit has its own tests.
+    settings.max_events_per_minute = 1_000_000
     return Relay(store, settings)
 
 

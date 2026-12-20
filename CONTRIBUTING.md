@@ -52,6 +52,9 @@ The server reads a few settings from environment variables, all optional:
 | `CHAUPAL_MAX_MESSAGE_BYTES` | `65536` | Bigger messages are refused |
 | `CHAUPAL_MAX_LIMIT` | `500` | The most events one filter can ask for |
 | `CHAUPAL_MAX_QUEUE` | `256` | A client with more new events than this waiting to be sent is disconnected |
+| `CHAUPAL_MAX_EVENTS_PER_MINUTE` | `30` | Events one key can post in any 60 seconds. One connection gets the same, whatever keys it uses. |
+| `CHAUPAL_MAX_SUBSCRIPTIONS` | `20` | Subscriptions one connection can have open |
+| `CHAUPAL_MAX_FILTERS` | `10` | Filters one `REQ` can have |
 | `CHAUPAL_SYNC_PUBKEY` | unset | On the primary, allow this backup's 64-character hex public key to read private data and upload signed events |
 
 ### Keeping a backup relay in sync
@@ -110,6 +113,26 @@ websocat ws://localhost:8000
 
 You'll get two `EVENT` messages and then `["EOSE","test"]`.
 You can also connect other Nostr apps to `ws://localhost:8000`.
+
+### Several local relays
+
+The web app can post to several relays and read people from their own relays (NIP-65).
+To try that without public relays, run more copies of our relay, each with its own database and port.
+In two more terminals in `server/`, with the venv active:
+
+```sh
+CHAUPAL_DB=relay-b.db CHAUPAL_NAME="Relay B" uvicorn chaupal.app:create_app --factory --port 8001
+CHAUPAL_DB=relay-c.db CHAUPAL_NAME="Relay C" uvicorn chaupal.app:create_app --factory --port 8002
+```
+
+In PowerShell, set the variables first: `$env:CHAUPAL_DB="relay-b.db"; $env:CHAUPAL_NAME="Relay B"`, then run the `uvicorn` command.
+
+Each copy only takes posts from its own members.
+To post there as a seeded account, add its key on that copy too, for example `CHAUPAL_DB=relay-b.db python -m chaupal.members add meera --role student --pubkey <npub>`.
+Then add `ws://localhost:8001` and `ws://localhost:8002` under "Relays" in the web app.
+
+With all three running, `npm run test:relays` in `web/` checks posting and reading across them.
+`npm test` doesn't need them.
 
 ### Learning Nostr
 

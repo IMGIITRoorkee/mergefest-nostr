@@ -20,6 +20,8 @@ export class FakeRelay {
   onclose: (() => void) | null = null;
   subscriptions: FakeSubscription[] = [];
   published: Event[] = [];
+  /** How this relay answers a publish: take it, refuse it with this message, or never answer. */
+  answer: "accept" | "hang" | { refuse: string } = "accept";
 
   private settle: { resolve: () => void; reject: (reason: unknown) => void } | null = null;
 
@@ -44,15 +46,18 @@ export class FakeRelay {
     this.onclose?.();
   }
 
-  subscribe(filters: Filter[], handlers: Handlers) {
+  subscribe(filters: Filter[], handlers: Handlers & Record<string, unknown>) {
     const subscription = { ...handlers, filters, closed: false };
     this.subscriptions.push(subscription);
     return { close: () => (subscription.closed = true) };
   }
 
-  async publish(event: Event) {
+  publish(event: Event): Promise<string> {
     this.published.push(event);
-    return "";
+    const answer = this.answer;
+    if (answer === "hang") return new Promise(() => {});
+    if (answer === "accept") return Promise.resolve("");
+    return Promise.reject(new Error(answer.refuse));
   }
 
   // What the test calls.
