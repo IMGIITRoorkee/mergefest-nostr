@@ -317,8 +317,7 @@ def test_post_hidden_while_a_feed_loads(relay, store, member_key):
             await until(lambda: len(reader.got) >= 5)
             poster.say("EVENT", new)
             await until(lambda: poster.got)
-            # The publisher's OK can arrive before the feed reader queues the live post.
-            # Hide it only once it is waiting behind this subscription's EOSE.
+            # The poster's OK can arrive before the feed reader has queued the live event.
             client = next(c for c in relay.clients if c.websocket is reader)
             await until(lambda: client.held)
             for event in (saved[0], new):
