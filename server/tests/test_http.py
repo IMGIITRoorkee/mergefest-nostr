@@ -39,7 +39,30 @@ def test_nostr_json(client, store):
         "names": {"quizclub": "a" * 64}
     }
     assert client.get("/.well-known/nostr.json", params={"name": "nobody"}).json() == {"names": {}}
-    assert len(client.get("/.well-known/nostr.json").json()["names"]) == 2
+    assert client.get("/.well-known/nostr.json").json() == {
+        "names": {"quizclub": "a" * 64, "meera": "b" * 64}
+    }
+
+
+def test_nostr_json_with_public_url(client, store, settings):
+    settings.public_url = "wss://relay.example.org/nostr"
+    store.add_member("a" * 64, "quizclub", "club")
+    store.add_member("b" * 64, "meera")
+    assert client.get("/.well-known/nostr.json").json() == {
+        "names": {"quizclub": "a" * 64, "meera": "b" * 64},
+        "relays": {
+            "a" * 64: ["wss://relay.example.org/nostr"],
+            "b" * 64: ["wss://relay.example.org/nostr"],
+        },
+    }
+    assert client.get("/.well-known/nostr.json", params={"name": "quizclub"}).json() == {
+        "names": {"quizclub": "a" * 64},
+        "relays": {"a" * 64: ["wss://relay.example.org/nostr"]},
+    }
+    assert client.get("/.well-known/nostr.json", params={"name": "nobody"}).json() == {
+        "names": {},
+        "relays": {},
+    }
 
 
 def test_join(client, store, new_key):

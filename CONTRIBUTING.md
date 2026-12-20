@@ -48,6 +48,7 @@ The server reads a few settings from environment variables, all optional:
 | --- | --- | --- |
 | `CHAUPAL_DB` | `chaupal.db` | Where the database is |
 | `CHAUPAL_NAME` | `Chaupal` | The relay's name in its information document |
+| `CHAUPAL_PUBLIC_URL` | unset | Public `ws://` or `wss://` relay URL listed in `nostr.json` for each member |
 | `CHAUPAL_OPEN_JOIN` | `1` | Lets anyone join through the web app. Set to `0` to turn it off. |
 | `CHAUPAL_MAX_MESSAGE_BYTES` | `65536` | Bigger messages are refused |
 | `CHAUPAL_MAX_LIMIT` | `500` | The most events one filter can ask for |

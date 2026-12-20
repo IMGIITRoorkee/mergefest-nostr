@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 def _flag(name: str, default: bool) -> bool:
@@ -24,6 +25,20 @@ def _positive_int(name: str, default: int) -> int:
     return value
 
 
+def _public_url() -> str | None:
+    value = os.environ.get("CHAUPAL_PUBLIC_URL")
+    if value is None:
+        return None
+    try:
+        parsed = urlsplit(value)
+        valid = parsed.scheme in ("ws", "wss") and parsed.hostname and parsed.port != 0
+    except ValueError:
+        valid = False
+    if not valid or any(char.isspace() for char in value) or parsed.fragment:
+        raise SystemExit('CHAUPAL_PUBLIC_URL must be a ws:// or wss:// URL')
+    return value
+
+
 @dataclass
 class Settings:
     # Where the SQLite database lives.
@@ -31,6 +46,7 @@ class Settings:
     # Shown to clients in the relay information document (NIP-11).
     name: str = "Chaupal"
     description: str = "A campus square on Nostr. Anyone can read; only members can post."
+    public_url: str | None = None
     # Lets anyone become a member through POST /api/join. Handy on your own computer;
     # a real deployment would turn it off and verify people some other way.
     open_join: bool = True
@@ -57,6 +73,7 @@ class Settings:
             db_path=os.environ.get("CHAUPAL_DB", cls.db_path),
             name=os.environ.get("CHAUPAL_NAME", cls.name),
             description=os.environ.get("CHAUPAL_DESCRIPTION", cls.description),
+            public_url=_public_url(),
             open_join=_flag("CHAUPAL_OPEN_JOIN", cls.open_join),
             max_message_bytes=_positive_int("CHAUPAL_MAX_MESSAGE_BYTES", cls.max_message_bytes),
             max_limit=_positive_int("CHAUPAL_MAX_LIMIT", cls.max_limit),

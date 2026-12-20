@@ -40,3 +40,18 @@ def test_bad_number_setting(monkeypatch, env_var, _attr, bad_value):
     message = str(exc_info.value)
     assert env_var in message
     assert bad_value in message
+
+
+def test_public_url_setting(monkeypatch):
+    monkeypatch.delenv("CHAUPAL_PUBLIC_URL", raising=False)
+    assert Settings.from_env().public_url is None
+    for url in ("ws://localhost:8000", "wss://relay.example.org/nostr"):
+        monkeypatch.setenv("CHAUPAL_PUBLIC_URL", url)
+        assert Settings.from_env().public_url == url
+
+
+@pytest.mark.parametrize("bad_value", ["https://relay.example.org", "ws://", "wss://host:bad"])
+def test_bad_public_url_setting(monkeypatch, bad_value):
+    monkeypatch.setenv("CHAUPAL_PUBLIC_URL", bad_value)
+    with pytest.raises(SystemExit, match="CHAUPAL_PUBLIC_URL must be a ws:// or wss:// URL"):
+        Settings.from_env()
