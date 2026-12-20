@@ -4,6 +4,7 @@ import { parseCalendarEvent } from "../lib/events";
 import { shortKey } from "../lib/keys";
 import { parseProfile } from "../lib/posts";
 import { adminRequest, reasons, type Summary } from "../lib/reports";
+import { POLL_KIND } from "../lib/polls";
 import { EventCard } from "./EventCard";
 import { Post } from "./Post";
 
@@ -166,7 +167,22 @@ export function Admin({ secretKey, handles, children }: Props) {
             );
           }
           return (
-            <Post key={item.post.id} event={item.post} handle={handle}>
+            <Post
+              key={item.post.id}
+              event={item.post}
+              handle={handle}
+              pollContent={
+                item.post.kind === POLL_KIND && (
+                  <ul aria-label="Poll options">
+                    {item.post.tags
+                      .filter((tag) => tag[0] === "option")
+                      .map((tag, index) => (
+                        <li key={index}>{tag[2]}</li>
+                      ))}
+                  </ul>
+                )
+              }
+            >
               {actions}
             </Post>
           );

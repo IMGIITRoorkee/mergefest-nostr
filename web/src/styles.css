@@ -104,6 +104,8 @@ body {
 
 .me {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 12px;
   align-items: center;
   font-size: 0.9rem;
@@ -246,6 +248,23 @@ button.tab.active {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
+  /* The feed keeps your place itself when posts are added above, in every browser. */
+  overflow-anchor: none;
+}
+
+/* Stays at the top of the screen while you scroll through the feed, but takes up no room. */
+.new-posts {
+  position: sticky;
+  top: 12px;
+  z-index: 1;
+  height: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.new-posts button {
+  height: fit-content;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
 }
 
 .load-older {
@@ -370,6 +389,76 @@ button.like-button.liked:disabled {
   color: var(--accent);
   text-transform: uppercase;
   letter-spacing: 0.03em;
+}
+
+.event-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.event-card-ended {
+  background: var(--card);
+  border-style: dashed;
+}
+
+.event-card-ended .event-title,
+.event-card-ended .event-meta dd,
+.event-card-ended .post-content {
+  opacity: 0.72;
+}
+
+.event-status {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.event-status-ended {
+  background: #e8e5df;
+  color: #4a4e54;
+}
+
+.event-status-happening-now {
+  background: #dff3e8;
+  color: #115e37;
+}
+
+.event-status-today {
+  background: #fbeae3;
+  color: #8f3b19;
+}
+
+.event-status-tomorrow {
+  background: #e6eef9;
+  color: #1d4b8f;
+}
+
+@media (prefers-color-scheme: dark) {
+  .event-status-ended {
+    background: #32302d;
+    color: #d5d7dc;
+  }
+
+  .event-status-happening-now {
+    background: #183828;
+    color: #8ce9b5;
+  }
+
+  .event-status-today {
+    background: #3d2419;
+    color: #ffb08e;
+  }
+
+  .event-status-tomorrow {
+    background: #1b2d47;
+    color: #a3cbff;
+  }
 }
 
 .event-title {
@@ -539,4 +628,259 @@ button.link.report {
   color: var(--muted);
   font-size: 0.85rem;
   padding: 6px 0;
+}
+
+.relay-status {
+  /* Its own line under the like and reply buttons. */
+  flex-basis: 100%;
+  order: 10;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.relay-status summary {
+  cursor: pointer;
+}
+
+.relay-status ul,
+.relay-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.relay-status li {
+  overflow-wrap: anywhere;
+}
+
+.relay-accepted span {
+  color: var(--tick);
+}
+
+.relay-refused span,
+.relay-offline span,
+.relay-timeout span {
+  color: var(--error);
+}
+
+.relay-settings h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.relay-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.relay-list code {
+  overflow-wrap: anywhere;
+}
+
+.relay-controls {
+  display: inline-flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.relay-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.relay-add input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+}
+
+.feed-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.post-via {
+  order: 9;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.relay-ask {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+}
+
+.relay-ask p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.relay-ask-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.your-key {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.key-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.key-header h2,
+.key-section h3 {
+  margin: 0;
+}
+
+.key-section {
+  padding-top: 16px;
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.key-section p {
+  margin: 4px 0 10px;
+}
+
+.key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.key-value {
+  flex: 1 1 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.key-success {
+  color: var(--tick);
+}
+
+.key-warning {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--error);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.key-warning p {
+  margin: 0 0 10px;
+}
+
+.key-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.pending-posts {
+  margin-bottom: 12px;
+  border-style: dashed;
+}
+
+.pending-title {
+  margin: 0;
+  padding: 10px 16px 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+button.secondary-btn {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.poll-fields {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.poll-fields legend {
+  padding: 0;
+  font-weight: 600;
+}
+.poll-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+}
+.poll-row input {
+  min-width: 0;
+}
+.poll-row input:is([type="radio"], [type="checkbox"]) {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.poll-card {
+  font-size: 0.92rem;
+}
+.poll-choice {
+  position: relative;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+label.poll-choice {
+  cursor: pointer;
+}
+.poll-choice:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.poll-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+  opacity: 0.14;
+  pointer-events: none;
+}
+.poll-label {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.poll-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: normal;
 }

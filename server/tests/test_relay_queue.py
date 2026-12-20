@@ -51,6 +51,8 @@ class FakeSocket:
 @pytest.fixture
 def relay(store, settings):
     settings.max_queue = 10
+    # These tests post bursts on purpose; the rate limit has its own tests.
+    settings.max_events_per_minute = 1_000_000
     return Relay(store, settings)
 
 
@@ -317,6 +319,9 @@ def test_post_hidden_while_a_feed_loads(relay, store, member_key):
             await until(lambda: len(reader.got) >= 5)
             poster.say("EVENT", new)
             await until(lambda: poster.got)
+            # The poster's OK can arrive before the feed reader has queued the live event.
+            client = next(c for c in relay.clients if c.websocket is reader)
+            await until(lambda: client.held)
             for event in (saved[0], new):
                 assert store.set_hidden(event["id"], True)
                 relay.wake()  # as the admin API does; the feed carries the new version

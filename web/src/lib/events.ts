@@ -111,7 +111,7 @@ function resolveTitle(event: Event): string {
   return firstLine || "Untitled event";
 }
 
-function replacementAddress(event: Event): string | null {
+export function replacementAddress(event: Event): string | null {
   if (!isCalendarKind(event.kind)) return null;
   const dTag = tagValue(event, "d") ?? "";
   return `${event.pubkey}:${event.kind}:${dTag}`;
@@ -226,7 +226,12 @@ export function slugifyDTag(title: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 32);
-  return `${base || "event"}-${Math.floor(Date.now() / 1000)}`;
+
+  const randomId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+  return `${base || "event"}-${randomId}`;
 }
 
 export function escapeIcsText(value: string): string {
@@ -318,4 +323,35 @@ export function buildSingleEventIcs(cal: CalendarEvent): string {
 
 export function calendarFeedUrl(handle: string, origin = window.location.origin): string {
   return `${origin}/calendar/${encodeURIComponent(handle)}.ics`;
+}
+export type EventStatus = "Ended" | "Happening now" | "Today" | "Tomorrow";
+
+/** Return the status label for an event at `now` (ms timestamp or Date), evaluated in IST. */
+export function eventStatus(
+  cal: CalendarEvent,
+  now: Date | number = Date.now(),
+): EventStatus | null {
+  const nowSec =
+    typeof now === "number" ? Math.floor(now / 1000) : Math.floor(now.getTime() / 1000);
+  const todayIst = unixToIstInputs(nowSec).date;
+  const tomorrowIst = addDaysToIsoDate(todayIst, 1);
+
+  if (cal.kind === 31922) {
+    // End date is exclusive for kind 31922: a fest ending on the 18th finishes when the 17th does.
+    const endExclusive = cal.end ?? addDaysToIsoDate(cal.start, 1);
+    if (todayIst >= endExclusive) return "Ended";
+    if (todayIst >= cal.start) return "Happening now";
+    if (cal.start === tomorrowIst) return "Tomorrow";
+    return null;
+  }
+
+  const startTs = Number(cal.start);
+  const endTs = cal.end ? Number(cal.end) : startTs + 3600;
+  if (nowSec >= endTs) return "Ended";
+  if (nowSec >= startTs) return "Happening now";
+
+  const startIstDate = unixToIstInputs(startTs).date;
+  if (startIstDate === todayIst) return "Today";
+  if (startIstDate === tomorrowIst) return "Tomorrow";
+  return null;
 }
