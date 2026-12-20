@@ -37,8 +37,9 @@ from fastapi import WebSocket
 
 from .calendar import CALENDAR_KINDS
 from .config import Settings
-from .events import check_event, is_text, parse_expiration
+from .events import check_event, check_expiration, is_text
 from .filters import check_filter, matches_any
+from .nip77 import Sessions
 from .store import Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
@@ -181,6 +182,7 @@ class Relay:
         self.settings = settings
         self.now = now or time.time
         self.clients: set[Client] = set()
+        self.negentropy = Sessions(store)
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
         # One feed reader per event loop, and the event that wakes it early. A server has one
@@ -209,6 +211,7 @@ class Relay:
                 if client.is_stuck():
                     self.drop(client, "error: you stopped reading, so you were disconnected")
         finally:
+            self.negentropy.close(client)
             self.clients.discard(client)
             for task in tasks:
                 task.cancel()
@@ -294,6 +297,8 @@ class Relay:
                 client.answer("NOTICE", "error: subscription id must be a string")
                 return
             client.subscriptions.pop(message[1], None)
+        elif kind in ("NEG-OPEN", "NEG-MSG", "NEG-CLOSE"):
+            await self.negentropy.handle(client, message)
         else:
             # Only echo the type back if it's short; it's whatever the client sent.
             name = kind if len(kind) <= 16 else kind[:16] + "…"
@@ -304,48 +309,40 @@ class Relay:
         if not is_text(event_id) or len(event_id) > 64:
             event_id = ""
 
+        accepted, reason = self.accept_event(event)
+        client.answer("OK", event_id, accepted, reason)
+
+    def accept_event(self, event: object) -> tuple[bool, str]:
         problem = check_event(event, self.settings.max_future_seconds)
         if problem:
-            client.answer("OK", event_id, False, f"invalid: {problem}")
-            return
+            return False, f"invalid: {problem}"
         if self.store.is_banned(event["pubkey"]):
-            client.answer("OK", event_id, False, "restricted: this key has been banned")
-            return
-        exp, exp_problem = parse_expiration(event)
-        if exp_problem:
-            client.answer("OK", event_id, False, f"invalid: {exp_problem}")
-            return
-        if exp is not None and exp <= self.now():
-            client.answer("OK", event_id, False, "invalid: event has expired")
-            return
+            return False, "restricted: this key has been banned"
+        problem = check_expiration(event, self.now())
+        if problem:
+            return False, f"invalid: {problem}"
         # Anyone can read, but only members can post.
         member = self.store.member(event["pubkey"])
         if not member:
-            client.answer("OK", event_id, False, "restricted: only members can post here")
-            return
+            return False, "restricted: only members can post here"
         if event["kind"] in CALENDAR_KINDS and member["role"] not in (
             "club",
             "bhawan",
             "department",
         ):
-            client.answer(
-                "OK",
-                event_id,
+            return (
                 False,
                 "restricted: only clubs, bhawans, and departments can post calendar events",
             )
-            return
         if not self.store.add_event(event):
-            if self.store.has_event(event_id):
-                client.answer("OK", event_id, True, "duplicate: already have this event")
-            else:
-                client.answer("OK", event_id, False, "invalid: event has been superseded")
-            return
+            if self.store.has_event(event["id"]):
+                return True, "duplicate: already have this event"
+            return False, "invalid: event has been superseded"
 
         # The OK is queued before the feed reader can queue the event, so it comes first.
         # add_event() put the event in the feed, unless it's a report: those are never sent.
-        client.answer("OK", event_id, True, "")
         self.wake()
+        return True, ""
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
