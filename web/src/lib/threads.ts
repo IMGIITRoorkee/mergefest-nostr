@@ -36,7 +36,14 @@ export function replyTags(parent: Pick<Event, "tags" | "id" | "pubkey">): string
   return tags;
 }
 
-type Row = { event: Event; depth: number; parent?: Event; missing?: boolean };
+export type Row = {
+  event: Event;
+  depth: number;
+  parent?: Event;
+  missing?: boolean;
+  /** The post has expired, and is only here to hold its replies. See hideExpired. */
+  expired?: boolean;
+};
 
 /** Feed events arrive newest first. Keep roots in that order, but read replies oldest first. */
 export function groupThreads(posts: Event[]): Row[][] {

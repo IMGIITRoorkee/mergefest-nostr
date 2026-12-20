@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
@@ -8,6 +17,7 @@ import {
   upsertFeedItem,
   type CalendarEvent,
 } from "../lib/events";
+import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
@@ -230,7 +240,6 @@ function PostList({
 }: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const items = feed.shown;
-  const waiting = newPostCount(feed);
   const list = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
@@ -260,6 +269,17 @@ function PostList({
 
   // A post you can see and where it was before the feed changed, to put it back there after.
   const anchor = useRef<Anchor | null>(null);
+
+  // A post that expires above what you're reading mustn't move it either.
+  const keepPlace = useCallback(() => {
+    if (scrolledDown(list.current)) anchor.current ??= firstVisiblePost(list.current!);
+  }, []);
+  const all = useMemo(() => [...feed.shown, ...feed.waiting], [feed]);
+  const now = useExpiryClock(all, keepPlace);
+  const waiting = newPostCount({
+    ...feed,
+    waiting: feed.waiting.filter((p) => !isExpired(p, now)),
+  });
 
   // Set when you ask to see the new posts, to scroll up to them once they're on the page.
   const scrollUp = useRef(false);
@@ -528,12 +548,13 @@ function PostList({
   }
 
   if (loading) return <p className="muted">Loading posts…</p>;
-  if (items.length === 0 && until === null)
-    return <p className="muted">No posts yet. Say hello!</p>;
-
   const allLikes = Object.values(likesById);
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
-  const groups = groupThreads(items.filter((item) => item.kind === 1));
+  const groups = hideExpired(groupThreads(items.filter((item) => item.kind === 1)), now);
+  const events = items.filter((item) => isCalendarKind(item.kind) && !isExpired(item, now));
+  if (groups.length === 0 && events.length === 0 && waiting === 0 && until === null)
+    return <p className="muted">No posts yet. Say hello!</p>;
+
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
   return (
@@ -555,6 +576,7 @@ function PostList({
         {items.flatMap((event) => {
           const calendarEvent = parseCalendarEvent(event);
           if (calendarEvent) {
+            if (isExpired(event, now)) return [];
             const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
             return (
               <EventCard
@@ -583,8 +605,8 @@ function PostList({
           if (!rows) return [];
           const rootId = rows[0].event.id;
           const expanded = !collapsed.has(rootId);
-          const count = rows.length - 1;
-          return rows.map(({ event, depth, parent, missing }) => {
+          const count = rows.slice(1).filter((row) => !row.expired).length;
+          return rows.map(({ event, depth, parent, missing, expired }) => {
             const author =
               parent &&
               (profiles[parent.pubkey]?.name ||
@@ -594,6 +616,17 @@ function PostList({
             const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
             const likedByMe = raw.likedByMe && !hidden;
             const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+            const expiry = expiresAt(event);
+            const showReplies = depth === 0 && count > 0 && (
+              <button
+                type="button"
+                className="link"
+                aria-expanded={expanded}
+                onClick={() => toggleThread(rootId)}
+              >
+                {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+              </button>
+            );
             return (
               <div
                 key={`${event.id}:${viewerPubkey ?? ""}`}
@@ -601,55 +634,56 @@ function PostList({
                 className={depth ? "thread-reply" : undefined}
                 style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
               >
-                <Post
-                  event={event}
-                  profile={profiles[event.pubkey]}
-                  handle={handles.get(event.pubkey)}
-                  likeCount={likeCount}
-                  likedByMe={likedByMe}
-                  canLike={Boolean(secretKey)}
-                  onLike={toggleLike}
-                  context={
-                    missing
-                      ? "In reply to a post outside this feed"
-                      : author
-                        ? "↳ Replying to " + author
-                        : undefined
-                  }
-                >
-                  <div className="reply-actions">
-                    {secretKey && (
-                      <Reply
+                {expired ? (
+                  <article className="post expired-post" data-id={event.id}>
+                    <p>This post has expired</p>
+                    {showReplies}
+                  </article>
+                ) : (
+                  <Post
+                    event={event}
+                    expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
+                    profile={profiles[event.pubkey]}
+                    handle={handles.get(event.pubkey)}
+                    likeCount={likeCount}
+                    likedByMe={likedByMe}
+                    canLike={Boolean(secretKey)}
+                    onLike={toggleLike}
+                    context={
+                      missing
+                        ? "In reply to a post outside this feed"
+                        : parent && isExpired(parent, now)
+                          ? "↳ Replying to an expired post"
+                          : author
+                            ? "↳ Replying to " + author
+                            : undefined
+                    }
+                  >
+                    <div className="reply-actions">
+                      {secretKey && (
+                        <Reply
+                          relay={relay}
+                          connected={connected ?? relay.connected}
+                          secretKey={secretKey}
+                          event={event}
+                          expand={() => {
+                            if (!expanded) toggleThread(rootId);
+                          }}
+                        />
+                      )}
+                      {showReplies}
+                    </div>
+                    {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                    {secretKey && profileEvents[event.pubkey] && (
+                      <Report
+                        post={profileEvents[event.pubkey]}
                         relay={relay}
-                        connected={connected ?? relay.connected}
                         secretKey={secretKey}
-                        event={event}
-                        expand={() => {
-                          if (!expanded) toggleThread(rootId);
-                        }}
+                        label="Report profile"
                       />
                     )}
-                    {depth === 0 && count > 0 && (
-                      <button
-                        type="button"
-                        className="link"
-                        aria-expanded={expanded}
-                        onClick={() => toggleThread(rootId)}
-                      >
-                        {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
-                      </button>
-                    )}
-                  </div>
-                  {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
-                  {secretKey && profileEvents[event.pubkey] && (
-                    <Report
-                      post={profileEvents[event.pubkey]}
-                      relay={relay}
-                      secretKey={secretKey}
-                      label="Report profile"
-                    />
-                  )}
-                </Post>
+                  </Post>
+                )}
               </div>
             );
           });
