@@ -226,7 +226,12 @@ export function slugifyDTag(title: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 32);
-  return `${base || "event"}-${Math.floor(Date.now() / 1000)}`;
+
+  const randomId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+  return `${base || "event"}-${randomId}`;
 }
 
 export function escapeIcsText(value: string): string {
