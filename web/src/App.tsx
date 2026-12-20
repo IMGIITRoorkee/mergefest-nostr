@@ -1,13 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
+import { VerifyNotice } from "./components/VerifyNotice";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
+import { isNoticeHash } from "./lib/noticeCode";
 import { RELAY_URL, useRelay } from "./lib/relay";
 
 export default function App() {
@@ -18,6 +20,19 @@ export default function App() {
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
+  const [hash, setHash] = useState(() => window.location.hash);
+
+  // A scanned notice code opens the site with the signed notice after "#".
+  useEffect(() => {
+    const onHashChange = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  function closeNotice() {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    setHash("");
+  }
 
   const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
@@ -67,49 +82,61 @@ export default function App() {
       </header>
 
       <main>
-        {error && <p className="error">{error}</p>}
-        {secretKey ? (
-          <Admin key={pubkey} secretKey={secretKey} handles={handles}>
-            {relay && (
-              <>
-                {editingProfile && pubkey && (
-                  <EditProfile
-                    key={pubkey}
-                    relay={relay}
-                    secretKey={secretKey}
-                    pubkey={pubkey}
-                    connected={status === "connected"}
-                    onClose={() => setEditingProfile(false)}
-                  />
-                )}
-                <Composer
-                  key={editingEvent ? editingEvent.id : "new"}
-                  relay={relay}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  canCreateEvents={allowEvents}
-                  editingEvent={editingEvent}
-                  onCancelEdit={() => setEditingEvent(null)}
-                />
-                <Feed
-                  relay={relay}
-                  handles={handles}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  currentPubkey={pubkey}
-                  canCreateEvents={allowEvents}
-                  onEditEvent={(ev) => {
-                    setEditingEvent(ev);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                />
-              </>
-            )}
-          </Admin>
+        {isNoticeHash(hash) ? (
+          <VerifyNotice
+            // A new code starts fresh, re-reading the saved member list.
+            key={hash}
+            hash={hash}
+            relay={relay && status === "connected" ? relay : null}
+            onDone={closeNotice}
+          />
         ) : (
           <>
-            <Join relay={relay} onReady={rememberKey} />
-            {relay && <Feed relay={relay} handles={handles} />}
+            {error && <p className="error">{error}</p>}
+            {secretKey ? (
+              <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+                {relay && (
+                  <>
+                    {editingProfile && pubkey && (
+                      <EditProfile
+                        key={pubkey}
+                        relay={relay}
+                        secretKey={secretKey}
+                        pubkey={pubkey}
+                        connected={status === "connected"}
+                        onClose={() => setEditingProfile(false)}
+                      />
+                    )}
+                    <Composer
+                      key={editingEvent ? editingEvent.id : "new"}
+                      relay={relay}
+                      secretKey={secretKey}
+                      connected={status === "connected"}
+                      canCreateEvents={allowEvents}
+                      editingEvent={editingEvent}
+                      onCancelEdit={() => setEditingEvent(null)}
+                    />
+                    <Feed
+                      relay={relay}
+                      handles={handles}
+                      secretKey={secretKey}
+                      connected={status === "connected"}
+                      currentPubkey={pubkey}
+                      canCreateEvents={allowEvents}
+                      onEditEvent={(ev) => {
+                        setEditingEvent(ev);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                    />
+                  </>
+                )}
+              </Admin>
+            ) : (
+              <>
+                <Join relay={relay} onReady={rememberKey} />
+                {relay && <Feed relay={relay} handles={handles} />}
+              </>
+            )}
           </>
         )}
       </main>

@@ -1,0 +1,71 @@
+// Lets a phone that has opened Chaupal before open it again with no network, so a printed
+// notice's QR code can still be checked (#39).
+//
+// Kept small on purpose: #24 (work offline) plans to build on this same file.
+//
+// Network first for the page and its built files, falling back to the last copy saved here
+// when offline. Data (/api, /.well-known, /calendar) is never cached by this worker; the app
+// saves the member list itself.
+
+const CACHE = "chaupal-shell-v1";
+
+// Save the page and the files it loads now, because on the first visit they were fetched
+// before this worker was running.
+async function saveShell() {
+  const cache = await caches.open(CACHE);
+  const response = await fetch("/", { cache: "no-cache" });
+  if (!response.ok) return;
+  const html = await response.clone().text();
+  await cache.put("/", response);
+  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
+  await cache.addAll(assets);
+}
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    saveShell()
+      .catch(() => {})
+      .then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))),
+      )
+      .then(() => self.clients.claim()),
+  );
+});
+
+function isShell(request) {
+  if (request.method !== "GET") return false;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return false;
+  if (request.mode === "navigate") return true;
+  return url.pathname.startsWith("/assets/");
+}
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (!isShell(request)) return;
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          // Every page is the same app, so save navigations under "/".
+          const key = request.mode === "navigate" ? "/" : request;
+          caches.open(CACHE).then((cache) => cache.put(key, copy));
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cache = await caches.open(CACHE);
+        const saved = await cache.match(request.mode === "navigate" ? "/" : request);
+        return saved ?? Response.error();
+      }),
+  );
+});

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { PrintNotice } from "./PrintNotice";
 import { TextContent } from "./TextContent";
 
 type Props = {
@@ -42,6 +43,7 @@ export function Post({
 }: Props) {
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
+  const [printing, setPrinting] = useState(false);
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
@@ -103,10 +105,23 @@ export function Post({
             </span>
             <span>{likeCount}</span>
           </button>
+          {event.kind === 1 && (
+            <button type="button" className="link" onClick={() => setPrinting(true)}>
+              Print
+            </button>
+          )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
         </footer>
       </div>
+      {printing && (
+        <PrintNotice
+          event={event}
+          handle={handle}
+          name={profile?.name}
+          onClose={() => setPrinting(false)}
+        />
+      )}
     </article>
   );
 }
