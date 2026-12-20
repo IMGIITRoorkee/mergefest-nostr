@@ -389,6 +389,76 @@ button.like-button.liked:disabled {
   letter-spacing: 0.03em;
 }
 
+.event-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.event-card-ended {
+  background: var(--card);
+  border-style: dashed;
+}
+
+.event-card-ended .event-title,
+.event-card-ended .event-meta dd,
+.event-card-ended .post-content {
+  opacity: 0.72;
+}
+
+.event-status {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.event-status-ended {
+  background: #e8e5df;
+  color: #4a4e54;
+}
+
+.event-status-happening-now {
+  background: #dff3e8;
+  color: #115e37;
+}
+
+.event-status-today {
+  background: #fbeae3;
+  color: #8f3b19;
+}
+
+.event-status-tomorrow {
+  background: #e6eef9;
+  color: #1d4b8f;
+}
+
+@media (prefers-color-scheme: dark) {
+  .event-status-ended {
+    background: #32302d;
+    color: #d5d7dc;
+  }
+
+  .event-status-happening-now {
+    background: #183828;
+    color: #8ce9b5;
+  }
+
+  .event-status-today {
+    background: #3d2419;
+    color: #ffb08e;
+  }
+
+  .event-status-tomorrow {
+    background: #1b2d47;
+    color: #a3cbff;
+  }
+}
+
 .event-title {
   margin: 2px 0 8px;
   font-size: 1.08rem;
