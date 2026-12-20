@@ -188,6 +188,21 @@ def test_peer_limit_is_shared_and_independent_of_public_writes(client, store, pe
         assert ws.receive_json()[2] is True
 
 
+def test_uploads_are_not_held_to_the_posting_limit(client, settings, peer, member_key):
+    settings.max_events_per_minute = 2
+    url = "https://testserver/api/sync/events"
+    data = encode([sign_event(member_key, 1, f"saved {i}") for i in range(5)])
+    header = {"Authorization": authorization(peer, url, "POST", data)}
+    results = client.post(url, content=data, headers=header).json()
+    assert [accepted for accepted, _ in results] == [True] * 5
+
+    # They don't use up the key's own count either.
+    with client.websocket_connect("/") as ws:
+        for i, expected in enumerate([True, True, False]):
+            ws.send_json(["EVENT", sign_event(member_key, 1, f"new {i}")])
+            assert ws.receive_json()[2] is expected
+
+
 def test_ties_small_req_limit_both_directions_and_repeat(
     primary, backup, settings, store, member_key, peer
 ):

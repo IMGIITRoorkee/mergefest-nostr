@@ -18,8 +18,10 @@ from contextlib import closing, nullcontext
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
+from .polls import POLL, VOTE, Poll
 from .transparency import MerkleTree, canonical_entry
 
+ID_MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 # Profiles (0) and calendar events (31922, 31923) can be replaced by a newer version, so a hide
@@ -75,6 +77,15 @@ CREATE TABLE IF NOT EXISTS feed (
     event TEXT,
     visibility TEXT
 );
+
+-- When each key last posted, for the rate limit. Every process counts from here, so a key
+-- gets the same limit whichever process it posts through. Rows older than a minute go.
+CREATE TABLE IF NOT EXISTS recent_posts (
+    pubkey TEXT NOT NULL,
+    posted_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recent_posts_pubkey ON recent_posts (pubkey, posted_at);
+CREATE INDEX IF NOT EXISTS recent_posts_posted_at ON recent_posts (posted_at);
 
 -- Small values every process shares: the visibility version, and the last feed row deleted.
 CREATE TABLE IF NOT EXISTS relay_state (
@@ -327,6 +338,23 @@ class Store:
 
     # ------------------------------------------------------------------ events
 
+    def take_post_slot(self, pubkey: str, now: float, per_minute: int) -> bool:
+        """Count a post by this key, unless it has posted `per_minute` times in the last minute.
+
+        Returns whether it may post. The count and the new row happen in one write, so two
+        processes can't both take the last slot.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM recent_posts WHERE posted_at <= ?", (now - 60,))
+            (count,) = self.db.execute(
+                "SELECT COUNT(*) FROM recent_posts WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if count >= per_minute:
+                return False
+            self.db.execute("INSERT INTO recent_posts VALUES (?, ?)", (pubkey, now))
+        return True
+
     def add_event(self, event: dict) -> bool:
         """Return whether this is a new event accepted by the store.
 
@@ -450,6 +478,26 @@ class Store:
         finally:
             self.db.commit()
         return seq, version, events
+
+    def poll(self, poll_id: str) -> Poll | None:
+        events = self.query([{"ids": [poll_id], "kinds": [POLL]}], 1)
+        if not events:
+            return None
+        try:
+            return Poll.parse(events[0])
+        except ValueError:
+            # Older relays stored arbitrary kind 1068 events.
+            return None
+
+    def poll_votes(self, poll_id: str):
+        # Narrow the scan before decoding. Poll.choices checks the actual e tag.
+        rows = self.db.execute(
+            "SELECT raw FROM events WHERE kind = ? AND instr(raw, ?) > 0 "
+            "AND id NOT IN (SELECT id FROM hidden_posts) ORDER BY created_at DESC, id ASC",
+            (VOTE, poll_id),
+        )
+        for row in rows:
+            yield json.loads(row["raw"])
 
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
@@ -967,7 +1015,7 @@ class Store:
 
     def is_event_hidden(self, event: dict) -> bool:
         """Whether a moderator hid this post, or the profile or calendar slot it belongs to."""
-        if event["kind"] == 1:
+        if event["kind"] in ID_MODERATED_KINDS:
             return self.is_hidden(event["id"])
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
@@ -998,7 +1046,7 @@ class Store:
             ).fetchone()
             if row is None:
                 return False
-            if row["kind"] == 1:
+            if row["kind"] in ID_MODERATED_KINDS:
                 if hidden:
                     self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
                 else:
@@ -1151,7 +1199,7 @@ class Store:
             if row:
                 return ("slot", pubkey, kind, d), json.loads(row["raw"])
         if target:
-            kinds = (1, *SLOT_KINDS)
+            kinds = (*ID_MODERATED_KINDS, *SLOT_KINDS)
             placeholders = ", ".join("?" for _ in kinds)
             row = self.db.execute(
                 f"SELECT raw FROM events WHERE id = ? AND kind IN ({placeholders})",
@@ -1159,7 +1207,7 @@ class Store:
             ).fetchone()
             if row:
                 event = json.loads(row["raw"])
-                if event["kind"] == 1:
+                if event["kind"] in ID_MODERATED_KINDS:
                     return ("post", event["id"]), event
                 return ("slot", event["pubkey"], event["kind"], _replacement_key(event)), event
         return None

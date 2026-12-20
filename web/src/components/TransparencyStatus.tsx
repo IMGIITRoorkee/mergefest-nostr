@@ -335,10 +335,14 @@ export function TransparencyStatus({
 }) {
   const [proof, setProof] = useState<Proof | null>(null);
   const [lineageWarning, setLineageWarning] = useState("");
+  const supported = !event || [1, 5, 31922, 31923].includes(event.kind);
   useEffect(() => {
+    if (!supported) return;
     let active = true;
     void checkSavedHead((message) => active && setLineageWarning(message));
-    fetch(`${apiBase()}/api/transparency/${eventId}`)
+    const responsePromise = fetch(`${apiBase()}/api/transparency/${eventId}`);
+    if (!responsePromise) return;
+    responsePromise
       .then((response) => response.json() as Promise<Proof>)
       .then(async (result) => {
         if (result.status === "included") {
@@ -358,7 +362,7 @@ export function TransparencyStatus({
     return () => {
       active = false;
     };
-  }, [eventId, event]);
+  }, [eventId, event, supported]);
 
   if (!proof || proof.status === "unsupported" || proof.status === "missing")
     return lineageWarning ? (

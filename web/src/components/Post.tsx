@@ -1,13 +1,15 @@
 import { useState } from "react";
 import type { Event } from "nostr-tools";
-import { formatTime, type Profile } from "../lib/posts";
+import type { Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 import { TransparencyStatus } from "./TransparencyStatus";
 
 type Props = {
   event: Event;
   children?: React.ReactNode;
+  pollContent?: React.ReactNode;
   context?: string;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
@@ -37,17 +39,16 @@ export function Post({
   profile,
   handle,
   children,
+  pollContent,
   context,
   likeCount = 0,
   likedByMe = false,
   canLike = false,
   onLike,
-  onDelete,
   showTransparency = true,
 }: Props) {
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
-  const [deleteError, setDeleteError] = useState("");
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
@@ -67,18 +68,8 @@ export function Post({
     }
   }
 
-  async function handleDelete() {
-    if (!onDelete) return;
-    setDeleteError("");
-    try {
-      await onDelete();
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   return (
-    <article className="post">
+    <article className="post" data-id={event.id}>
       <div className="avatar" aria-hidden="true">
         {showPicture ? (
           <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
@@ -99,37 +90,32 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <time className="post-time" dateTime={new Date(event.created_at * 1000).toISOString()}>
-            {formatTime(event.created_at)}
-          </time>
+          <RelativeTime createdAt={event.created_at} />
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
         {showTransparency && (
           <TransparencyStatus eventId={event.id} createdAt={event.created_at} event={event} />
         )}
-        {onDelete && (
-          <button type="button" className="link" onClick={() => void handleDelete()}>
-            Delete
-          </button>
-        )}
+        {pollContent}
         <footer className="post-actions">
-          <button
-            type="button"
-            className={`like-button${likedByMe ? " liked" : ""}`}
-            aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
-            aria-pressed={likedByMe}
-            disabled={!canLike || liking}
-            onClick={handleLike}
-          >
-            <span className="like-icon" aria-hidden="true">
-              {likedByMe ? "♥" : "♡"}
-            </span>
-            <span>{likeCount}</span>
-          </button>
+          {event.kind === 1 && (
+            <button
+              type="button"
+              className={`like-button${likedByMe ? " liked" : ""}`}
+              aria-label={likedByMe ? `Unlike (${likeCount})` : `Like (${likeCount})`}
+              aria-pressed={likedByMe}
+              disabled={!canLike || liking}
+              onClick={handleLike}
+            >
+              <span className="like-icon" aria-hidden="true">
+                {likedByMe ? "♥" : "♡"}
+              </span>
+              <span>{likeCount}</span>
+            </button>
+          )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
-          {deleteError && <span className="error">{deleteError}</span>}
         </footer>
       </div>
     </article>

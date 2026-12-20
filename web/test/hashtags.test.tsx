@@ -82,7 +82,7 @@ describe("tag feed", () => {
     const { subscribe } = renderFeed();
     const [filters, handlers] = subscribe.mock.calls[0];
     expect(filters).toEqual([
-      { kinds: [1, 31922, 31923], limit: 200, "#t": ["quiz"] },
+      { kinds: [1, 1068, 31922, 31923], limit: 200, "#t": ["quiz"] },
       { kinds: [0] },
       { kinds: [5] },
     ]);
@@ -116,7 +116,7 @@ describe("tag feed", () => {
 
     window.history.back();
     await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(4));
-    expect(subscribe.mock.calls[3][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+    expect(subscribe.mock.calls[3][0][0]).toEqual({ kinds: [1, 1068, 31922, 31923], limit: 200 });
     expect(close).toHaveBeenCalledTimes(3);
   });
 });

@@ -45,6 +45,11 @@ class Settings:
     transparency_backdate_threshold_seconds: int = 300
     transparency_checkpoint_seconds: int = 60
     transparency_checkpoint_entries: int = 100
+    # Events one key can post in a minute. One connection gets the same, whatever keys it uses.
+    max_events_per_minute: int = 30
+    # Subscriptions one connection can have open, and filters one REQ can have.
+    max_subscriptions: int = 20
+    max_filters: int = 10
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
@@ -79,4 +84,9 @@ class Settings:
                 "CHAUPAL_TRANSPARENCY_CHECKPOINT_ENTRIES",
                 cls.transparency_checkpoint_entries,
             ),
+            max_events_per_minute=_positive_int(
+                "CHAUPAL_MAX_EVENTS_PER_MINUTE", cls.max_events_per_minute
+            ),
+            max_subscriptions=_positive_int("CHAUPAL_MAX_SUBSCRIPTIONS", cls.max_subscriptions),
+            max_filters=_positive_int("CHAUPAL_MAX_FILTERS", cls.max_filters),
         )
