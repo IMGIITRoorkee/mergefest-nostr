@@ -1,7 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { encrypt, decrypt } from "nostr-tools/nip49";
-import { Identity, Group } from "../src/lib/feedback";
+import { Identity, Group, prepare } from "../src/lib/feedback";
 import { audit } from "../src/components/Feedback";
 it("restores the same commitment and refuses a wrong password", () => {
   const secret = generateSecretKey();
@@ -33,4 +33,23 @@ it("rejects two signed commitments from one key even with a matching signed root
   forged.event = JSON.parse(JSON.stringify(forged.event));
   forged.event.content = "{}";
   await expect(audit(forged)).rejects.toThrow();
+});
+
+it("reuses versioned public proving files across reloads without credentials", async () => {
+  const fetchFile = vi.fn(async () => new Response("fixture"));
+  vi.stubGlobal("fetch", fetchFile);
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:fixture" });
+  try {
+    await Promise.all([prepare(), prepare()]);
+    expect(fetchFile).toHaveBeenCalledTimes(2);
+    for (const ext of ["wasm", "zkey"]) {
+      expect(fetchFile).toHaveBeenCalledWith("/proofs/16." + ext + "?v=4.13.0", {
+        cache: "force-cache",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+      });
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

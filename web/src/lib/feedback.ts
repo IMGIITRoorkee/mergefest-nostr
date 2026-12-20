@@ -3,7 +3,7 @@ import { Identity } from "@semaphore-protocol/identity";
 import { generateProof, verifyProof } from "@semaphore-protocol/proof";
 export { Group, Identity, verifyProof };
 export type Proof = Awaited<ReturnType<typeof generateProof>>;
-export const artifacts = { wasm: "/proofs/16.wasm", zkey: "/proofs/16.zkey" };
+export const artifacts = { wasm: "/proofs/16.wasm?v=4.13.0", zkey: "/proofs/16.zkey?v=4.13.0" };
 export async function prove(identity: Identity, group: Group, message: bigint, scope: bigint) {
   return generateProof(identity, group, message, scope, 16, await prepare());
 }
@@ -24,6 +24,9 @@ export async function benchmark() {
       members: 16384,
       treeMs: Math.round(ready - start),
       proofIncludingFetchMs: Math.round(end - ready),
+      proofTransferBytes: resources
+        .filter((r) => r.name.includes("/proofs/"))
+        .reduce((s, r) => s + r.transferSize, 0),
       files: resources
         .filter((r) => r.name.includes("/proofs/"))
         .map((r) => [r.name.split("/").pop(), r.transferSize, r.decodedBodySize]),
@@ -39,7 +42,11 @@ export async function benchmark() {
 let cached: Promise<typeof artifacts> | undefined;
 export function prepare() {
   async function load(url: string) {
-    const response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer" });
+    const response = await fetch(url, {
+      cache: "force-cache",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
     if (!response.ok) throw Error("Missing proof files");
     return URL.createObjectURL(await response.blob());
   }

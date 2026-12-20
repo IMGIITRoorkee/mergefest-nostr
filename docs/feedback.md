@@ -67,3 +67,20 @@ checking. Depth 16 supports 65,536 leaves. Local 4.13.0 circuit files are
 response separately. It includes all snapshots and published proofs and grows
 with the number of boxes. The proving files are checked against pinned hashes
 during setup and are not committed.
+
+## Browser caching
+
+Serve versioned /proofs/ URLs and hashed /assets/ files with
+`Cache-Control: public, max-age=31536000, immutable`. Include the version
+query in the cache key and bump it whenever replacing the circuit files.
+Keep HTML and API responses outside this rule. For example, in nginx:
+
+    location ~ ^/(proofs|assets)/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+The client requests the public proving files with force-cache. On a normal
+reload in the same tab, proofTransferBytes should drop to zero if both
+files remain cached. Decoded sizes stay the same. Clearing site data,
+eviction or a hard refresh may trigger a download.
