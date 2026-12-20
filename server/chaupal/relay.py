@@ -36,6 +36,7 @@ from contextlib import suppress
 
 from fastapi import WebSocket
 
+from . import polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, check_expiration, is_text
@@ -349,6 +350,10 @@ class Relay:
         # nothing, so it's answered before the limit and doesn't use up a slot.
         if self.store.has_event(event["id"]):
             return True, "duplicate: already have this event"
+        try:
+            polls.validate(event, self.store)
+        except ValueError as error:
+            return False, f"invalid: {error}"
         if client:
             problem = self.rate_limit(client, event["pubkey"])
             if problem:
