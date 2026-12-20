@@ -7,14 +7,14 @@
 // when offline. Data (/api, /.well-known, /calendar) is never cached by this worker; the app
 // saves the member list itself.
 
-const CACHE = "chaupal-shell-v1";
+const CACHE = "chaupal-shell-v2";
 
 // Save the page and the files it loads now, because on the first visit they were fetched
 // before this worker was running.
 async function saveShell() {
   const cache = await caches.open(CACHE);
   const response = await fetch("/", { cache: "no-cache" });
-  if (!response.ok) return;
+  if (!isPage(response)) return;
   const html = await response.clone().text();
   await cache.put("/", response);
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
@@ -40,6 +40,11 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+/** Only the app's own HTML page may be saved as "/". */
+function isPage(response) {
+  return response.ok && (response.headers.get("content-type") ?? "").includes("text/html");
+}
+
 function isShell(request) {
   if (request.method !== "GET") return false;
   const url = new URL(request.url);
@@ -54,11 +59,13 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response.ok) {
+        // Every page is the same app, so a navigation is saved under "/". But opening an
+        // .ics feed or /api/members in a tab is a navigation too, so only save HTML, or the
+        // app shell would be replaced by a calendar file.
+        const navigate = request.mode === "navigate";
+        if (navigate ? isPage(response) : response.ok) {
           const copy = response.clone();
-          // Every page is the same app, so save navigations under "/".
-          const key = request.mode === "navigate" ? "/" : request;
-          caches.open(CACHE).then((cache) => cache.put(key, copy));
+          caches.open(CACHE).then((cache) => cache.put(navigate ? "/" : request, copy));
         }
         return response;
       })

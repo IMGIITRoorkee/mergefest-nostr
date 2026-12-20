@@ -34,6 +34,12 @@ export type NoticeCheck =
       listFetchedAt?: number;
     };
 
+/** A list fetched in the last 7 days, and not from (much) later than the phone's clock. */
+export function isFresh(fetchedAt: number, now = Date.now()): boolean {
+  const age = now - fetchedAt;
+  return age <= MAX_LIST_AGE_MS && age >= -CLOCK_SLACK_MS;
+}
+
 /**
  * Checks the id and signature from scratch. nostr-tools remembers a passed check on the
  * event object itself, and that mark survives a copy with `...`, so we check a fresh object
@@ -56,15 +62,16 @@ export function checkNotice(
   if (!event || !signatureIsValid(event)) return { verdict: "not-valid" };
 
   const handle = handles?.byKey[event.pubkey];
-  const role = roles?.byKey[event.pubkey];
+  // The role comes from its own list, which can be older than the handles list. An old
+  // one could name the wrong role, so leave the role out rather than guess.
+  const role = roles && isFresh(roles.fetchedAt, now) ? roles.byKey[event.pubkey] : undefined;
   const listFetchedAt = handles?.fetchedAt;
   const known = { event, handle, role, listFetchedAt };
 
   if (event.kind !== POST_KIND) return { verdict: "cant-tell", reason: "not-a-post", ...known };
   if (!handles) return { verdict: "cant-tell", reason: "no-list", event };
 
-  const age = now - handles.fetchedAt;
-  if (age > MAX_LIST_AGE_MS || age < -CLOCK_SLACK_MS) {
+  if (!isFresh(handles.fetchedAt, now)) {
     return { verdict: "cant-tell", reason: "old-list", ...known };
   }
   if (!handle) return { verdict: "cant-tell", reason: "unknown-key", ...known };

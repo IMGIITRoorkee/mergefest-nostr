@@ -16,6 +16,8 @@ type Props = {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long to wait for a fresh member list before falling back to the saved one. */
+export const LIST_TIMEOUT_MS = 6000;
 
 function listAge(fetchedAt: number, now = Date.now()): string {
   const days = Math.floor((now - fetchedAt) / DAY_MS);
@@ -50,18 +52,23 @@ export function VerifyNotice({ hash, relay, onDone }: Props) {
   }, [hash]);
   const scanned = read?.hash === hash ? read.code : null;
 
-  // With internet, get who's who fresh, so a key removed since the last visit stops looking
-  // real. Each fetch also saves the list for next time.
+  // With internet, get who's who fresh before showing anything, so a key removed or banned
+  // since the last visit never shows as Real, even for a moment. Each fetch also saves the
+  // list for next time. Offline, or if the server doesn't answer in time, use the saved list.
+  const [refreshing, setRefreshing] = useState(() => navigator.onLine);
   useEffect(() => {
-    if (!relay) return;
+    if (!navigator.onLine) return;
     let cancelled = false;
-    Promise.allSettled([fetchHandles(), fetchRoles()]).then(() => {
-      if (!cancelled) setLists({ handles: loadSavedHandles(), roles: loadSavedRoles() });
+    const timeout = new Promise((resolve) => setTimeout(resolve, LIST_TIMEOUT_MS));
+    Promise.race([Promise.allSettled([fetchHandles(), fetchRoles()]), timeout]).then(() => {
+      if (cancelled) return;
+      setLists({ handles: loadSavedHandles(), roles: loadSavedRoles() });
+      setRefreshing(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [relay]);
+  }, []);
 
   // A code with only the id: ask the relay for the notice.
   const idOnly = scanned?.type === "id" ? scanned.id : null;
@@ -110,7 +117,7 @@ export function VerifyNotice({ hash, relay, onDone }: Props) {
   const status: NoticeStatus =
     event && relay && found?.id === event.id ? found.status : { state: "unknown" };
 
-  if (!check) {
+  if (!check || refreshing) {
     return (
       <section className="verify" aria-busy="true">
         <p>Checking…</p>

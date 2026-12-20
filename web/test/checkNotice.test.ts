@@ -22,6 +22,13 @@ describe("checkNotice", () => {
     });
   });
 
+  it("leaves out a role that comes from a roles list over 7 days old", () => {
+    const oldRoles = { ...roles, fetchedAt: NOW - 8 * DAY };
+    const check = checkNotice(post, list(0), oldRoles, NOW);
+    expect(check).toMatchObject({ verdict: "real", handle: "maths" });
+    expect(check).not.toHaveProperty("role", "department");
+  });
+
   it("is still real with a list exactly 7 days old", () => {
     expect(checkNotice(post, list(MAX_LIST_AGE_MS), roles, NOW).verdict).toBe("real");
   });
