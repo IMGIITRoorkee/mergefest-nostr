@@ -3,9 +3,10 @@ import type { Event, Relay } from "nostr-tools";
 import { reasons, signReport } from "../lib/reports";
 import type { Signer } from "../lib/signer";
 
-type Props = { post: Event; relay: Relay; signer: Signer };
+type Props = { post: Event; relay: Relay; signer: Signer; label?: string };
 
-export function Report({ post, relay, signer }: Props) {
+/** Report a post, a profile (kind 0) or a calendar event to the admins. */
+export function Report({ post, relay, signer, label = "Report" }: Props) {
   const [state, setState] = useState<"closed" | "open" | "sending" | "sent" | "failed">("closed");
   const [reason, setReason] = useState<keyof typeof reasons>("spam");
 
@@ -23,7 +24,7 @@ export function Report({ post, relay, signer }: Props) {
   if (state === "closed")
     return (
       <button className="link report" onClick={() => setState("open")}>
-        Report
+        {label}
       </button>
     );
   return (
