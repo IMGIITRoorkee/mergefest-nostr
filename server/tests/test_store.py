@@ -91,6 +91,24 @@ def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
     store.close()
 
 
+def test_expired_events_do_not_use_up_limit(tmp_path, new_key):
+    current = 2000
+    store = Store(str(tmp_path / "exp.db"), now=lambda: current)
+    try:
+        key = new_key()
+        valid = [sign_event(key, 1, f"valid {i}", created_at=1000 + i) for i in range(5)]
+        expired = [
+            sign_event(key, 1, f"expired {i}", [["expiration", "1999"]], created_at=1005 + i)
+            for i in range(5)
+        ]
+        for event in valid + expired:
+            store.add_event(event)
+
+        assert store.query([{"limit": 5}], 10) == list(reversed(valid))
+    finally:
+        store.close()
+
+
 # --- The feed, for running several processes -------------------------------------------------
 
 
