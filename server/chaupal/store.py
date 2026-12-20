@@ -1013,36 +1013,11 @@ class Store:
                     )
             else:
                 return False
-            index = self.db.execute(
-                "SELECT COALESCE(MAX(entry_index)+1,0) FROM transparency_entries"
-            ).fetchone()[0]
-            timestamp = int(time.time())
-            entry_type = "moderation-hide" if hidden else "moderation-unhide"
-            commitment = hashlib.sha256(
-                f"moderation:{actor}:{post_id}:{hidden}:{index}".encode()
-            ).hexdigest()
-            control = {
-                "schema": "chaupal-transparency-entry",
-                "version": 1,
-                "index": index,
-                "type": entry_type,
-                "event_id": post_id,
-                "kind": row["kind"],
-                "pubkey": actor,
-                "created_at": timestamp,
-                "first_seen_at": timestamp,
-                "event_commitment": commitment,
-            }
-            encoded = json.dumps(control, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            self.db.execute(
-                "INSERT INTO transparency_entries "
-                "(entry_index,event_id,entry_json,first_seen_at,event_hash) VALUES(?,?,?,?,?)",
-                (index, f"moderation:{index}", encoded, timestamp, commitment),
-            )
+            self._log_moderation(post_id, row["kind"], hidden, actor)
             self._visibility_changed()
         return True
 
-    def set_hidden_address(self, address: str, hidden: bool) -> bool:
+    def set_hidden_address(self, address: str, hidden: bool, actor: str = "unknown") -> bool:
         """Hide or restore a profile or calendar slot by its address (kind:pubkey:d).
 
         Unlike a hide by event id, this still works after the author has published a new
@@ -1068,8 +1043,37 @@ class Store:
                     "DELETE FROM hidden_slots WHERE pubkey = ? AND kind = ? AND key = ?",
                     (pubkey, kind, d),
                 )
+            self._log_moderation(address, kind, hidden, actor)
             self._visibility_changed()
         return True
+
+    def _log_moderation(self, target_id: str, kind: int, hidden: bool, actor: str) -> None:
+        index = self.db.execute(
+            "SELECT COALESCE(MAX(entry_index)+1,0) FROM transparency_entries"
+        ).fetchone()[0]
+        timestamp = int(time.time())
+        entry_type = "moderation-hide" if hidden else "moderation-unhide"
+        commitment = hashlib.sha256(
+            f"moderation:{actor}:{target_id}:{hidden}:{index}".encode()
+        ).hexdigest()
+        control = {
+            "schema": "chaupal-transparency-entry",
+            "version": 1,
+            "index": index,
+            "type": entry_type,
+            "event_id": target_id,
+            "kind": kind,
+            "pubkey": actor,
+            "created_at": timestamp,
+            "first_seen_at": timestamp,
+            "event_commitment": commitment,
+        }
+        encoded = json.dumps(control, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        self.db.execute(
+            "INSERT INTO transparency_entries "
+            "(entry_index,event_id,entry_json,first_seen_at,event_hash) VALUES(?,?,?,?,?)",
+            (index, f"moderation:{index}", encoded, timestamp, commitment),
+        )
 
     def _visibility_changed(self) -> None:
         version = secrets.token_hex(16)

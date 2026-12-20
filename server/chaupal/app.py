@@ -235,18 +235,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
 
-    async def change_slot_visibility(address: str, hidden: bool):
-        if not store.set_hidden_address(address, hidden):
+    async def change_slot_visibility(address: str, hidden: bool, request: Request):
+        actor, _ = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), request.method, exact_url=True
+        )
+        if not actor or actor not in settings.admins:
+            raise HTTPException(403, "admin access required")
+        if not store.set_hidden_address(address, hidden, actor):
             raise HTTPException(404, "profile or event not found")
         relay.wake()
 
     @admin.post("/slots/hide")
-    async def hide_slot(address: str):
-        return await change_slot_visibility(address, True)
+    async def hide_slot(address: str, request: Request):
+        return await change_slot_visibility(address, True, request)
 
     @admin.post("/slots/unhide")
-    async def unhide_slot(address: str):
-        return await change_slot_visibility(address, False)
+    async def unhide_slot(address: str, request: Request):
+        return await change_slot_visibility(address, False, request)
 
     @admin.post("/posts/{post_id}/hide")
     async def hide(post_id: str, request: Request):
@@ -261,13 +266,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-async def checkpoint_loop(store: Store, settings: Settings, stop: asyncio.Event) -> None:
+async def checkpoint_loop(
+    store: Store, settings: Settings, stop: asyncio.Event, interval_seconds: float = 5
+) -> None:
     """Create signed tree heads after the configured entry or time interval."""
     while not stop.is_set():
         try:
-            await asyncio.wait_for(stop.wait(), timeout=5)
+            await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
             continue
-        except TimeoutError:
+        except (TimeoutError, asyncio.TimeoutError):
             pass
         signing_key = os.getenv("CHAUPAL_TRANSPARENCY_SIGNING_KEY")
         if not signing_key:

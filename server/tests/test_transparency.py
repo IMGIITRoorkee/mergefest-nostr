@@ -308,3 +308,63 @@ def test_existing_database_is_migrated_and_legacy_events_are_marked(tmp_path):
     columns = {row["name"] for row in migrated.db.execute("PRAGMA table_info(signed_tree_heads)")}
     assert "public_key" in columns
     migrated.close()
+
+
+def test_checkpoint_loop_signs_tree_head_on_timeout(tmp_path, monkeypatch):
+    import asyncio
+
+    from chaupal.app import checkpoint_loop
+    from chaupal.config import Settings
+
+    signing_key = secrets.token_hex(32)
+    monkeypatch.setenv("CHAUPAL_TRANSPARENCY_SIGNING_KEY", signing_key)
+    db_path = str(tmp_path / "loop.db")
+    store = Store(db_path)
+    try:
+        secret = secrets.token_hex(32)
+        event = sign_event(secret, 31922, "loop event", [["d", "loop-1"]])
+        assert store.add_event(event)
+        settings = Settings(
+            db_path=db_path,
+            transparency_checkpoint_entries=1,
+            transparency_checkpoint_seconds=300,
+        )
+
+        async def run():
+            stop = asyncio.Event()
+            task = asyncio.create_task(
+                checkpoint_loop(store, settings, stop, interval_seconds=0.01)
+            )
+            for _ in range(50):
+                if store.latest_tree_head() is not None:
+                    break
+                await asyncio.sleep(0.01)
+            stop.set()
+            await task
+
+        asyncio.run(run())
+        head = store.latest_tree_head()
+        assert head is not None
+        assert head["tree_size"] == 1
+    finally:
+        store.close()
+
+
+def test_set_hidden_address_logs_moderation_entries(store):
+    author = secrets.token_hex(32)
+    admin = secrets.token_hex(32)
+    admin_pubkey = sign_event(admin, 1, "key")["pubkey"]
+    event = sign_event(author, 31922, "calendar event", [["d", "slot-1"]])
+    assert store.add_event(event)
+    address = f"31922:{event['pubkey']}:slot-1"
+
+    assert store.set_hidden_address(address, True, admin_pubkey)
+    assert store.set_hidden_address(address, False, admin_pubkey)
+
+    rows = store.db.execute(
+        "SELECT entry_json FROM transparency_entries ORDER BY entry_index"
+    ).fetchall()
+    entries = [json.loads(row["entry_json"]) for row in rows]
+    assert [entry["type"] for entry in entries[1:]] == ["moderation-hide", "moderation-unhide"]
+    assert all(entry["event_id"] == address for entry in entries[1:])
+    assert all(entry["pubkey"] == admin_pubkey for entry in entries[1:])
