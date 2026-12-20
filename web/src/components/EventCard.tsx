@@ -7,7 +7,8 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import { shortKey } from "../lib/keys";
-import { formatTime, type Profile } from "../lib/posts";
+import type { Profile } from "../lib/posts";
+import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 
 type Props = {
@@ -103,9 +104,7 @@ export function EventCard({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <time className="post-time" dateTime={new Date(event.createdAt * 1000).toISOString()}>
-            {formatTime(event.createdAt)}
-          </time>
+          <RelativeTime createdAt={event.createdAt} />
         </header>
 
         <div className={status === "Ended" ? "event-card event-card-ended" : "event-card"}>
