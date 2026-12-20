@@ -3,8 +3,9 @@ import { finalizeEvent, verifyEvent, type Event } from "nostr-tools";
 import { encrypt, decrypt } from "nostr-tools/nip49";
 import { bytesToHex } from "nostr-tools/utils";
 import { loadSecretKey, publicKeyOf } from "../lib/keys";
-import { Group, Identity, prove, verifyProof, type Proof, prepare } from "../lib/feedback";
+import { Group, Identity, prove, verifyProof, type Proof } from "../lib/feedback";
 
+type Summary = { id: string; question: string; closed: boolean };
 type Reply = { answer: string | null; proof: Proof; moderation: Event | null };
 type Box = { event: Event; roster: Event[]; closed: boolean; answers: Reply[] };
 const base = "/api/feedback";
@@ -20,7 +21,7 @@ async function request(path: string, data?: unknown) {
         }
       : {}),
   });
-  if (!response.ok)
+  if (response.status !== 200)
     throw Error(
       response.status === 409
         ? "Already submitted, closed or roster changed. Reload to check."
@@ -31,15 +32,17 @@ async function request(path: string, data?: unknown) {
 function check(ok: unknown) {
   if (!ok) throw Error("Verification failed. Do not use this box.");
 }
-function groupOf(rows: Event[]) {
-  const members = rows.map((e) => {
+async function groupOf(rows: Event[]) {
+  check(rows.length > 0 && rows.length <= 65536);
+  const members: bigint[] = [];
+  for (const e of rows) {
     check(e.kind === 28701 && verifyEvent(e));
-    return BigInt(JSON.parse(e.content).commitment);
-  });
+    members.push(BigInt(JSON.parse(e.content).commitment));
+    // Let the browser paint and process input during a large roster audit.
+    if (members.length % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
   check(
-    rows.length > 0 &&
-      rows.length <= 65536 &&
-      new Set(rows.map((e) => e.pubkey)).size === rows.length &&
+    new Set(rows.map((e) => e.pubkey)).size === rows.length &&
       new Set(members).size === members.length,
   );
   return new Group(members);
@@ -56,7 +59,7 @@ export async function audit(box: Box) {
   const { event, roster, answers } = box;
   check(event.kind === 28702 && verifyEvent(event));
   const data = JSON.parse(event.content);
-  const group = groupOf(roster);
+  const group = await groupOf(roster);
   check(
     group.root.toString() === data.root &&
       JSON.stringify(data.ids) === JSON.stringify(roster.map((e) => e.id)),
@@ -95,9 +98,10 @@ export default function Feedback() {
   const key = loadSecretKey();
   const pub = key ? publicKeyOf(key) : "";
   const storage = "feedback:" + pub;
-  const [boxes, setBoxes] = useState<Box[]>([]);
+  const [boxes, setBoxes] = useState<Summary[]>([]);
+  const [selected, setSelected] = useState<{ box: Box; group: Group } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("Checking signatures and proofs…");
+  const [notice, setNotice] = useState("Loading boxes...");
   const [password, setPassword] = useState("");
   const [roster, setRoster] = useState<Event[]>([]);
   const [question, setQuestion] = useState("");
@@ -105,15 +109,16 @@ export default function Feedback() {
   const [trusted, setTrusted] = useState("");
   useEffect(() => {
     let active = true;
-    Promise.all([request(""), prepare()])
-      .then(async ([list]) => {
-        for (const box of list) await audit(box);
+    request("")
+      .then((list) => {
         if (active) {
           setBoxes(list);
-          setNotice("Signatures and proofs checked. Confirm the organiser’s key independently.");
+          setNotice("Select a box to verify its signed question and roster.");
         }
       })
-      .catch(() => setNotice("Could not load or verify feedback. Reload before answering."));
+      .catch(() => {
+        if (active) setNotice("Could not load feedback boxes.");
+      });
     return () => {
       active = false;
     };
@@ -149,7 +154,6 @@ export default function Feedback() {
       return "Cancelled";
     const secret = crypto.getRandomValues(new Uint8Array(32));
     const backup = encrypt(secret, password);
-    download("feedback-backup.txt", backup);
     await request(
       "/register",
       sign(28701, {
@@ -157,11 +161,12 @@ export default function Feedback() {
         previous: previous ?? null,
       }),
     );
+    download("feedback-backup.txt", backup);
     localStorage.setItem(storage, backup);
     return "Enrolled for future boxes. Keep your encrypted backup and password.";
   }
   async function open() {
-    const group = groupOf(roster);
+    const group = await groupOf(roster);
     await request(
       "/open",
       sign(28702, {
@@ -173,11 +178,21 @@ export default function Feedback() {
     );
     return "Box opened. Reload to see it.";
   }
+  async function select(id: string) {
+    setSelected(null);
+    setTrusted("");
+    const box: Box = await request("/boxes/" + encodeURIComponent(id));
+    check(box.event.id === id);
+    const group = await audit(box);
+    setSelected({ box, group });
+    return "Signatures and proofs checked. Confirm the organiser's key independently.";
+  }
   async function submit(box: Box, answer: string) {
     const backup = localStorage.getItem(storage);
     if (!backup) throw Error("Restore your feedback backup first.");
     const identity = new Identity(decrypt(backup, password));
-    const group = await audit(box);
+    if (selected?.box !== box) throw Error("Select this box again.");
+    const group = selected.group;
     if (group.indexOf(identity.commitment) < 0)
       throw Error("Restore the identity enrolled when this box opened.");
     const proof = await prove(identity, group, await digest(answer), BigInt("0x" + box.event.id));
@@ -240,7 +255,7 @@ export default function Feedback() {
             onClick={() =>
               run(async () => {
                 const rows = await request("/roster");
-                groupOf(rows);
+                await groupOf(rows);
                 setRoster(rows);
                 download("roster.json", JSON.stringify(rows, null, 2));
                 return "Review the downloaded roster.";
@@ -271,81 +286,97 @@ export default function Feedback() {
           </button>
         </details>
       )}
-      <p>
-        Paste the organiser’s public key from an independent source to enable answering. Drafts stay
-        on this device until accepted.
-      </p>
-      <input
-        aria-label="Trusted organiser key"
-        value={trusted}
-        onChange={(e) => setTrusted(e.target.value.trim())}
-      />
-      {boxes.map((box) => {
-        const { question, closes } = JSON.parse(box.event.content);
-        const id = box.event.id;
-        return (
-          <section key={id}>
-            <h2>{question}</h2>
-            <p>
-              {box.roster.length} enrolled · {new Date(closes * 1000).toLocaleString()}
-            </p>
-            <code style={{ overflowWrap: "anywhere" }}>{box.event.pubkey}</code>
-            <button onClick={() => download("box.json", JSON.stringify(box, null, 2))}>
-              Download signed snapshot and proofs
-            </button>
-            {box.closed ? (
-              <>
-                <p>
-                  {box.answers.length
-                    ? box.answers.length + " verified answers"
-                    : "Fewer than five answers"}
-                </p>
-                {box.answers.map(({ answer, proof, moderation }) => (
-                  <article key={proof.nullifier}>
-                    <p>{answer ?? "Hidden: " + JSON.parse(moderation!.content).reason}</p>
-                    {key && answer && (
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            const reason = prompt("Moderation reason");
-                            if (!reason) return "Cancelled";
-                            await request(
-                              "/hide",
-                              sign(28703, { reason, box: id, nullifier: proof.nullifier }),
-                            );
-                            return "Hidden. Reload to update.";
-                          })
-                        }
-                      >
-                        Hide as admin
-                      </button>
-                    )}
-                  </article>
-                ))}
-              </>
-            ) : (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const answer = String(new FormData(e.currentTarget).get("answer"));
-                  void run(() => submit(box, answer));
-                }}
-              >
-                <textarea
-                  name="answer"
-                  aria-label="Anonymous answer"
-                  required
-                  maxLength={2000}
-                  defaultValue={localStorage.getItem(storage + id) ?? ""}
-                  onChange={(e) => localStorage.setItem(storage + id, e.target.value)}
-                />
-                <button disabled={busy || trusted !== box.event.pubkey}>Send anonymously</button>
-              </form>
-            )}
-          </section>
-        );
-      })}
+      {boxes.map((item) => (
+        <button
+          type="button"
+          key={item.id}
+          disabled={busy}
+          onClick={() => run(() => select(item.id))}
+        >
+          {item.closed ? "View results" : "Open box"} - {item.question}
+        </button>
+      ))}
+      {selected && !selected.box.closed && (
+        <>
+          <p>
+            Paste the organiser’s public key from an independent source to enable answering. Drafts
+            stay on this device until accepted.
+          </p>
+          <input
+            aria-label="Trusted organiser key"
+            value={trusted}
+            onChange={(e) => setTrusted(e.target.value.trim())}
+          />
+        </>
+      )}
+      {selected &&
+        (() => {
+          const { box } = selected;
+          const { question, closes } = JSON.parse(box.event.content);
+          const id = box.event.id;
+          return (
+            <section key={id}>
+              <h2>{question}</h2>
+              <p>
+                {box.roster.length} enrolled · {new Date(closes * 1000).toLocaleString()}
+              </p>
+              <code style={{ overflowWrap: "anywhere" }}>{box.event.pubkey}</code>
+              <button onClick={() => download("box.json", JSON.stringify(box, null, 2))}>
+                Download signed snapshot and proofs
+              </button>
+              {box.closed ? (
+                <>
+                  <p>
+                    {box.answers.length
+                      ? box.answers.length + " verified answers"
+                      : "Fewer than five answers"}
+                  </p>
+                  {box.answers.map(({ answer, proof, moderation }) => (
+                    <article key={proof.nullifier}>
+                      <p>{answer ?? "Hidden: " + JSON.parse(moderation!.content).reason}</p>
+                      {key && answer && (
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              const reason = prompt("Moderation reason");
+                              if (!reason) return "Cancelled";
+                              await request(
+                                "/hide",
+                                sign(28703, { reason, box: id, nullifier: proof.nullifier }),
+                              );
+                              return "Hidden. Reload to update.";
+                            })
+                          }
+                        >
+                          Hide as admin
+                        </button>
+                      )}
+                    </article>
+                  ))}
+                </>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const answer = String(new FormData(e.currentTarget).get("answer"));
+                    void run(() => submit(box, answer));
+                  }}
+                >
+                  <textarea
+                    name="answer"
+                    aria-label="Anonymous answer"
+                    required
+                    maxLength={2000}
+                    defaultValue={localStorage.getItem(storage + id) ?? ""}
+                    onChange={(e) => localStorage.setItem(storage + id, e.target.value)}
+                  />
+                  <button disabled={busy || trusted !== box.event.pubkey}>Send anonymously</button>
+                </form>
+              )}
+            </section>
+          );
+        })()}
     </main>
   );
 }

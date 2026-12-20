@@ -187,29 +187,37 @@ def router(store, settings):
     @api.get("")
     async def boxes():
         close_due()
-        result = []
-        for box in db.execute("SELECT * FROM boxes"):
-            answers = []
-            if box["closed"]:
-                for row in db.execute(
-                    "SELECT * FROM answers WHERE box=? ORDER BY random()", (box["id"],)
-                ):
-                    answers.append(
-                        dict(
-                            answer=row["answer"],
-                            proof=json.loads(row["proof"]),
-                            moderation=json.loads(row["moderation"] or "null"),
-                        )
-                    )
-            result.append(
-                dict(
-                    event=json.loads(box["event"]),
-                    roster=json.loads(box["roster"]),
-                    closed=bool(box["closed"]),
-                    answers=answers,
-                )
+        # The signed event itself embeds every registration ID. Omit it too.
+        return [
+            dict(id=row["id"], question=row["question"], closed=bool(row["closed"]))
+            for row in db.execute(
+                """SELECT id, closed,
+                json_extract(json_extract(event, '$.content'), '$.question') AS question
+                FROM boxes"""
             )
-        return result
+        ]
+
+    @api.get("/boxes/{box_id}")
+    async def snapshot(box_id: str):
+        close_due()
+        box = db.execute("SELECT * FROM boxes WHERE id=?", (box_id,)).fetchone()
+        require(box, 404)
+        answers = []
+        if box["closed"]:
+            for row in db.execute("SELECT * FROM answers WHERE box=? ORDER BY random()", (box_id,)):
+                answers.append(
+                    dict(
+                        answer=row["answer"],
+                        proof=json.loads(row["proof"]),
+                        moderation=json.loads(row["moderation"] or "null"),
+                    )
+                )
+        return dict(
+            event=json.loads(box["event"]),
+            roster=json.loads(box["roster"]),
+            closed=bool(box["closed"]),
+            answers=answers,
+        )
 
     @api.post("/answer")
     async def answer(proof: dict, box: str = Body(), answer: str = Body()):

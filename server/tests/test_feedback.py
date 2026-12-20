@@ -64,7 +64,17 @@ def test_feedback(client, store, new_key, settings):
     assert post("open", opening(ids + [replacement["id"]], "Both?")) == 409
     assert post("open", opening(ids, "Stale?")) == 409
     assert len(client.get(BASE + "/roster").json()) == 5
-    assert client.get(BASE).json()[0]["roster"][0]["id"] == ids[0]
+    listing = client.get(BASE).json()
+    assert len(listing) == 2
+    assert all(set(item) == {"id", "closed", "question"} for item in listing)
+    assert client.get(BASE + "/boxes/missing").status_code == 404
+
+    def detail(event):
+        result = client.get(BASE + "/boxes/" + event["id"]).json()
+        assert result["event"] == event
+        return result
+
+    assert detail(box)["roster"][0]["id"] == ids[0]
     proofs = fixture(box["id"], 5)["proofs"]
     second = fixture(other["id"], 1)["proofs"][0]
     assert second["nullifier"] != proofs[0]["nullifier"]
@@ -80,10 +90,10 @@ def test_feedback(client, store, new_key, settings):
     for i in range(1, 5):
         assert post("answer", payload(i)) == 200
     assert post("answer", dict(payload(0), box=other["id"], proof=second)) == 200
-    assert all(not b["answers"] for b in client.get(BASE).json())
+    assert all(not b["answers"] for b in (detail(box), detail(other)))
     with store.db:
         store.db.execute("UPDATE boxes SET closes=0")
-    assert sorted(len(b["answers"]) for b in client.get(BASE).json()) == [0, 5]
+    assert sorted(len(b["answers"]) for b in (detail(box), detail(other))) == [0, 5]
     assert store.db.execute("SELECT count(*) FROM answers").fetchone()[0] == 5
     action = dict(box=box["id"], nullifier=proofs[0]["nullifier"], reason="spam")
     moderator = new_key()
@@ -91,7 +101,7 @@ def test_feedback(client, store, new_key, settings):
     assert post("hide", hide) == 403
     settings.admins = frozenset([public_key(moderator)])
     assert post("hide", hide) == 200
-    hidden = [a for b in client.get(BASE).json() for a in b["answers"] if a["moderation"]]
+    hidden = [a for b in (detail(box), detail(other)) for a in b["answers"] if a["moderation"]]
     assert hidden == [dict(proof=proofs[0], answer=None, moderation=hide)]
     assert all(public_key(k) not in json.dumps(hidden) for k in keys)
 

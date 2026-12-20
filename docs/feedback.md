@@ -39,8 +39,10 @@ Run pytest after installing the assets to exercise real proofs in CI.
 2. The organiser signs the question, deadline, ordered registration IDs and
    Semaphore root. Every enrolled current member is included regardless of role.
    These records are public. Each box keeps its original signed roster.
-3. The standalone page fetches public boxes without credentials and keeps
-   rosters and proving assets in memory. Drafts are plaintext local storage.
+3. The standalone page requests unsigned previews without credentials. Selecting a box
+   fetches and verifies its signed snapshot. Only sending an answer loads the
+   proving files. The page keeps the selected roster in memory.
+   Drafts are plaintext local storage.
    Avoid shared devices. Reload to retry with the same identity. A lost receipt
    may leave a draft even after success. The unique box/nullifier pair prevents
    double counting. The answer request contains only box, text and proof.
@@ -63,9 +65,10 @@ Use /benchmark on a physical mid-range phone in a fresh tab and again on reload.
 Record model, browser, tree and proof times, JS transfer and file sizes.
 The synthetic 16,384-leaf tree excludes signed roster downloads and signature
 checking. Depth 16 supports 65,536 leaves. Local 4.13.0 circuit files are
-1,843,806 bytes WASM and 3,408,199 bytes zkey. Check the actual /api/feedback
-response separately. It includes all snapshots and published proofs and grows
-with the number of boxes. The proving files are checked against pinned hashes
+1,843,806 bytes WASM and 3,408,199 bytes zkey. Measure the full flow separately.
+GET /api/feedback returns only IDs, questions and closed flags. Include the
+selected /api/feedback/boxes/{id} transfer, signature checks, membership tree,
+proof generation and submission in end-to-end measurements. The proving files are checked against pinned hashes
 during setup and are not committed.
 
 ## Browser caching
