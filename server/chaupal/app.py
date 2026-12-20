@@ -157,6 +157,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
 
+    async def change_slot_visibility(address: str, hidden: bool):
+        if not store.set_hidden_address(address, hidden):
+            raise HTTPException(404, "profile or event not found")
+        relay.wake()
+
+    @admin.post("/slots/hide")
+    async def hide_slot(address: str):
+        return await change_slot_visibility(address, True)
+
+    @admin.post("/slots/unhide")
+    async def unhide_slot(address: str):
+        return await change_slot_visibility(address, False)
+
     @admin.post("/posts/{post_id}/hide")
     async def hide(post_id: str):
         return await change_visibility(post_id, True)

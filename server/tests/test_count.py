@@ -98,6 +98,26 @@ def test_count_respects_visibility_and_explicit_limits_before_union(store):
     assert store.count(filters) == len(store.query(filters, 100)) == 3
 
 
+@pytest.mark.parametrize("kind", [0, 31923])
+def test_count_and_req_keep_hidden_slots_out_after_edits(store, kind):
+    tags = [["t", "quiz"]]
+    if kind == 31923:
+        tags.append(["d", "quiz-1"])
+    original = note(1, tags, kind)
+    store.add_event(original)
+    assert store.set_hidden(original["id"], True)
+
+    # A new ID for the same author's profile or calendar slot stays hidden.
+    edited = note(6, tags, kind)
+    assert edited["pubkey"] == original["pubkey"]
+    store.add_event(edited)
+    filters = [{"kinds": [kind]}, {"#t": ["quiz"]}]
+    assert store.count(filters) == len(store.query(filters, 10)) == 0
+
+    assert store.set_hidden(edited["id"], False)
+    assert store.count(filters) == len(store.query(filters, 10)) == 1
+
+
 def test_count_and_req_share_id_but_not_subscription(client, member_key):
     with client.websocket_connect("/") as ws:
         ws.send_json(["REQ", "q", {"kinds": [1]}])
