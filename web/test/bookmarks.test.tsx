@@ -318,5 +318,27 @@ describe("Bookmark UI and Bookmarks tab in Feed", () => {
     expect(screen.getByText("Saved older notice")).toBeTruthy();
   });
 
-  it("shows public relay notice on Bookmarks tab", () => { const relay = new FakeRelay(); const sk = newSecretKey(); const pk = publicKeyOf(sk); const post = makePost("post-1", "Saved campus post", NOW); const list = buildSignedBookmarkList(null, bookmarkRefForEvent(post), sk, NOW); render(<Feed relay={relay as unknown as Relay} handles={new Map()} secretKey={sk} currentPubkey={pk} />); sendFeedEvents(relay, [post]); sendBookmarkEvents(relay, []); fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" })); expect(screen.getByText(/Bookmarks are saved as public relay events/i)).toBeTruthy(); expect(screen.getByText(/No bookmarked posts or events yet/i)).toBeTruthy(); sendBookmarkEvents(relay, [list]); expect(screen.getByText(/Bookmarks are saved as public relay events/i)).toBeTruthy(); expect(screen.getByText("Saved campus post")).toBeTruthy(); });
+  it("shows public relay notice on Bookmarks tab", () => {
+    const relay = new FakeRelay();
+    const sk = newSecretKey();
+    const pk = publicKeyOf(sk);
+    const post = makePost("post-1", "Saved campus post", NOW);
+    const list = buildSignedBookmarkList(null, bookmarkRefForEvent(post), sk, NOW);
+    render(
+      <Feed
+        relay={relay as unknown as Relay}
+        handles={new Map()}
+        secretKey={sk}
+        currentPubkey={pk}
+      />,
+    );
+    sendFeedEvents(relay, [post]);
+    sendBookmarkEvents(relay, []);
+    fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+    expect(screen.getByText(/Bookmarks are saved as public relay events/i)).toBeTruthy();
+    expect(screen.getByText(/No bookmarked posts or events yet/i)).toBeTruthy();
+    sendBookmarkEvents(relay, [list]);
+    expect(screen.getByText(/Bookmarks are saved as public relay events/i)).toBeTruthy();
+    expect(screen.getByText("Saved campus post")).toBeTruthy();
+  });
 });
