@@ -111,7 +111,7 @@ function resolveTitle(event: Event): string {
   return firstLine || "Untitled event";
 }
 
-function replacementAddress(event: Event): string | null {
+export function replacementAddress(event: Event): string | null {
   if (!isCalendarKind(event.kind)) return null;
   const dTag = tagValue(event, "d") ?? "";
   return `${event.pubkey}:${event.kind}:${dTag}`;
