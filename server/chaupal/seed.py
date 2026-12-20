@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from .config import Settings
 from .events import sign_event
+from .polls import POLL, VOTE
 from .store import Store
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -121,6 +122,36 @@ def seed(store: Store) -> dict[str, str]:
     for idx, (handle, kind, text, tags) in enumerate(sample_events()):
         store.add_event(sign_event(keys[handle], kind, text, tags, now - (idx + 1) * 60))
 
+    lunch = sign_event(
+        keys["neem-bhawan"],
+        POLL,
+        "What should we serve on Sunday?",
+        [
+            ["option", "rice", "Biryani"],
+            ["option", "paneer", "Paneer"],
+            ["polltype", "singlechoice"],
+            ["endsAt", str(now + 86400)],
+        ],
+        now - 30,
+    )
+    store.add_event(lunch)
+    quiz = sign_event(
+        keys["quizclub"],
+        POLL,
+        "Which rounds should we include in the quiz?",
+        [
+            ["option", "music", "Music"],
+            ["option", "sport", "Sport"],
+            ["polltype", "multiplechoice"],
+            ["endsAt", str(now - 60)],
+        ],
+        now - 300,
+    )
+    store.add_event(quiz)
+    for handle, choices in [("meera", ["music", "sport"]), ("dev", ["music"])]:
+        tags = [["e", quiz["id"]], *[["response", choice] for choice in choices]]
+        store.add_event(sign_event(keys[handle], VOTE, "", tags, now - 120))
+
     return keys
 
 
@@ -147,7 +178,7 @@ def main() -> None:
 
     events = sample_events()
     print(
-        f"Added {len(MEMBERS)} members, {len(POSTS)} posts and {len(events)} events "
+        f"Added {len(MEMBERS)} members, {len(POSTS)} posts, {len(events)} events and 2 polls "
         f"to {settings.db_path}."
     )
     print("To post as one of them, paste their key into the web app's 'I have a key' box:")

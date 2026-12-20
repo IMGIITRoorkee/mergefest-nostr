@@ -158,6 +158,16 @@ describe("An open feed", () => {
     expect(screen.getByText("Post 2")).toBeVisible();
   });
 
+  it("labels a poll and takes it out when it expires", () => {
+    const poll = { ...post(1, { expires: NOW + 60 }), kind: 1068 };
+    poll.tags.push(["option", "a", "Yes"], ["option", "b", "No"], ["endsAt", String(NOW + 30)]);
+    open([poll]);
+    expect(screen.getByText("Expires in 1 minute")).toBeInTheDocument();
+    pass(60);
+    expect(screen.queryByText("Yes")).not.toBeInTheDocument();
+    expect(screen.getByText(/No posts yet/)).toBeInTheDocument();
+  });
+
   it("says there are no posts once the last one expires", () => {
     open([post(1, { expires: NOW + 60 })]);
     pass(60);
