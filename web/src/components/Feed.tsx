@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
@@ -19,13 +28,16 @@ import {
   upsertFeedItem,
   type CalendarEvent,
 } from "../lib/events";
+import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
+import { hiddenNotices, type HiddenNotice } from "../lib/reports";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import {
   buildLikeEvent,
   countLikes,
   emptyFeed,
+  formatFullTime,
   newPostCount,
   newPostsLabel,
   parseProfile,
@@ -172,6 +184,41 @@ function currentTag() {
   return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
 }
 
+function ModerationNotices({ secretKey }: { secretKey: Uint8Array }) {
+  const [notices, setNotices] = useState<HiddenNotice[]>([]);
+  useEffect(() => {
+    let active = true;
+    hiddenNotices(secretKey)
+      .then((items) => {
+        if (active) setNotices(items);
+      })
+      .catch(() => {
+        // The public feed still works if this server doesn't support private notices.
+      });
+    return () => {
+      active = false;
+    };
+  }, [secretKey]);
+
+  if (!notices.length) return null;
+  return (
+    <section aria-label="Private moderation notices" className="feed">
+      {notices.map((notice) => (
+        <article className="post" key={notice.id}>
+          <div className="post-body">
+            <div className="muted">
+              Your post from {formatFullTime(notice.created_at)} · Only you
+            </div>
+            <p className="post-content">
+              Hidden by a moderator{notice.reason ? ": " + notice.reason : ""}
+            </p>
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
+
 export function Feed(props: Props) {
   const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
@@ -245,6 +292,12 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
+      {view === "all" && props.secretKey && !tag && (
+        <ModerationNotices
+          key={publicKeyOf(props.secretKey) + ":" + revision}
+          secretKey={props.secretKey}
+        />
+      )}
       <PostList
         key={revision + ":" + tag}
         {...props}
@@ -284,8 +337,9 @@ function PostList({
   const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const items = feed.shown;
-  const waiting = newPostCount(feed);
   const list = useRef<HTMLElement>(null);
+  // Posts you're writing a reply to. They stay on the page if they expire, or the text would go too.
+  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
@@ -316,6 +370,17 @@ function PostList({
 
   // A post you can see and where it was before the feed changed, to put it back there after.
   const anchor = useRef<Anchor | null>(null);
+
+  // A post that expires above what you're reading mustn't move it either.
+  const keepPlace = useCallback(() => {
+    if (scrolledDown(list.current)) anchor.current ??= firstVisiblePost(list.current!);
+  }, []);
+  const all = useMemo(() => [...feed.shown, ...feed.waiting], [feed]);
+  const now = useExpiryClock(all, keepPlace);
+  const waiting = newPostCount({
+    ...feed,
+    waiting: feed.waiting.filter((p) => !isExpired(p, now)),
+  });
 
   // Set when you ask to see the new posts, to scroll up to them once they're on the page.
   const scrollUp = useRef(false);
@@ -756,6 +821,9 @@ function PostList({
                 canBookmark={canBookmark}
                 bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
                 onBookmark={togglePostBookmark}
+                canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
+                isFollowing={followSet.has(event.pubkey)}
+                onToggleFollow={onToggleFollow}
               >
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
               </Post>
@@ -767,12 +835,17 @@ function PostList({
   }
 
   if (loading) return <p className="muted">Loading posts…</p>;
-  if (items.length === 0 && until === null)
-    return <p className="muted">No posts yet. Say hello!</p>;
-
   const allLikes = Object.values(likesById);
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
-  const groups = groupThreads(items.filter((item) => item.kind === 1));
+  const groups = hideExpired(
+    groupThreads(items.filter((item) => item.kind === 1)),
+    now,
+    replyingTo,
+  );
+  const others = items.filter((item) => item.kind !== 1 && !isExpired(item, now));
+  if (groups.length === 0 && others.length === 0 && waiting === 0 && until === null)
+    return <p className="muted">No posts yet. Say hello!</p>;
+
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
   return (
@@ -794,16 +867,15 @@ function PostList({
         {items.flatMap((event) => {
           if (event.kind === POLL_KIND) {
             const poll = parsePoll(event);
-            if (!poll) return [];
+            if (!poll || isExpired(event, now)) return [];
+            const expiry = expiresAt(event);
             return (
               <Post
                 key={event.id}
                 event={event}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
-                canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
-                isFollowing={followSet.has(event.pubkey)}
-                onToggleFollow={onToggleFollow}
+                expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                 pollContent={
                   <PollCard
                     poll={poll}
@@ -820,6 +892,7 @@ function PostList({
           }
           const calendarEvent = parseCalendarEvent(event);
           if (calendarEvent) {
+            if (isExpired(event, now)) return [];
             const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
             const ref = bookmarkRefForCalendarEvent(calendarEvent);
             return (
@@ -852,8 +925,8 @@ function PostList({
           if (!rows) return [];
           const rootId = rows[0].event.id;
           const expanded = !collapsed.has(rootId);
-          const count = rows.length - 1;
-          return rows.map(({ event, depth, parent, missing }) => {
+          const count = rows.slice(1).filter((row) => !row.expired).length;
+          return rows.map(({ event, depth, parent, missing, expired }) => {
             const author =
               parent &&
               (profiles[parent.pubkey]?.name ||
@@ -864,6 +937,17 @@ function PostList({
             const likedByMe = raw.likedByMe && !hidden;
             const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
             const ref = bookmarkRefForEvent(event);
+            const expiry = expiresAt(event);
+            const showReplies = depth === 0 && count > 0 && (
+              <button
+                type="button"
+                className="link"
+                aria-expanded={expanded}
+                onClick={() => toggleThread(rootId)}
+              >
+                {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
+              </button>
+            );
             return (
               <div
                 key={`${event.id}:${viewerPubkey ?? ""}`}
@@ -871,65 +955,72 @@ function PostList({
                 className={depth ? "thread-reply" : undefined}
                 style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
               >
-                <Post
-                  event={event}
-                  profile={profiles[event.pubkey]}
-                  handle={handles.get(event.pubkey)}
-                  likeCount={likeCount}
-                  likedByMe={likedByMe}
-                  canLike={Boolean(secretKey)}
-                  onLike={toggleLike}
-                  canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
-                  isFollowing={followSet.has(event.pubkey)}
-                  onToggleFollow={onToggleFollow}
-                  canBookmark={canBookmark}
-                  bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
-                  onBookmark={togglePostBookmark}
-                  context={
-                    missing
-                      ? "In reply to a post outside this feed"
-                      : author
-                        ? "↳ Replying to " + author
-                        : undefined
-                  }
-                >
-                  <div className="reply-actions">
-                    {secretKey && (
-                      <Reply
+                {expired ? (
+                  <article className="post expired-post" data-id={event.id}>
+                    <p>This post has expired</p>
+                    {showReplies}
+                  </article>
+                ) : (
+                  <Post
+                    event={event}
+                    expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
+                    profile={profiles[event.pubkey]}
+                    handle={handles.get(event.pubkey)}
+                    likeCount={likeCount}
+                    likedByMe={likedByMe}
+                    canLike={Boolean(secretKey)}
+                    onLike={toggleLike}
+                    canBookmark={canBookmark}
+                    bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
+                    onBookmark={togglePostBookmark}
+                    canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
+                    isFollowing={followSet.has(event.pubkey)}
+                    onToggleFollow={onToggleFollow}
+                    context={
+                      missing
+                        ? "In reply to a post outside this feed"
+                        : parent && isExpired(parent, now)
+                          ? "↳ Replying to an expired post"
+                          : author
+                            ? "↳ Replying to " + author
+                            : undefined
+                    }
+                  >
+                    <div className="reply-actions">
+                      {secretKey && (
+                        <Reply
+                          relay={relay}
+                          connected={connected ?? relay.connected}
+                          publishPost={publishPost}
+                          secretKey={secretKey}
+                          event={event}
+                          onOpen={() => {
+                            if (!expanded) toggleThread(rootId);
+                            setReplyingTo((ids) => new Set(ids).add(event.id));
+                          }}
+                          onClose={() =>
+                            setReplyingTo(
+                              (ids) => new Set([...ids].filter((id) => id !== event.id)),
+                            )
+                          }
+                        />
+                      )}
+                      {showReplies}
+                    </div>
+                    {currentPubkey === event.pubkey && (
+                      <RelayStatus event={event} onRetry={onRetry} />
+                    )}
+                    {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                    {secretKey && profileEvents[event.pubkey] && (
+                      <Report
+                        post={profileEvents[event.pubkey]}
                         relay={relay}
-                        connected={connected ?? relay.connected}
-                        publishPost={publishPost}
                         secretKey={secretKey}
-                        event={event}
-                        expand={() => {
-                          if (!expanded) toggleThread(rootId);
-                        }}
+                        label="Report profile"
                       />
                     )}
-                    {depth === 0 && count > 0 && (
-                      <button
-                        type="button"
-                        className="link"
-                        aria-expanded={expanded}
-                        onClick={() => toggleThread(rootId)}
-                      >
-                        {expanded ? "Hide" : "Show"} {count} {count === 1 ? "reply" : "replies"}
-                      </button>
-                    )}
-                  </div>
-                  {currentPubkey === event.pubkey && (
-                    <RelayStatus event={event} onRetry={onRetry} />
-                  )}
-                  {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
-                  {secretKey && profileEvents[event.pubkey] && (
-                    <Report
-                      post={profileEvents[event.pubkey]}
-                      relay={relay}
-                      secretKey={secretKey}
-                      label="Report profile"
-                    />
-                  )}
-                </Post>
+                  </Post>
+                )}
               </div>
             );
           });
@@ -956,17 +1047,28 @@ function PostList({
 
 function Reply({
   event,
-  expand,
+  onOpen,
+  onClose,
   ...props
-}: React.ComponentProps<typeof Composer> & { event: Event; expand: () => void }) {
+}: React.ComponentProps<typeof Composer> & {
+  event: Event;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
   const [open, setOpen] = useState(false);
-  if (open) return <Composer {...props} reply={{ parent: event, close: () => setOpen(false) }} />;
+  if (open) {
+    const close = () => {
+      setOpen(false);
+      onClose();
+    };
+    return <Composer {...props} reply={{ parent: event, close }} />;
+  }
   return (
     <button
       type="button"
       className="link"
       onClick={() => {
-        expand();
+        onOpen();
         setOpen(true);
       }}
     >

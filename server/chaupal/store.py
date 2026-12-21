@@ -50,6 +50,8 @@ CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
 
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
+-- Reasons stay on this server, outside public events and peer snapshots.
+CREATE TABLE IF NOT EXISTS hide_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
 
 -- Hidden profiles and calendar events, by the author's slot, so a new version stays hidden.
 CREATE TABLE IF NOT EXISTS hidden_slots (
@@ -704,6 +706,9 @@ class Store:
             if posts_changed:
                 self.db.execute("DELETE FROM hidden_posts")
                 self.db.executemany("INSERT INTO hidden_posts VALUES (?)", [(h,) for h in hidden])
+                self.db.execute(
+                    "DELETE FROM hide_reasons WHERE id NOT IN (SELECT id FROM hidden_posts)"
+                )
             if slots_changed:
                 self.db.execute("DELETE FROM hidden_slots")
                 self.db.executemany(
@@ -756,7 +761,19 @@ class Store:
             0
         ]
 
-    def set_hidden(self, post_id: str, hidden: bool) -> bool:
+    def hidden_notices(self, pubkey: str) -> list[dict]:
+        """Only the signed-in author's currently hidden posts, without their contents."""
+        rows = self.db.execute(
+            """SELECT e.id, e.created_at, r.reason
+               FROM events e JOIN hidden_posts h ON h.id = e.id
+               LEFT JOIN hide_reasons r ON r.id = e.id
+               WHERE e.pubkey = ? AND (e.expires_at IS NULL OR e.expires_at > ?)
+               ORDER BY e.created_at DESC, e.id""",
+            (pubkey, self.now()),
+        )
+        return [dict(row) for row in rows]
+
+    def set_hidden(self, post_id: str, hidden: bool, reason: str = "") -> bool:
         """Hide or restore a post, or the profile or calendar slot an event belongs to.
 
         Return False for unknown IDs and kinds that can't be hidden. Otherwise the visibility
@@ -770,9 +787,16 @@ class Store:
                 return False
             if row["kind"] in ID_MODERATED_KINDS:
                 if hidden:
-                    self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
+                    inserted = self.db.execute(
+                        "INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,)
+                    )
+                    if inserted.rowcount and reason.strip():
+                        self.db.execute(
+                            "INSERT INTO hide_reasons VALUES (?, ?)", (post_id, reason.strip())
+                        )
                 else:
                     self.db.execute("DELETE FROM hidden_posts WHERE id = ?", (post_id,))
+                    self.db.execute("DELETE FROM hide_reasons WHERE id = ?", (post_id,))
             elif row["kind"] in SLOT_KINDS:
                 slot = (row["pubkey"], row["kind"], row["replacement_key"] or "")
                 if hidden:

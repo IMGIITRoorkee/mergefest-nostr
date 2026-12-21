@@ -10,6 +10,8 @@ type Props = {
   children?: React.ReactNode;
   pollContent?: React.ReactNode;
   context?: string;
+  /** Like "Expires in 2 days", for a post that goes away. */
+  expiry?: string;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
@@ -17,12 +19,12 @@ type Props = {
   likedByMe?: boolean;
   canLike?: boolean;
   onLike?: (post: Event) => Promise<void> | void;
-  canFollow?: boolean;
-  isFollowing?: boolean;
-  onToggleFollow?: (pubkey: string) => Promise<void> | void;
   bookmarkedByMe?: boolean;
   canBookmark?: boolean;
   onBookmark?: (post: Event) => Promise<void> | void;
+  canFollow?: boolean;
+  isFollowing?: boolean;
+  onToggleFollow?: (pubkey: string) => Promise<void> | void;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -44,41 +46,29 @@ export function Post({
   children,
   pollContent,
   context,
+  expiry,
   likeCount = 0,
   likedByMe = false,
   canLike = false,
   onLike,
-  canFollow = false,
-  isFollowing = false,
-  onToggleFollow,
   bookmarkedByMe = false,
   canBookmark = false,
   onBookmark,
+  canFollow = false,
+  isFollowing = false,
+  onToggleFollow,
 }: Props) {
+  const [followingBusy, setFollowingBusy] = useState(false);
+  const [followError, setFollowError] = useState("");
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
   const [bookmarking, setBookmarking] = useState(false);
   const [bookmarkError, setBookmarkError] = useState("");
-  const [followingBusy, setFollowingBusy] = useState(false);
-  const [followError, setFollowError] = useState("");
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showPicture = picture !== undefined && picture !== failedUrl;
-
-  async function handleFollow() {
-    if (!canFollow || followingBusy || !onToggleFollow) return;
-    setFollowingBusy(true);
-    setFollowError("");
-    try {
-      await onToggleFollow(event.pubkey);
-    } catch (err) {
-      setFollowError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setFollowingBusy(false);
-    }
-  }
 
   async function handleLike() {
     if (!canLike || liking || !onLike) return;
@@ -90,6 +80,19 @@ export function Post({
       setLikeError(err instanceof Error ? err.message : String(err));
     } finally {
       setLiking(false);
+    }
+  }
+
+  async function handleFollow() {
+    if (!onToggleFollow || followingBusy) return;
+    setFollowingBusy(true);
+    setFollowError("");
+    try {
+      await onToggleFollow(event.pubkey);
+    } catch (err) {
+      setFollowError(err instanceof Error ? err.message : "Could not update follow");
+    } finally {
+      setFollowingBusy(false);
     }
   }
 
@@ -129,12 +132,13 @@ export function Post({
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
           <RelativeTime createdAt={event.created_at} />
-          {canFollow && onToggleFollow && (
+          {expiry && <span className="post-expiry">{expiry}</span>}
+          {canFollow && (
             <button
               type="button"
               className={`follow-button${isFollowing ? " following" : ""}`}
+              aria-label={isFollowing ? "Unfollow" : "Follow"}
               aria-pressed={isFollowing}
-              aria-label={isFollowing ? `Unfollow ${name}` : `Follow ${name}`}
               disabled={followingBusy}
               onClick={handleFollow}
             >

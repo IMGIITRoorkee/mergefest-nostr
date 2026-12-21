@@ -98,10 +98,15 @@ it("loads the admin queue and signs the hide request for the selected post", asy
   );
   fireEvent.click(await screen.findByText("Review reports"));
   await screen.findByText("2 reporters");
+  fireEvent.change(screen.getByLabelText("Reason for the author (optional)"), {
+    target: { value: "  Off topic  " },
+  });
   fireEvent.click(screen.getByText("Hide"));
   await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
   const [url, options] = request.mock.calls[2];
   expect(url).toBe(window.location.origin + "/api/admin/posts/" + post.id + "/hide");
+  expect(JSON.parse(options.body)).toEqual({ reason: "Off topic" });
+  expect(screen.queryByLabelText("Reason for the author (optional)")).toBeNull();
   const event = JSON.parse(atob(options.headers.Authorization.split(" ")[1]));
   expect(verifyEvent(event)).toBe(true);
   expect(event.tags).toEqual(
@@ -400,4 +405,83 @@ it("hides a reported profile by its address, so an edit doesn't break the hide",
   expect(request.mock.calls[2][0]).toBe(
     window.location.origin + "/api/admin/slots/hide?address=" + encodeURIComponent(address),
   );
+});
+
+it("refreshes private notices on hide and unhide, even with no public posts", async () => {
+  const { relay, subscribe } = connectedRelay();
+  const key = newSecretKey();
+  const url = window.location.origin + "/api/me/hidden-posts";
+  const notices = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(
+      Response.json([
+        { id: post.id, created_at: 1, reason: "Off topic" },
+        { id: poll.id, created_at: 2, reason: null },
+      ]),
+    )
+    .mockResolvedValueOnce(Response.json([]));
+  vi.stubGlobal("fetch", (path: string, options: RequestInit) =>
+    path === url ? notices(options) : Promise.resolve(Response.json({})),
+  );
+  render(<Feed relay={relay} handles={new Map()} secretKey={key} />);
+  await waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+  const auth = JSON.parse(atob(notices.mock.calls[0][0].headers.Authorization.split(" ")[1]));
+  expect(verifyEvent(auth)).toBe(true);
+  expect(auth.tags).toEqual(
+    expect.arrayContaining([
+      ["u", url],
+      ["method", "GET"],
+    ]),
+  );
+  function change(from: string, to: string) {
+    const sub = [...subscribe.mock.results]
+      .reverse()
+      .find((result) => result.value.id.startsWith("chaupal-feed:"))!.value;
+    act(() => {
+      sub.oncustom(["VISIBILITY", sub.id, from]);
+      sub.oncustom(["VISIBILITY", sub.id, to]);
+    });
+  }
+  change("initial", "hidden");
+  expect(await screen.findByText("Hidden by a moderator: Off topic")).toBeVisible();
+  expect(screen.getByText("Hidden by a moderator")).toBeVisible();
+  change("hidden", "visible");
+  await waitFor(() => expect(notices).toHaveBeenCalledTimes(3));
+  expect(screen.queryByText(/Hidden by a moderator/)).toBeNull();
+});
+
+it("removes notices when switching authors or signing out", async () => {
+  const { relay } = connectedRelay();
+  const notices = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([{ id: post.id, created_at: 1, reason: "Off topic" }]))
+    .mockResolvedValueOnce(Response.json([]));
+  vi.stubGlobal("fetch", (path: string) =>
+    String(path).endsWith("/api/me/hidden-posts") ? notices() : Promise.resolve(Response.json({})),
+  );
+  const props = { relay, handles: new Map() };
+  const { rerender } = render(<Feed {...props} secretKey={newSecretKey()} />);
+  await screen.findByText("Hidden by a moderator: Off topic");
+  rerender(<Feed {...props} secretKey={newSecretKey()} />);
+  expect(screen.queryByText(/Off topic/)).toBeNull();
+  await waitFor(() => expect(notices).toHaveBeenCalledTimes(2));
+  rerender(<Feed {...props} />);
+  expect(notices).toHaveBeenCalledTimes(2);
+});
+
+it("shows private moderation notices on All posts but not Bookmarks", async () => {
+  const { relay } = connectedRelay();
+  vi.stubGlobal("fetch", async (path: string) =>
+    String(path).endsWith("/api/me/hidden-posts")
+      ? Response.json([{ id: post.id, created_at: 1, reason: "Off topic" }])
+      : Response.json({}),
+  );
+  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  const notice = "Hidden by a moderator: Off topic";
+  expect(await screen.findByText(notice)).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+  expect(screen.queryByText(notice)).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
+  expect(await screen.findByText(notice)).toBeVisible();
 });
