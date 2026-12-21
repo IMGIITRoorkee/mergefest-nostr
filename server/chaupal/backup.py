@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import shutil
 import sqlite3
 import sys
 from contextlib import closing
@@ -26,6 +27,35 @@ def _verify(path: Path) -> tuple[int, int]:
     return events, members
 
 
+def _publish(copy: Path, target: Path) -> None:
+    try:
+        os.link(copy, target)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        # FAT32 and exFAT, for example, cannot hard-link a verified snapshot.
+        pass
+
+    # A forced kill can bypass cleanup, so mark the non-atomic copy until it closes.
+    marker = Path(f"{target}.partial")
+    marker.touch(exist_ok=False)
+    try:
+        # Keep exclusive creation outside the cleanup handler. If another writer
+        # won the race, we must neither truncate nor unlink its file.
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as dest, copy.open("rb") as src:
+                shutil.copyfileobj(src, dest)
+                dest.flush()
+                os.fsync(dest.fileno())
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+    finally:
+        marker.unlink()
+
+
 def backup(source: Path, target: Path, *, progress=None) -> tuple[int, int]:
     """Copy one committed snapshot and return its event and member counts."""
     if os.path.lexists(target):
@@ -48,11 +78,10 @@ def backup(source: Path, target: Path, *, progress=None) -> tuple[int, int]:
             live.backup(dest, pages=256, progress=progress)
 
         counts = _verify(copy)
-        for suffix in ("-wal", "-shm", "-journal"):
+        for suffix in ("-wal", "-shm", "-journal", ".partial"):
             if os.path.lexists(str(target) + suffix):
                 raise FileExistsError(f"{target}{suffix} already exists")
-        # Unlike rename on Unix, link fails if another process just created the target.
-        os.link(copy, target)
+        _publish(copy, target)
         return counts
 
 

@@ -1,4 +1,6 @@
+import errno
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -81,7 +83,7 @@ def test_interrupted_copy_never_appears_finished(store, burst, tmp_path):
     assert backup(Path(store.path), target) == (len(burst), 1)
 
 
-@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal", ".partial"])
 def test_existing_file_is_untouched(store, tmp_path, suffix):
     target = tmp_path / "backup.db"
     existing = tmp_path / ("backup.db" + suffix)
@@ -103,6 +105,58 @@ def test_target_created_during_copy_wins(store, tmp_path):
     with pytest.raises(FileExistsError):
         backup(Path(store.path), target, progress=competing_backup)
     assert target.read_bytes() == b"winner"
+
+
+@pytest.fixture
+def no_links(monkeypatch):
+    def unsupported(src, dst):
+        raise PermissionError(errno.EPERM, "Hard links unavailable")
+
+    monkeypatch.setattr(os, "link", unsupported)
+
+
+def test_backup_without_hard_links(store, member_key, tmp_path, no_links):
+    event = sign_event(member_key, 1, "on a removable drive")
+    store.add_event(event)
+    target = tmp_path / "backup.db"
+    assert backup(Path(store.path), target) == (1, 1)
+    assert not Path(f"{target}.partial").exists()
+    with closing(Store(str(target))) as restored:
+        assert restored.has_event(event["id"])
+        assert restored.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_fallback_does_not_overwrite_a_concurrent_backup(store, tmp_path, monkeypatch):
+    target = tmp_path / "backup.db"
+
+    def competing_writer(src, dst):
+        dst.write_bytes(b"winner")
+        raise PermissionError(errno.EPERM, "Hard links unavailable")
+
+    monkeypatch.setattr(os, "link", competing_writer)
+    with pytest.raises(FileExistsError):
+        backup(Path(store.path), target)
+    assert target.read_bytes() == b"winner"
+    assert not Path(f"{target}.partial").exists()
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError(errno.ENOSPC, "Disk full")])
+def test_unfinished_fallback_is_removed(store, tmp_path, no_links, monkeypatch, error):
+    target = tmp_path / "backup.db"
+    marker = Path(f"{target}.partial")
+
+    def interrupt(src, dst):
+        dst.write(src.read(100))
+        assert marker.exists()
+        raise error
+
+    monkeypatch.setattr(shutil, "copyfileobj", interrupt)
+    with pytest.raises(type(error)) as raised:
+        backup(Path(store.path), target)
+    assert raised.value is error
+    assert not target.exists()
+    assert not marker.exists()
+    assert not list(tmp_path.glob(".chaupal-backup-*"))
 
 
 def test_missing_or_empty_source_is_not_a_successful_backup(tmp_path):

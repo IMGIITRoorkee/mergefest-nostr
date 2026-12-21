@@ -10,20 +10,25 @@ export CHAUPAL_DB=/srv/chaupal/chaupal.db
 python -m chaupal.backup /mnt/backups/chaupal-2026-12-21.db
 ```
 
-Use a new filename in an existing private directory on a filesystem that supports
-hard links. Keep a copy on a separate disk. It contains membership and moderation data,
-including hidden posts.
+Use a new filename in an existing private directory. Keep a copy on a separate disk.
+Protect the drive because the database includes membership data and hidden posts.
 
 Leave all workers running. Copying the live database file directly can miss committed
 writes in the `-wal` file. SQLite's online backup reads a single snapshot while posts
 continue. Later posts will be in the next backup. Allow space for the copy and for
 the live WAL to grow until the snapshot finishes.
 
-The command opens the copy with `Store`, checks it with `PRAGMA integrity_check` and
-prints the saved event and member counts. Only then does the verified, standalone file
-appear under the requested name. Existing files are never replaced. If interrupted,
-retry with a free name. After a forced kill, remove any abandoned `.chaupal-backup-*`
-working directory only after checking that its backup process has stopped.
+The command opens the snapshot with `Store` and runs `PRAGMA integrity_check`.
+It publishes the verified file with a hard link when possible. On drives such as
+FAT32 or exFAT it exclusively creates a new file and copies the snapshot into it.
+Allow space for two copies on those drives. Neither method overwrites an existing file.
+
+Wait for the `Verified` message and save the event and member counts for restore.
+The fallback marks a copy in progress with a sibling file named `<path>.partial`.
+Never restore a backup with that marker. Ctrl+C removes an unfinished copy. After
+a forced kill, confirm the process has stopped before setting aside any marked
+copy and removing its marker and abandoned `.chaupal-backup-*` working directory.
+Retry with a fresh filename.
 
 ## Restore with the relay stopped
 
@@ -39,6 +44,7 @@ working directory only after checking that its backup process has stopped.
      set -eu
      db=/srv/chaupal/chaupal.db
      saved=/mnt/backups/chaupal-2026-12-21.db
+     test ! -e "$saved.partial"
      test -s "$saved"
      old=$(mktemp -d /srv/chaupal/before-restore.XXXXXX)
      echo "Rollback directory: $old"
