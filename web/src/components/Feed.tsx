@@ -2,6 +2,17 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState, type MouseEve
 import type { Event, Filter, Relay } from "nostr-tools";
 import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
+  BOOKMARK_LIST_KIND,
+  bookmarkKey,
+  bookmarkRefForCalendarEvent,
+  bookmarkRefForEvent,
+  buildSignedBookmarkList,
+  parseBookmarkList,
+  resolveBookmarkedItems,
+  selectNewestBookmarkList,
+  type BookmarkRef,
+} from "../lib/bookmarks";
+import {
   CALENDAR_KINDS,
   isCalendarKind,
   parseCalendarEvent,
@@ -36,6 +47,8 @@ const PROFILE_KIND = 0;
 const REACTION_KIND = 7;
 const RELAY_PAGE_LIMIT = 500;
 const HIDDEN_LIKES_KEY = "chaupal:hidden-likes";
+
+type FeedTab = "all" | "bookmarks";
 
 function readHiddenLikes(): Set<string> {
   try {
@@ -160,6 +173,7 @@ function currentTag() {
 export function Feed(props: Props) {
   const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
+  const [view, setView] = useState<FeedTab>("all");
   const [pageSize, setPageSize] = useState<number | null>(PAGE_SIZE);
 
   useEffect(() => {
@@ -199,7 +213,29 @@ export function Feed(props: Props) {
 
   return (
     <div onClick={navigate}>
-      {tag && (
+      {Boolean(props.secretKey || props.currentPubkey) && (
+        <div className="feed-tabs" role="tablist" aria-label="Feed view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "all"}
+            className={view === "all" ? "pill active" : "pill"}
+            onClick={() => setView("all")}
+          >
+            All posts
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "bookmarks"}
+            className={view === "bookmarks" ? "pill active" : "pill"}
+            onClick={() => setView("bookmarks")}
+          >
+            Bookmarks
+          </button>
+        </div>
+      )}
+      {view === "all" && tag && (
         <div className="tag-header">
           <h2>#{tag}</h2>
           <a className="hashtag" href={window.location.pathname}>
@@ -210,7 +246,8 @@ export function Feed(props: Props) {
       <PostList
         key={revision + ":" + tag}
         {...props}
-        tag={tag}
+        tag={view === "bookmarks" ? "" : tag}
+        view={view}
         pageSize={pageSize}
         refresh={refresh}
       />
@@ -234,9 +271,13 @@ function PostList({
   publishPost,
   onRetry,
   tag,
+  view,
   pageSize,
   refresh,
-}: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
+}: Props & { tag: string; view: FeedTab; pageSize: number | null; refresh: () => void }) {
+  const [bookmarkedExtraItems, setBookmarkedExtraItems] = useState<Event[]>([]);
+  const [bookmarkEvents, setBookmarkEvents] = useState<Event[]>([]);
+  const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const items = feed.shown;
   const waiting = newPostCount(feed);
@@ -255,7 +296,8 @@ function PostList({
   const [paging, setPaging] = useState<"idle" | "loading" | "error">("idle");
   const loadButton = useRef<HTMLButtonElement>(null);
 
-  const viewerPubkey = secretKey ? publicKeyOf(secretKey) : null;
+  const viewerPubkey = secretKey ? publicKeyOf(secretKey) : (currentPubkey ?? null);
+  const canBookmark = Boolean(secretKey);
 
   // Posts in the first load are never held back: there's nothing to read yet.
   const loaded = useRef(false);
@@ -449,6 +491,75 @@ function PostList({
   }, [relay, tag, until, paging, pageSize]);
 
   useEffect(() => {
+    if (!viewerPubkey || (loading && view !== "bookmarks")) return;
+    const sub = relay.subscribe([{ kinds: [BOOKMARK_LIST_KIND], authors: [viewerPubkey] }], {
+      onevent(event) {
+        if (event.kind !== BOOKMARK_LIST_KIND || event.pubkey !== viewerPubkey) return;
+        setBookmarkEvents((current) =>
+          current.some((e) => e.id === event.id) ? current : [...current, event],
+        );
+      },
+      oneose() {},
+    });
+    return () => sub.close();
+  }, [relay, viewerPubkey, loading, view]);
+
+  const activeBookmarkList = viewerPubkey
+    ? selectNewestBookmarkList(bookmarkEvents, viewerPubkey)
+    : null;
+  const { refs: bookmarkRefs, keys: bookmarkedKeys } = parseBookmarkList(activeBookmarkList);
+  const bookmarkRefsSignature = bookmarkRefs.map(bookmarkKey).join("|");
+  const bookmarksLoading =
+    view === "bookmarks" &&
+    Boolean(viewerPubkey) &&
+    bookmarkRefs.length > 0 &&
+    loadedBookmarksSig !== bookmarkRefsSignature;
+
+  useEffect(() => {
+    if (view !== "bookmarks" || !viewerPubkey || !bookmarkRefsSignature) return;
+    const postIds: string[] = [];
+    const calendarAuthors = new Set<string>();
+    const calendarDTags = new Set<string>();
+    const calendarKinds = new Set<number>();
+    for (const entry of bookmarkRefsSignature.split("|")) {
+      if (entry.startsWith("e:")) postIds.push(entry.slice(2));
+      else if (entry.startsWith("a:")) {
+        const [author, kindText, ...dParts] = entry.slice(2).split(":");
+        const kind = Number(kindText);
+        const dTag = dParts.join(":");
+        if (author && isCalendarKind(kind)) {
+          calendarAuthors.add(author);
+          calendarKinds.add(kind);
+          calendarDTags.add(dTag);
+        }
+      }
+    }
+    const filters: Filter[] = [];
+    if (postIds.length > 0) filters.push({ kinds: [POST_KIND], ids: postIds });
+    if (calendarAuthors.size > 0 && calendarKinds.size > 0) {
+      filters.push({
+        kinds: [...calendarKinds],
+        authors: [...calendarAuthors],
+        "#d": [...calendarDTags],
+      });
+    }
+    if (filters.length === 0) return;
+    let active = true;
+    const sub = relay.subscribe(filters, {
+      onevent(event) {
+        if (active) setBookmarkedExtraItems((current) => upsertFeedItem(current, event));
+      },
+      oneose() {
+        if (active) setLoadedBookmarksSig(bookmarkRefsSignature);
+      },
+    });
+    return () => {
+      active = false;
+      sub.close();
+    };
+  }, [relay, view, viewerPubkey, bookmarkRefsSignature]);
+
+  useEffect(() => {
     likesClosed.current = false;
     subscribedLikeIds.current = new Set();
     likeSubs.current = [];
@@ -461,7 +572,11 @@ function PostList({
   }, [relay]);
 
   useEffect(() => {
-    const newIds = items
+    const allItems = [...items];
+    for (const extra of bookmarkedExtraItems) {
+      if (!allItems.some((item) => item.id === extra.id)) allItems.push(extra);
+    }
+    const newIds = allItems
       .filter((item) => item.kind === POST_KIND)
       .map((p) => p.id)
       .filter((id) => !subscribedLikeIds.current.has(id));
@@ -498,7 +613,7 @@ function PostList({
     }
 
     subscribeLikesBatch(newIds);
-  }, [relay, items]);
+  }, [relay, items, bookmarkedExtraItems]);
 
   function setHidden(key: string, hide: boolean) {
     setHiddenLikes((prev) => {
@@ -533,6 +648,116 @@ function PostList({
     await relay.publish(likeEvent);
     setLikesById((current) =>
       current[likeEvent.id] ? current : { ...current, [likeEvent.id]: likeEvent },
+    );
+  }
+
+  async function updateBookmarks(target: BookmarkRef) {
+    if (!secretKey || !viewerPubkey) return;
+    const signed = buildSignedBookmarkList(activeBookmarkList, target, secretKey);
+    await relay.publish(signed);
+    setBookmarkEvents((current) =>
+      current.some((e) => e.id === signed.id) ? current : [...current, signed],
+    );
+  }
+
+  async function togglePostBookmark(post: Event) {
+    await updateBookmarks(bookmarkRefForEvent(post));
+  }
+
+  async function toggleCalendarBookmark(calendarEvent: CalendarEvent) {
+    await updateBookmarks(bookmarkRefForCalendarEvent(calendarEvent));
+  }
+
+  if (view === "bookmarks") {
+    const publicNote = <p className="muted">Bookmarks are saved as public relay events.</p>;
+    if (!viewerPubkey) {
+      return (
+        <div>
+          {publicNote}
+          <p className="muted">Log in to view your bookmarks.</p>
+        </div>
+      );
+    }
+    const candidateMap = new Map<string, Event>();
+    for (const item of items) candidateMap.set(item.id, item);
+    for (const extra of bookmarkedExtraItems) candidateMap.set(extra.id, extra);
+    const bookmarkedItems = resolveBookmarkedItems([...candidateMap.values()], activeBookmarkList);
+    if (bookmarksLoading && bookmarkedItems.length === 0) {
+      return (
+        <div>
+          {publicNote}
+          <p className="muted">Loading bookmarks…</p>
+        </div>
+      );
+    }
+    if (bookmarkedItems.length === 0) {
+      return (
+        <div>
+          {publicNote}
+          <p className="muted">No bookmarked posts or events yet.</p>
+        </div>
+      );
+    }
+    const allLikes = Object.values(likesById);
+    return (
+      <section className="feed" aria-label="Bookmarks">
+        {publicNote}
+        {bookmarkedItems.map((event) => {
+          const calendarEvent = parseCalendarEvent(event);
+          if (calendarEvent) {
+            const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
+            const ref = bookmarkRefForCalendarEvent(calendarEvent);
+            return (
+              <EventCard
+                key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
+                event={calendarEvent}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                canEdit={canEdit}
+                onEdit={onEditEvent}
+                canBookmark={canBookmark}
+                bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
+                onBookmark={toggleCalendarBookmark}
+              >
+                {secretKey && (
+                  <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
+                )}
+                {secretKey && profileEvents[event.pubkey] && (
+                  <Report
+                    post={profileEvents[event.pubkey]}
+                    relay={relay}
+                    secretKey={secretKey}
+                    label="Report profile"
+                  />
+                )}
+              </EventCard>
+            );
+          }
+          const raw = countLikes(allLikes, event.id, viewerPubkey);
+          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
+          const likedByMe = raw.likedByMe && !hidden;
+          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+          const ref = bookmarkRefForEvent(event);
+          return (
+            <div key={`${event.id}:${viewerPubkey ?? ""}`}>
+              <Post
+                event={event}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                likeCount={likeCount}
+                likedByMe={likedByMe}
+                canLike={Boolean(secretKey)}
+                onLike={toggleLike}
+                canBookmark={canBookmark}
+                bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
+                onBookmark={togglePostBookmark}
+              >
+                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+              </Post>
+            </div>
+          );
+        })}
+      </section>
     );
   }
 
@@ -588,6 +813,7 @@ function PostList({
           const calendarEvent = parseCalendarEvent(event);
           if (calendarEvent) {
             const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
+            const ref = bookmarkRefForCalendarEvent(calendarEvent);
             return (
               <EventCard
                 key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
@@ -596,6 +822,9 @@ function PostList({
                 handle={handles.get(event.pubkey)}
                 canEdit={canEdit}
                 onEdit={onEditEvent}
+                canBookmark={canBookmark}
+                bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
+                onBookmark={toggleCalendarBookmark}
               >
                 {secretKey && (
                   <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
@@ -626,6 +855,7 @@ function PostList({
             const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
             const likedByMe = raw.likedByMe && !hidden;
             const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+            const ref = bookmarkRefForEvent(event);
             return (
               <div
                 key={`${event.id}:${viewerPubkey ?? ""}`}
@@ -641,6 +871,9 @@ function PostList({
                   likedByMe={likedByMe}
                   canLike={Boolean(secretKey)}
                   onLike={toggleLike}
+                  canBookmark={canBookmark}
+                  bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
+                  onBookmark={togglePostBookmark}
                   context={
                     missing
                       ? "In reply to a post outside this feed"
