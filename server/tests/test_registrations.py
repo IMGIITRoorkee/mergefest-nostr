@@ -3,11 +3,14 @@ import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Barrier
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from chaupal.events import public_key, sign_event
+from chaupal.registrations import registration
 from chaupal.store import Store
 
 PATH = "/api/registrations"
@@ -48,23 +51,33 @@ def signed(secret, address, action="status", revision=0):
     return dict(content=body, headers={"Authorization": "Nostr " + token})
 
 
-def test_race_lost_reply_restart_and_replay(client, workshop, settings):
+def test_last_seat_across_connections(workshop, settings):
+    _, users, address = workshop
+    start = Barrier(2, timeout=10)
+
+    def join(member):
+        with closing(Store(settings.db_path)) as connection:
+            start.wait()
+            return registration(connection, member, address, "join", 0)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(join, [public_key(key) for key in users[:2]]))
+    assert sorted((r["seated"], r["position"]) for r in results) == [(False, 1), (True, 0)]
+
+
+def test_lost_reply_restart_and_replay(client, workshop, settings):
     club, users, address = workshop
 
     def post(key):
         return client.post(PATH, **signed(key, address, "join")).json()
 
-    with ThreadPoolExecutor(2) as pool:
-        results = list(pool.map(post, users[:2]))
-    assert sorted((r["seated"], r["position"]) for r in results) == [(False, 1), (True, 0)]
-    winner, second = sorted(users[:2], key=lambda k: results[users.index(k)]["position"])
+    winner, second = users[:2]
+    post(winner)  # The member never receives this reply.
     assert post(second)["position"] == 1
     assert post(winner)["revision"] == 1
     assert post(users[2])["position"] == 2
     counts = client.post(PATH, **signed(club, address)).json()
     assert (counts["taken"], counts["waiting"]) == (1, 2)
-    from chaupal.registrations import registration
-
     reopened = Store(settings.db_path)
     try:
         assert registration(reopened, public_key(second), address)["position"] == 1
