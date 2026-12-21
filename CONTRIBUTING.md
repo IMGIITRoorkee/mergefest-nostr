@@ -52,6 +52,39 @@ The server reads a few settings from environment variables, all optional:
 | `CHAUPAL_MAX_MESSAGE_BYTES` | `65536` | Bigger messages are refused |
 | `CHAUPAL_MAX_LIMIT` | `500` | The most events one filter can ask for |
 | `CHAUPAL_MAX_QUEUE` | `256` | A client with more new events than this waiting to be sent is disconnected |
+| `CHAUPAL_MAX_EVENTS_PER_MINUTE` | `30` | Events one key can post in any 60 seconds. One connection gets the same, whatever keys it uses. |
+| `CHAUPAL_MAX_SUBSCRIPTIONS` | `20` | Subscriptions one connection can have open |
+| `CHAUPAL_MAX_FILTERS` | `10` | Filters one `REQ` can have |
+| `CHAUPAL_SYNC_PUBKEY` | unset | On the primary, allow this backup's 64-character hex public key to read private data and upload signed events |
+
+### Keeping a backup relay in sync
+
+Use a dedicated Nostr key pair. Set `CHAUPAL_SYNC_PUBKEY` on the primary and restart it.
+Give only the backup's sync job the matching hex secret in `CHAUPAL_SYNC_SECRET`.
+Keep it out of the checkout and command history.
+
+On the backup, point `CHAUPAL_DB` at the backup relay's own SQLite file.
+Start with an empty database and set `CHAUPAL_OPEN_JOIN=0` on that relay.
+The primary controls members, roles, banned keys, reserved handles and which posts, profiles
+and calendar events are hidden. Each sync copies these settings, reports and hidden events
+privately. Hidden profiles and calendar events stay hidden across edits until restored.
+
+From `server/` with the virtual environment active, run:
+
+```sh
+python -m chaupal.sync wss://relay.example
+```
+
+For local testing, use `ws://127.0.0.1:8000`. Elsewhere use TLS and preserve the public host and
+scheme through any reverse proxy so the signed URLs match.
+Schedule one run every five minutes, avoiding overlap. If a run stops, rerun the command.
+It compares stored IDs again and transfers missing events in both directions.
+Check the skipped count and stderr for rejected events. A scan over 100,000 candidates fails
+instead of silently syncing part of the database.
+
+If the primary loses its database, stop syncing. Restore a consistent SQLite backup of the
+secondary on the primary and start a fresh secondary. The command refuses to replace an
+existing backup's roster when the primary's database identity changes.
 
 ### Web app
 
@@ -80,6 +113,26 @@ websocat ws://localhost:8000
 
 You'll get two `EVENT` messages and then `["EOSE","test"]`.
 You can also connect other Nostr apps to `ws://localhost:8000`.
+
+### Several local relays
+
+The web app can post to several relays and read people from their own relays (NIP-65).
+To try that without public relays, run more copies of our relay, each with its own database and port.
+In two more terminals in `server/`, with the venv active:
+
+```sh
+CHAUPAL_DB=relay-b.db CHAUPAL_NAME="Relay B" uvicorn chaupal.app:create_app --factory --port 8001
+CHAUPAL_DB=relay-c.db CHAUPAL_NAME="Relay C" uvicorn chaupal.app:create_app --factory --port 8002
+```
+
+In PowerShell, set the variables first: `$env:CHAUPAL_DB="relay-b.db"; $env:CHAUPAL_NAME="Relay B"`, then run the `uvicorn` command.
+
+Each copy only takes posts from its own members.
+To post there as a seeded account, add its key on that copy too, for example `CHAUPAL_DB=relay-b.db python -m chaupal.members add meera --role student --pubkey <npub>`.
+Then add `ws://localhost:8001` and `ws://localhost:8002` under "Relays" in the web app.
+
+With all three running, `npm run test:relays` in `web/` checks posting and reading across them.
+`npm test` doesn't need them.
 
 ### Learning Nostr
 

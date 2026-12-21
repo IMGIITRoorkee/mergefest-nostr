@@ -10,14 +10,18 @@ import {
 } from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
 import type { Signer } from "../lib/signer";
+import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 
 type Props = {
   relay: Relay;
   signer: Signer;
   pubkey: string;
-  /** Whether the relay is connected. Without it you can write, but not post. */
+  secretKey?: Uint8Array | null;
+  /** Whether there's a relay to post to. Without one you can write, but not post. */
   connected: boolean;
+  /** Sends a post to all your write relays. Without it, posts go to `relay` only. */
+  publishPost?: (event: Event) => Promise<unknown>;
   reply?: { parent: Event; close: () => void };
   canCreateEvents?: boolean;
   editingEvent?: CalendarEvent | null;
@@ -95,15 +99,17 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 export function Composer({
   relay,
   signer,
+  secretKey,
   pubkey,
   connected,
+  publishPost,
   reply,
   canCreateEvents = false,
   editingEvent = null,
   onCancelEdit,
 }: Props) {
   const initial = initialEventFields(editingEvent);
-  const [mode, setMode] = useState<"post" | "event">(initial.mode);
+  const [mode, setMode] = useState<"post" | "event" | "poll">(initial.mode);
   const draftKey = draftStorageKey(pubkey);
   const [text, setText] = useState(() => (reply ? "" : readDraft(draftKey)));
   const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
@@ -170,7 +176,7 @@ export function Composer({
         tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content)],
         content,
       });
-      await relay.publish(event);
+      await (publishPost ? publishPost(event) : relay.publish(event));
       // Only forget the draft once the relay has accepted the post, and only if the box still
       // holds what was posted: text typed while waiting is a newer draft and stays.
       setText((current) => (current === submitted ? "" : current));
@@ -311,26 +317,38 @@ export function Composer({
 
   return (
     <section className="composer">
-      {canCreateEvents && !editingEvent && (
-        <div className="composer-tabs" role="tablist" aria-label="Composer mode">
-          <button
-            type="button"
-            className={mode === "post" ? "tab active" : "tab"}
-            onClick={() => (setMode("post"), setError(""))}
-          >
-            Post
-          </button>
-          <button
-            type="button"
-            className={mode === "event" ? "tab active" : "tab"}
-            onClick={() => (setMode("event"), setError(""))}
-          >
-            Event
-          </button>
-        </div>
+      {!reply && !editingEvent && (
+        <>
+          <div className="composer-tabs" role="group" aria-label="Composer mode">
+            {(["post", "poll", "event"] as const).map((item) =>
+              (item === "event" && !canCreateEvents) || (item === "poll" && !secretKey) ? null : (
+                <button
+                  type="button"
+                  key={item}
+                  aria-pressed={mode === item}
+                  className={mode === item ? "tab active" : "tab"}
+                  onClick={() => {
+                    setMode(item);
+                    setError("");
+                  }}
+                >
+                  {item === "post" ? "Note" : item === "poll" ? "Poll" : "Event"}
+                </button>
+              ),
+            )}
+          </div>
+          {secretKey && (
+            <PollComposer
+              hidden={mode !== "poll"}
+              relay={relay}
+              secretKey={secretKey}
+              connected={connected}
+            />
+          )}
+        </>
       )}
 
-      {!showEventForm ? (
+      {secretKey && mode === "poll" && !editingEvent ? null : !showEventForm ? (
         <form onSubmit={submitPost}>
           <textarea
             value={text}

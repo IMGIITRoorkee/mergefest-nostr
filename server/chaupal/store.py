@@ -11,17 +11,24 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from contextlib import closing, nullcontext
 
-from .events import MAX_INT, MIN_INT, parse_expiration
+from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
+from .polls import POLL, VOTE, Poll
 
+ID_MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 # Profiles (0) and calendar events (31922, 31923) can be replaced by a newer version, so a hide
 # covers the author's slot for them, not one event id.
 SLOT_KINDS = (0, 31922, 31923)
+_HIDDEN_SLOT = (
+    "EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
+    " AND h.kind = events.kind AND h.key = events.replacement_key)"
+)
 
 ROLES = ("student", "club", "bhawan", "department")
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
@@ -68,6 +75,15 @@ CREATE TABLE IF NOT EXISTS feed (
     event TEXT,
     visibility TEXT
 );
+
+-- When each key last posted, for the rate limit. Every process counts from here, so a key
+-- gets the same limit whichever process it posts through. Rows older than a minute go.
+CREATE TABLE IF NOT EXISTS recent_posts (
+    pubkey TEXT NOT NULL,
+    posted_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recent_posts_pubkey ON recent_posts (pubkey, posted_at);
+CREATE INDEX IF NOT EXISTS recent_posts_posted_at ON recent_posts (posted_at);
 
 -- Small values every process shares: the visibility version, and the last feed row deleted.
 CREATE TABLE IF NOT EXISTS relay_state (
@@ -147,6 +163,7 @@ def _expires_at(event: dict) -> int | None:
 
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
+        self.path = path
         self.now = now or time.time
         # Each process runs the relay in one thread, so one connection is enough. Other
         # processes may be writing too, so wait for them instead of failing.
@@ -259,6 +276,23 @@ class Store:
 
     # ------------------------------------------------------------------ events
 
+    def take_post_slot(self, pubkey: str, now: float, per_minute: int) -> bool:
+        """Count a post by this key, unless it has posted `per_minute` times in the last minute.
+
+        Returns whether it may post. The count and the new row happen in one write, so two
+        processes can't both take the last slot.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM recent_posts WHERE posted_at <= ?", (now - 60,))
+            (count,) = self.db.execute(
+                "SELECT COUNT(*) FROM recent_posts WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if count >= per_minute:
+                return False
+            self.db.execute("INSERT INTO recent_posts VALUES (?, ?)", (pubkey, now))
+        return True
+
     def add_event(self, event: dict) -> bool:
         """Return whether this is a new event accepted by the store.
 
@@ -361,6 +395,26 @@ class Store:
             self.db.commit()
         return seq, version, events
 
+    def poll(self, poll_id: str) -> Poll | None:
+        events = self.query([{"ids": [poll_id], "kinds": [POLL]}], 1)
+        if not events:
+            return None
+        try:
+            return Poll.parse(events[0])
+        except ValueError:
+            # Older relays stored arbitrary kind 1068 events.
+            return None
+
+    def poll_votes(self, poll_id: str):
+        # Narrow the scan before decoding. Poll.choices checks the actual e tag.
+        rows = self.db.execute(
+            "SELECT raw FROM events WHERE kind = ? AND instr(raw, ?) > 0 "
+            "AND id NOT IN (SELECT id FROM hidden_posts) ORDER BY created_at DESC, id ASC",
+            (VOTE, poll_id),
+        )
+        for row in rows:
+            yield json.loads(row["raw"])
+
     def has_event(self, event_id: str) -> bool:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
@@ -369,18 +423,20 @@ class Store:
         """Events matching any of the filters, newest first."""
         found: dict[str, dict] = {}
         for filter_ in filters:
-            for event in self._query_one(filter_, max_limit):
+            for row in self._query_rows(self.db, filter_, max_limit):
+                event = json.loads(row["raw"])
                 found[event["id"]] = event
         return sorted(found.values(), key=lambda e: (-e["created_at"], e["id"]))
 
-    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
+    def _query_rows(
+        self, db: sqlite3.Connection, filter_: dict, max_limit: int, *, ids_only: bool = False
+    ) -> Iterable[sqlite3.Row]:
         where = [
             "kind != ?",
             "id NOT IN (SELECT id FROM hidden_posts)",
             # Hidden profiles and calendar events, by slot. Every query path uses this clause,
             # including the one that starts from the tag index.
-            "NOT EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
-            " AND h.kind = events.kind AND h.key = events.replacement_key)",
+            f"NOT {_HIDDEN_SLOT}",
         ]
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
@@ -428,16 +484,170 @@ class Store:
         predicate = " AND ".join(where)
         if lead:
             letter, values = lead
+            fields = "tagged_at, event_id" if ids_only else "tagged_at, event_id, raw"
             select = (
-                "SELECT tagged_at, event_id, raw FROM event_tags JOIN events ON id = event_id "
+                f"SELECT {fields} FROM event_tags JOIN events ON id = event_id "
                 f"WHERE letter = ? AND value = ? AND {predicate}"
             )
             sql = " UNION ".join(select for _ in values)
             sql += " ORDER BY tagged_at DESC, event_id LIMIT ?"
             params = [arg for value in values for arg in (letter, value, *params)]
         else:
-            sql = f"SELECT raw FROM events WHERE {predicate} ORDER BY created_at DESC, id LIMIT ?"
-        return [json.loads(row["raw"]) for row in self.db.execute(sql, [*params, limit])]
+            fields = "created_at, id" if ids_only else "raw"
+            # Negentropy sorts the full set itself. Only a limited filter needs the newest first.
+            order = "" if ids_only and "limit" not in filter_ else " ORDER BY created_at DESC, id"
+            sql = f"SELECT {fields} FROM events WHERE {predicate}{order} LIMIT ?"
+        return db.execute(sql, [*params, limit])
+
+    def negentropy_items(self, filter_: dict, max_scan: int) -> list[tuple[int, bytes]]:
+        items = []
+        # File-backed scans run on a worker with its own connection, away from live writes.
+        connection = (
+            nullcontext(self.db)
+            if self.path == ":memory:"
+            else closing(sqlite3.connect(self.path, timeout=2))
+        )
+        with connection as db:
+            if db is not self.db:
+                db.row_factory = sqlite3.Row
+                deadline = time.monotonic() + 10
+                db.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
+            for row in self._query_rows(db, filter_, max_scan + 1, ids_only=True):
+                if len(items) == max_scan:
+                    raise ValueError("too many events, narrow the filter")
+                items.append((max(0, row[0]), bytes.fromhex(row[1])))
+        return items
+
+    def _hidden_slots(self) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT pubkey, kind, key FROM hidden_slots ORDER BY pubkey, kind, key"
+        )
+        return [dict(row) for row in rows]
+
+    def backup_snapshot(self, *, primary: bool = False) -> dict:
+        if primary:
+            with self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO relay_state VALUES ('instance', ?)",
+                    (secrets.token_hex(16),),
+                )
+        with self.db:
+            self.db.execute("BEGIN")
+            key = "instance" if primary else "source"
+            source = self.db.execute("SELECT value FROM relay_state WHERE key=?", (key,)).fetchone()
+            private = self.db.execute(
+                "SELECT raw FROM events WHERE (kind = ? OR id IN (SELECT id FROM hidden_posts)"
+                f" OR {_HIDDEN_SLOT})"
+                " AND (expires_at IS NULL OR expires_at > ?)"
+                " ORDER BY id",
+                (REPORT_KIND, self.now()),
+            )
+            return {
+                "source": source[0] if source else None,
+                "members": self.members(),
+                "bans": [
+                    dict(row)
+                    for row in self.db.execute(
+                        "SELECT pubkey, handle, role, banned_at FROM banned_keys ORDER BY pubkey"
+                    )
+                ],
+                "reserved": self.reserved_handles(),
+                "hidden": [
+                    row[0] for row in self.db.execute("SELECT id FROM hidden_posts ORDER BY id")
+                ],
+                "hidden_slots": self._hidden_slots(),
+                "private": [json.loads(row[0]) for row in private],
+            }
+
+    def apply_directory(self, snapshot: dict) -> None:
+        source = snapshot["source"]
+        if not isinstance(source, str) or not re.fullmatch("[0-9a-f]{32}", source):
+            raise ValueError("invalid primary identifier")
+        members, reserved, hidden = snapshot["members"], snapshot["reserved"], snapshot["hidden"]
+        for member in members:
+            check_handle(member["handle"])
+            if member["role"] not in ROLES or not HEX_64.fullmatch(member["pubkey"]):
+                raise ValueError("invalid member in backup snapshot")
+            if not is_int(member["joined_at"]):
+                raise ValueError("invalid join time")
+        bans = snapshot["bans"]
+        active = {member["pubkey"] for member in members}
+        for ban in bans:
+            if not HEX_64.fullmatch(ban["pubkey"]) or ban["pubkey"] in active:
+                raise ValueError("invalid banned key in backup snapshot")
+            if not is_int(ban["banned_at"]):
+                raise ValueError("invalid ban time")
+            # A key banned before it joined has no previous handle or role.
+            if ban["handle"] != "" or ban["role"] != "":
+                check_handle(ban["handle"])
+                if ban["role"] not in ROLES:
+                    raise ValueError("invalid banned role")
+        for handle in reserved:
+            check_handle(handle)
+        if not all(HEX_64.fullmatch(key) for key in hidden):
+            raise ValueError("invalid hidden ID")
+        slots = snapshot["hidden_slots"]
+        for slot in slots:
+            if (
+                not HEX_64.fullmatch(slot["pubkey"])
+                or not is_int(slot["kind"])
+                or slot["kind"] not in SLOT_KINDS
+                or not is_text(slot["key"])
+                or (slot["kind"] == 0 and slot["key"])
+            ):
+                raise ValueError("invalid hidden slot")
+
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            previous = self.db.execute(
+                "SELECT value FROM relay_state WHERE key='source'"
+            ).fetchone()
+            if previous and previous[0] != source:
+                raise ValueError("primary database changed, check the source before restoring")
+            if not previous and not members and self.members():
+                raise ValueError("refusing to replace the roster from an empty primary")
+            self.db.execute("INSERT OR IGNORE INTO relay_state VALUES ('source', ?)", (source,))
+            self.db.execute("DELETE FROM members")
+            self.db.executemany(
+                "INSERT INTO members VALUES (:pubkey, :handle, :role, :joined_at)", members
+            )
+            self.db.execute("DELETE FROM banned_keys")
+            self.db.executemany(
+                "INSERT INTO banned_keys (pubkey, handle, role, banned_at)"
+                " VALUES (:pubkey, :handle, :role, :banned_at)",
+                bans,
+            )
+            self.db.execute("DELETE FROM reserved_handles")
+            self.db.executemany("INSERT INTO reserved_handles VALUES (?)", [(h,) for h in reserved])
+            posts_changed = set(hidden) != {
+                row[0] for row in self.db.execute("SELECT id FROM hidden_posts")
+            }
+            slots_changed = slots != self._hidden_slots()
+            if posts_changed:
+                self.db.execute("DELETE FROM hidden_posts")
+                self.db.executemany("INSERT INTO hidden_posts VALUES (?)", [(h,) for h in hidden])
+            if slots_changed:
+                self.db.execute("DELETE FROM hidden_slots")
+                self.db.executemany(
+                    "INSERT INTO hidden_slots (pubkey, kind, key) VALUES (:pubkey, :kind, :key)",
+                    slots,
+                )
+            if posts_changed or slots_changed:
+                self._visibility_changed()
+
+    def allow_import(self, count: int, limit: int) -> bool:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            row = self.db.execute("SELECT value FROM relay_state WHERE key='imports'").fetchone()
+            times = [t for t in json.loads(row[0]) if t > now - 1] if row else []
+            if len(times) + count > limit:
+                return False
+            self.db.execute(
+                "INSERT OR REPLACE INTO relay_state VALUES ('imports', ?)",
+                (json.dumps(times + [now] * count),),
+            )
+            return True
 
     # --------------------------------------------------------------- moderation
 
@@ -449,7 +659,7 @@ class Store:
 
     def is_event_hidden(self, event: dict) -> bool:
         """Whether a moderator hid this post, or the profile or calendar slot it belongs to."""
-        if event["kind"] == 1:
+        if event["kind"] in ID_MODERATED_KINDS:
             return self.is_hidden(event["id"])
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
@@ -480,7 +690,7 @@ class Store:
             ).fetchone()
             if row is None:
                 return False
-            if row["kind"] == 1:
+            if row["kind"] in ID_MODERATED_KINDS:
                 if hidden:
                     self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
                 else:
@@ -495,9 +705,7 @@ class Store:
                     )
             else:
                 return False
-            version = secrets.token_hex(16)
-            self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
-            self._add_to_feed(visibility=version)
+            self._visibility_changed()
         return True
 
     def set_hidden_address(self, address: str, hidden: bool) -> bool:
@@ -526,10 +734,13 @@ class Store:
                     "DELETE FROM hidden_slots WHERE pubkey = ? AND kind = ? AND key = ?",
                     (pubkey, kind, d),
                 )
-            version = secrets.token_hex(16)
-            self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
-            self._add_to_feed(visibility=version)
+            self._visibility_changed()
         return True
+
+    def _visibility_changed(self) -> None:
+        version = secrets.token_hex(16)
+        self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
+        self._add_to_feed(visibility=version)
 
     def reported_posts(self) -> list[dict]:
         """Newest reports first. Count a reporter once even across different reasons.
@@ -602,7 +813,7 @@ class Store:
             if row:
                 return ("slot", pubkey, kind, d), json.loads(row["raw"])
         if target:
-            kinds = (1, *SLOT_KINDS)
+            kinds = (*ID_MODERATED_KINDS, *SLOT_KINDS)
             placeholders = ", ".join("?" for _ in kinds)
             row = self.db.execute(
                 f"SELECT raw FROM events WHERE id = ? AND kind IN ({placeholders})",
@@ -610,7 +821,7 @@ class Store:
             ).fetchone()
             if row:
                 event = json.loads(row["raw"])
-                if event["kind"] == 1:
+                if event["kind"] in ID_MODERATED_KINDS:
                     return ("post", event["id"]), event
                 return ("slot", event["pubkey"], event["kind"], _replacement_key(event)), event
         return None

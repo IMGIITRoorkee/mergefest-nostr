@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { finalizeEvent, generateSecretKey, Relay, verifyEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey, Relay, verifyEvent } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { Feed } from "../src/components/Feed";
 import { Report } from "../src/components/Report";
@@ -87,7 +87,10 @@ it.each(["live", "after reconnect"])("refreshes posts when visibility changes %s
   expect(active.closed).toBe(true);
   expect(screen.queryByText("Example")).toBeNull();
   expect(current.subscribe).toHaveBeenCalledTimes(3);
-  expect(current.subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+  expect(current.subscribe.mock.calls[2][0][0]).toEqual({
+    kinds: [1, 1068, 31922, 31923],
+    limit: 200,
+  });
 });
 
 it("loads the admin queue and signs the hide request for the selected post", async () => {
@@ -172,6 +175,79 @@ it("does not prompt an extension signer for admin authorization until Admin tool
   await screen.findByText("No reported posts.");
   expect(signEvent).toHaveBeenCalledOnce();
 });
+const poll = finalizeEvent(
+  {
+    kind: 1068,
+    content: "Lunch?",
+    created_at: 1,
+    tags: [
+      ["option", "a", "Rice"],
+      ["option", "b", "Paneer"],
+      ["endsAt", "2"],
+    ],
+  },
+  newSecretKey(),
+);
+
+it("lets a member report a closed poll by event and author", async () => {
+  const { relay, subscribe } = connectedRelay();
+  const publish = vi.spyOn(relay, "publish").mockResolvedValue("");
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ counts: { a: 0, b: 0 }, selected: [], voters: 0 }),
+      ),
+  );
+  const key = newSecretKey();
+  render(
+    <Feed
+      relay={relay}
+      signer={storedKeySigner(key)}
+      currentPubkey={getPublicKey(key)}
+      secretKey={key}
+      handles={new Map()}
+    />,
+  );
+  act(() => {
+    subscribe.mock.calls[0][1].onevent?.(poll);
+    subscribe.mock.calls[0][1].oneose?.();
+  });
+  await screen.findByText("0 voters");
+  fireEvent.click(screen.getByText("Report"));
+  fireEvent.change(screen.getByLabelText("Report reason"), { target: { value: "profanity" } });
+  fireEvent.click(screen.getByText("Send report"));
+  await screen.findByText("Report sent to admins");
+  expect(publish.mock.calls[0][0]).toMatchObject({
+    kind: 1984,
+    tags: [
+      ["e", poll.id, "profanity"],
+      ["p", poll.pubkey],
+    ],
+  });
+});
+
+it("shows admins the options of a hidden poll without fetching its results", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(
+      Response.json([{ post: poll, reporter_count: 1, reasons: ["spam"], hidden: true }]),
+    );
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} signer={storedKeySigner(newSecretKey())}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  expect(await screen.findByText("Paneer")).toBeVisible();
+  expect(screen.getByText("Rice")).toBeVisible();
+  expect(screen.getByText("Unhide")).toBeEnabled();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("bans the author of a reported post after confirming, and reloads the queue", async () => {
   const summary = { post, reporter_count: 2, reasons: ["spam"], hidden: false };
   const request = vi

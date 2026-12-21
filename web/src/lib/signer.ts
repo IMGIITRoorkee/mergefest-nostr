@@ -57,15 +57,30 @@ export function storedKeySigner(secretKey: Uint8Array): Signer {
   };
 }
 
-export function extensionSigner(extension: NostrExtension | undefined = window.nostr): Signer {
+export const ACCOUNT_CHANGED_MESSAGE =
+  "Your extension is on a different account. Log out and sign in again.";
+
+export function extensionSigner(
+  extension: NostrExtension | undefined = window.nostr,
+  signedInAs?: string,
+): Signer {
   if (!extension) {
     throw new Error(
       "No Nostr browser extension was found. Install an extension such as nos2x or Alby.",
     );
   }
+  let expected = signedInAs;
   return {
     kind: "extension",
-    getPublicKey: () => extension.getPublicKey(),
-    signEvent: (event) => extension.signEvent(event),
+    async getPublicKey() {
+      const key = await extension.getPublicKey();
+      expected ??= key;
+      return key;
+    },
+    async signEvent(event) {
+      const signed = await extension.signEvent(event);
+      if (expected && signed.pubkey !== expected) throw new Error(ACCOUNT_CHANGED_MESSAGE);
+      return signed;
+    },
   };
 }

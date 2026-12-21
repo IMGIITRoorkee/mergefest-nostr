@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { Composer } from "../src/components/Composer";
 import { EditProfile } from "../src/components/EditProfile";
 import { buildLikeEvent } from "../src/lib/posts";
-import { extensionSigner } from "../src/lib/signer";
+import { ACCOUNT_CHANGED_MESSAGE, extensionSigner } from "../src/lib/signer";
 
 const secretKey = generateSecretKey();
 const pubkey = getPublicKey(secretKey);
@@ -83,4 +83,18 @@ it("signs a profile edit through an extension", async () => {
   expect(event.pubkey).toBe(pubkey);
   expect(verifyEvent(event)).toBe(true);
   expect(JSON.parse(event.content).name).toBe("Meera");
+});
+
+it("rejects events after the extension switches accounts", async () => {
+  let active = generateSecretKey();
+  window.nostr = {
+    getPublicKey: async () => getPublicKey(active),
+    signEvent: async (template) => finalizeEvent(template, active),
+  };
+  const signer = extensionSigner();
+  const signedInAs = await signer.getPublicKey();
+  const template = { kind: 1, content: "Example", tags: [], created_at: 1 };
+  expect((await signer.signEvent(template)).pubkey).toBe(signedInAs);
+  active = generateSecretKey();
+  await expect(signer.signEvent(template)).rejects.toThrow(ACCOUNT_CHANGED_MESSAGE);
 });

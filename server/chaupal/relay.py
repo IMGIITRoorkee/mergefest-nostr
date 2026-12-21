@@ -30,15 +30,18 @@ import json
 import logging
 import math
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 
 from fastapi import WebSocket
 
+from . import polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
-from .events import check_event, is_text, parse_expiration
+from .events import check_event, check_expiration, is_text
 from .filters import check_filter, matches_any
+from .nip77 import Sessions
 from .store import Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
@@ -85,6 +88,8 @@ class Client:
         self.subscriptions: dict[str, list[dict]] = {}
         # Subscription id -> the newest feed row its saved events already include.
         self.since: dict[str, int] = {}
+        # When this connection's posts in the last minute were counted, oldest first.
+        self.recent_posts: deque[float] = deque()
         self.loop = asyncio.get_running_loop()
 
         # Each message, and what to call once it is sent.
@@ -181,12 +186,16 @@ class Relay:
         self.settings = settings
         self.now = now or time.time
         self.clients: set[Client] = set()
+        self.negentropy = Sessions(store)
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
         # One feed reader per event loop, and the event that wakes it early. A server has one
         # loop per process; tests can have more.
         self.readers: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
         self.wakers: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
+        # Wall-clock time, for the rate limit. Wall clock because every process shares the
+        # counts in the database; tests replace it so they don't wait a minute.
+        self.clock: Callable[[], float] = time.time
 
     async def serve(self, websocket: WebSocket) -> None:
         """Look after one connection until it ends. Its two tasks never outlive this call."""
@@ -209,6 +218,7 @@ class Relay:
                 if client.is_stuck():
                     self.drop(client, "error: you stopped reading, so you were disconnected")
         finally:
+            self.negentropy.close(client)
             self.clients.discard(client)
             for task in tasks:
                 task.cancel()
@@ -294,6 +304,8 @@ class Relay:
                 client.answer("NOTICE", "error: subscription id must be a string")
                 return
             client.subscriptions.pop(message[1], None)
+        elif kind in ("NEG-OPEN", "NEG-MSG", "NEG-CLOSE"):
+            await self.negentropy.handle(client, message)
         else:
             # Only echo the type back if it's short; it's whatever the client sent.
             name = kind if len(kind) <= 16 else kind[:16] + "…"
@@ -304,63 +316,109 @@ class Relay:
         if not is_text(event_id) or len(event_id) > 64:
             event_id = ""
 
+        accepted, reason = self.accept_event(event, client)
+        client.answer("OK", event_id, accepted, reason)
+
+    def accept_event(self, event: object, client: Client | None = None) -> tuple[bool, str]:
+        """Save an event, or say why not.
+
+        Without a client it comes from the backup relay, which uploads many saved events at once
+        and has its own limit, so the rate limit on posting doesn't apply.
+        """
         problem = check_event(event, self.settings.max_future_seconds)
         if problem:
-            client.answer("OK", event_id, False, f"invalid: {problem}")
-            return
+            return False, f"invalid: {problem}"
         if self.store.is_banned(event["pubkey"]):
-            client.answer("OK", event_id, False, "restricted: this key has been banned")
-            return
-        exp, exp_problem = parse_expiration(event)
-        if exp_problem:
-            client.answer("OK", event_id, False, f"invalid: {exp_problem}")
-            return
-        if exp is not None and exp <= self.now():
-            client.answer("OK", event_id, False, "invalid: event has expired")
-            return
+            return False, "restricted: this key has been banned"
+        problem = check_expiration(event, self.now())
+        if problem:
+            return False, f"invalid: {problem}"
         # Anyone can read, but only members can post.
         member = self.store.member(event["pubkey"])
         if not member:
-            client.answer("OK", event_id, False, "restricted: only members can post here")
-            return
+            return False, "restricted: only members can post here"
         if event["kind"] in CALENDAR_KINDS and member["role"] not in (
             "club",
             "bhawan",
             "department",
         ):
-            client.answer(
-                "OK",
-                event_id,
+            return (
                 False,
                 "restricted: only clubs, bhawans, and departments can post calendar events",
             )
-            return
+        # A resend of a saved event (say, a bridge catching up after a restart) changes
+        # nothing, so it's answered before the limit and doesn't use up a slot.
+        if self.store.has_event(event["id"]):
+            return True, "duplicate: already have this event"
+        try:
+            polls.validate(event, self.store)
+        except ValueError as error:
+            return False, f"invalid: {error}"
+        if client:
+            problem = self.rate_limit(client, event["pubkey"])
+            if problem:
+                return False, f"rate-limited: {problem}"
         if not self.store.add_event(event):
-            if self.store.has_event(event_id):
-                client.answer("OK", event_id, True, "duplicate: already have this event")
-            else:
-                client.answer("OK", event_id, False, "invalid: event has been superseded")
-            return
+            if self.store.has_event(event["id"]):
+                return True, "duplicate: already have this event"
+            return False, "invalid: event has been superseded"
 
         # The OK is queued before the feed reader can queue the event, so it comes first.
         # add_event() put the event in the feed, unless it's a report: those are never sent.
-        client.answer("OK", event_id, True, "")
         self.wake()
+        return True, ""
+
+    def rate_limit(self, client: Client, pubkey: str) -> str | None:
+        """Count this post, or say why it's over the limit.
+
+        Each key and each connection get `max_events_per_minute` in any 60 seconds (a sliding
+        window, so there's no moment when a fresh minute lets a double burst through). The
+        connection is checked first, so a refused post doesn't use up the key's count.
+        """
+        per_minute = self.settings.max_events_per_minute
+        now = self.clock()
+        recent = client.recent_posts
+        while recent and recent[0] <= now - 60:
+            recent.popleft()
+        if len(recent) >= per_minute:
+            return f"at most {per_minute} events a minute from one connection"
+        if not self.store.take_post_slot(pubkey, now, per_minute):
+            return f"at most {per_minute} events a minute from one key"
+        recent.append(now)
+        return None
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
             client.answer("NOTICE", "error: subscription id must be 1 to 64 characters")
             return
-        for filter_ in filters:
-            problem = check_filter(filter_)
-            if problem:
-                # A REQ replaces any open subscription with the same id, so a broken one
-                # ends the old one too. Otherwise it would keep sending events after the
-                # client was told CLOSED.
-                client.subscriptions.pop(sub_id, None)
-                client.since.pop(sub_id, None)
-                client.answer("CLOSED", sub_id, f"invalid: {problem}")
-                return
+        problem = None
+        if len(filters) > self.settings.max_filters:
+            problem = f"error: at most {self.settings.max_filters} filters in one REQ"
+        else:
+            for filter_ in filters:
+                if reason := check_filter(filter_):
+                    problem = f"invalid: {reason}"
+                    break
+        if problem:
+            # A REQ replaces any open subscription with the same id, so a refused one
+            # ends the old one too. Otherwise it would keep sending events after the
+            # client was told CLOSED.
+            client.subscriptions.pop(sub_id, None)
+            client.since.pop(sub_id, None)
+            client.answer("CLOSED", sub_id, problem)
+            return
+        # Replacing an open subscription doesn't add one, so it's always allowed.
+        if (
+            sub_id not in client.subscriptions
+            and len(client.subscriptions) >= self.settings.max_subscriptions
+        ):
+            client.answer(
+                "CLOSED",
+                sub_id,
+                f"error: at most {self.settings.max_subscriptions} open subscriptions;"
+                " CLOSE one first",
+            )
+            return
 
         # A REQ with an id that's already open replaces the old one. Feed rows up to `since`
         # are in the saved events, so the reader only sends this subscription newer ones.

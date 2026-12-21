@@ -16,6 +16,7 @@ from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .events import HEX_64
+from .peer import router as peer_router
 from .relay import Relay
 from .store import Store
 
@@ -55,6 +56,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             member = store.member_by_handle(name.lower())
             members = [member] if member else []
         return {"names": {m["handle"]: m["pubkey"] for m in members}}
+
+    @app.get("/api/polls/{poll_id}/results")
+    async def poll_results(poll_id: str, pubkey: str | None = None):
+        poll = store.poll(poll_id)
+        if poll is None:
+            raise HTTPException(404, "unknown poll")
+        results = poll.results(store.poll_votes(poll_id), pubkey)
+        return JSONResponse(results, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/members")
     async def members_list():
@@ -179,6 +188,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await change_visibility(post_id, False)
 
     app.include_router(admin)
+    app.include_router(peer_router)
     return app
 
 
@@ -188,10 +198,11 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 40, 52, 98],
+        "supported_nips": [1, 5, 11, 40, 52, 77, 88, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,
+            "max_subscriptions": settings.max_subscriptions,
             "restricted_writes": True,
         },
     }
