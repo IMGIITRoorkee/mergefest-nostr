@@ -205,4 +205,35 @@ describe("Post", () => {
     expect(hrefs()[0]).toBe("https://my-site.com/a-b");
     expect(hrefs().length).toBe(1);
   });
+
+  it("renders a Follow / Following button and calls onToggleFollow", async () => {
+    const onToggleFollow = vi.fn();
+    const { rerender } = render(
+      <Post
+        event={event}
+        profile={{ name: "Quiz Club", createdAt: 1 }}
+        canFollow
+        isFollowing={false}
+        onToggleFollow={onToggleFollow}
+      />,
+    );
+    const followBtn = screen.getByRole("button", { name: "Follow Quiz Club" });
+    expect(followBtn).toHaveTextContent("Follow");
+    expect(followBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(followBtn);
+    expect(onToggleFollow).toHaveBeenCalledWith(event.pubkey);
+
+    rerender(
+      <Post
+        event={event}
+        profile={{ name: "Quiz Club", createdAt: 1 }}
+        canFollow
+        isFollowing
+        onToggleFollow={onToggleFollow}
+      />,
+    );
+    const followingBtn = screen.getByRole("button", { name: "Unfollow Quiz Club" });
+    expect(followingBtn).toHaveTextContent("Following");
+    expect(followingBtn).toHaveAttribute("aria-pressed", "true");
+  });
 });

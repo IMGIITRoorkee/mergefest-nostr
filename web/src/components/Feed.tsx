@@ -58,6 +58,8 @@ type Props = {
   publishPost?: (event: Event) => Promise<unknown>;
   /** Sends your post again to the relays that didn't take it. */
   onRetry?: (event: Event, urls: string[]) => void;
+  followingPubkeys?: readonly string[];
+  onToggleFollow?: (pubkey: string) => Promise<void> | void;
 };
 
 const PAGE_SIZE = 200;
@@ -233,6 +235,8 @@ function PostList({
   connected,
   publishPost,
   onRetry,
+  followingPubkeys,
+  onToggleFollow,
   tag,
   pageSize,
   refresh,
@@ -256,6 +260,7 @@ function PostList({
   const loadButton = useRef<HTMLButtonElement>(null);
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : null;
+  const followSet = new Set(followingPubkeys ?? []);
 
   // Posts in the first load are never held back: there's nothing to read yet.
   const loaded = useRef(false);
@@ -571,6 +576,9 @@ function PostList({
                 event={event}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
+                canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
+                isFollowing={followSet.has(event.pubkey)}
+                onToggleFollow={onToggleFollow}
                 pollContent={
                   <PollCard
                     poll={poll}
@@ -641,6 +649,9 @@ function PostList({
                   likedByMe={likedByMe}
                   canLike={Boolean(secretKey)}
                   onLike={toggleLike}
+                  canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
+                  isFollowing={followSet.has(event.pubkey)}
+                  onToggleFollow={onToggleFollow}
                   context={
                     missing
                       ? "In reply to a post outside this feed"

@@ -17,6 +17,9 @@ type Props = {
   likedByMe?: boolean;
   canLike?: boolean;
   onLike?: (post: Event) => Promise<void> | void;
+  canFollow?: boolean;
+  isFollowing?: boolean;
+  onToggleFollow?: (pubkey: string) => Promise<void> | void;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -42,14 +45,32 @@ export function Post({
   likedByMe = false,
   canLike = false,
   onLike,
+  canFollow = false,
+  isFollowing = false,
+  onToggleFollow,
 }: Props) {
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
+  const [followingBusy, setFollowingBusy] = useState(false);
+  const [followError, setFollowError] = useState("");
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showPicture = picture !== undefined && picture !== failedUrl;
+
+  async function handleFollow() {
+    if (!canFollow || followingBusy || !onToggleFollow) return;
+    setFollowingBusy(true);
+    setFollowError("");
+    try {
+      await onToggleFollow(event.pubkey);
+    } catch (err) {
+      setFollowError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFollowingBusy(false);
+    }
+  }
 
   async function handleLike() {
     if (!canLike || liking || !onLike) return;
@@ -87,6 +108,18 @@ export function Post({
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
           <RelativeTime createdAt={event.created_at} />
+          {canFollow && onToggleFollow && (
+            <button
+              type="button"
+              className={`follow-button${isFollowing ? " following" : ""}`}
+              aria-pressed={isFollowing}
+              aria-label={isFollowing ? `Unfollow ${name}` : `Follow ${name}`}
+              disabled={followingBusy}
+              onClick={handleFollow}
+            >
+              {isFollowing ? "Following" : "Follow"}
+            </button>
+          )}
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
@@ -109,6 +142,7 @@ export function Post({
           )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
+          {followError && <span className="error">{followError}</span>}
         </footer>
       </div>
     </article>

@@ -46,6 +46,7 @@ describe("FollowingFeed", () => {
   it("reads people from their own write relays and shows each post once", async () => {
     const pool = new RelayPool({ makeRelay: (url) => new FakeRelay(url) as unknown as Relay });
     const our = new FakeRelay(OUR);
+    FakeRelay.all = [our];
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
     render(
@@ -162,6 +163,7 @@ describe("FollowingFeed", () => {
     await flush();
     send(our, 3, []);
     expect(screen.getByText(/You don't follow anyone yet/)).toBeInTheDocument();
+    vi.useRealTimers();
   });
 
   it("asks before reading from a relay you didn't add", async () => {
@@ -207,5 +209,55 @@ describe("FollowingFeed", () => {
     await flush();
     expect(at("wss://tracker.example/")).toHaveLength(1);
     expect(screen.queryByRole("group")).not.toBeInTheDocument();
+  });
+
+  it("hides posts immediately when unfollowed via followListEvent update", async () => {
+    const pool = new RelayPool({ makeRelay: (url) => new FakeRelay(url) as unknown as Relay });
+    const our = new FakeRelay(OUR);
+    FakeRelay.all = [our];
+    our.succeed();
+    pool.setMain(OUR, our as unknown as Relay);
+
+    const initialList = event(ME, 3, [["p", KABIR]], "", 100);
+    const onToggleFollow = vi.fn();
+    const { rerender } = render(
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR]}
+        onAllow={() => {}}
+        handles={new Map()}
+        followListEvent={initialList}
+        onToggleFollow={onToggleFollow}
+      />,
+    );
+    await flush();
+    send(our, 3, [initialList]);
+    await flush();
+    send(our, 10002, []);
+    await flush();
+    send(our, 1, [event(KABIR, 1, [], "Kabir update")]);
+    expect(screen.getByText("Kabir update")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Unfollow/ }));
+    expect(onToggleFollow).toHaveBeenCalledWith(KABIR);
+
+    const updatedList = event(ME, 3, [], "", 101);
+    rerender(
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR]}
+        onAllow={() => {}}
+        handles={new Map()}
+        followListEvent={updatedList}
+        onToggleFollow={onToggleFollow}
+      />,
+    );
+    expect(screen.queryByText("Kabir update")).not.toBeInTheDocument();
+    expect(screen.getByText(/You don't follow anyone yet/)).toBeInTheDocument();
   });
 });
