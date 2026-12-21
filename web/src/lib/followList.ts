@@ -170,7 +170,8 @@ export async function publishFollowUpdate(options: {
   targetPubkey: string;
   follow: boolean;
 }): Promise<Event> {
-  const { pool, readUrls, writeUrls, pubkey, secretKey, localEvent, targetPubkey, follow } = options;
+  const { pool, readUrls, writeUrls, pubkey, secretKey, localEvent, targetPubkey, follow } =
+    options;
   const remoteLatest = await fetchLatestFollowList(pool, readUrls, pubkey);
   const baseEvent = remoteLatest ? newer(localEvent, remoteLatest) : localEvent;
   const nextTags = mergeFollowTags(baseEvent, targetPubkey, follow);
@@ -257,7 +258,8 @@ export function useFollowList(
   const setFollow = useCallback(
     async (targetPubkey: string, follow: boolean, secretKey: Uint8Array) => {
       if (!pubkey) return;
-      const latestLocal = eventRef.current?.pubkey === pubkey ? eventRef.current : cachedFollowList(pubkey);
+      const latestLocal =
+        eventRef.current?.pubkey === pubkey ? eventRef.current : cachedFollowList(pubkey);
       const signed = await publishFollowUpdate({
         pool,
         readUrls: lookIn,

@@ -61,13 +61,11 @@ export default function App() {
     pendingRef.current = pending;
   }, [pending]);
   const { resend } = myRelays;
-  const { event: followListEvent, follows, setFollow } = useFollowList(
-    pool,
-    OUR_URL,
-    myReadRelays,
-    myWriteRelays,
-    pubkey,
-  );
+  const {
+    event: followListEvent,
+    follows,
+    setFollow,
+  } = useFollowList(pool, OUR_URL, myReadRelays, myWriteRelays, pubkey);
   async function handleToggleFollow(targetPubkey: string) {
     if (!secretKey) return;
     await setFollow(targetPubkey, !follows.includes(targetPubkey), secretKey);
