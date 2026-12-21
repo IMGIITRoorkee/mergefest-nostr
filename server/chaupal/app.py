@@ -10,6 +10,7 @@ import json
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .auth import pubkey_from_header
@@ -19,6 +20,10 @@ from .events import HEX_64
 from .peer import router as peer_router
 from .relay import Relay
 from .store import Store
+
+
+class HidePost(BaseModel):
+    reason: str = Field(default="", max_length=280)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -126,6 +131,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"error": str(error)}, 409)
         return JSONResponse(store.member(pubkey), 201)
 
+    @app.get("/api/me/hidden-posts")
+    async def hidden_posts(request: Request):
+        pubkey, _ = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), "GET", exact_url=True
+        )
+        if not pubkey:
+            raise HTTPException(401, "signed request required")
+        return JSONResponse(store.hidden_notices(pubkey), headers={"Cache-Control": "no-store"})
+
     async def require_admin(request: Request):
         pubkey, _ = pubkey_from_header(
             request.headers.get("authorization"), str(request.url), request.method, exact_url=True
@@ -160,8 +174,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, str(error)) from None
         return JSONResponse({"unbanned": pubkey})
 
-    async def change_visibility(post_id: str, hidden: bool):
-        if not store.set_hidden(post_id, hidden):
+    async def change_visibility(post_id: str, hidden: bool, reason: str = ""):
+        if not store.set_hidden(post_id, hidden, reason):
             raise HTTPException(404, "post not found")
         relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
@@ -180,8 +194,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await change_slot_visibility(address, False)
 
     @admin.post("/posts/{post_id}/hide")
-    async def hide(post_id: str):
-        return await change_visibility(post_id, True)
+    async def hide(post_id: str, body: HidePost | None = None):
+        return await change_visibility(post_id, True, body.reason if body else "")
 
     @admin.post("/posts/{post_id}/unhide")
     async def unhide(post_id: str):
