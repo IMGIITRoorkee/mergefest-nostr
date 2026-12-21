@@ -678,6 +678,30 @@ button.link.report {
   padding: 6px 0;
 }
 
+.feedback :is(fieldset, details, section) {
+  padding: 16px;
+  margin: 16px 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.feedback :is(input, textarea, button, code) {
+  display: block;
+  margin: 8px 0;
+  max-width: 100%;
+}
+.feedback :is(input, textarea) {
+  width: 100%;
+  padding: 8px;
+}
+.feedback [role="status"] {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  padding: 10px;
+  border-left: 3px solid var(--accent);
+}
+
 .feed-tabs {
   display: inline-flex;
   gap: 6px;
