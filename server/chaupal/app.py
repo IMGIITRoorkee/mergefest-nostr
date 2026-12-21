@@ -5,11 +5,15 @@ Run it with:
     uvicorn chaupal.app:create_app --factory --reload
 """
 
+import hmac
 import json
+import secrets
+from urllib.parse import urlencode
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 
 from . import __version__
 from .auth import pubkey_from_header
@@ -18,11 +22,26 @@ from .config import Settings
 from .events import HEX_64
 from .peer import router as peer_router
 from .relay import Relay
+from .signin import (
+    COOKIE_NAME,
+    LOGIN_COOKIE_NAME,
+    LOGIN_COOKIE_PATH,
+    SIGN_IN_SECONDS,
+    account_id,
+    challenge_for,
+    new_state,
+    new_verifier,
+    token_hash,
+)
 from .store import Store
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, *, oauth_transport: httpx.AsyncBaseTransport | None = None
+) -> FastAPI:
+    """`oauth_transport` lets tests answer the provider's requests in-process."""
     settings = settings or Settings.from_env()
+    settings.check()
     store = Store(settings.db_path)
     relay = Relay(store, settings)
 
@@ -101,9 +120,116 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Content-Disposition": f'inline; filename="{member["handle"]}.ics"'},
         )
 
+    @app.get("/api/auth/status")
+    async def auth_status(request: Request):
+        # The web app uses these to show the sign-in link, or say that this browser is signed in.
+        # It can't read the cookie itself, because the cookie is HttpOnly.
+        cookie = request.cookies.get(COOKIE_NAME)
+        return {
+            "sign_in_required": not settings.open_join and settings.oauth_enabled,
+            "signed_in": bool(cookie) and store.sign_in_waiting(token_hash(cookie)),
+        }
+
+    @app.get("/api/auth/login")
+    async def sign_in_start(request: Request):
+        if not settings.oauth_enabled:
+            raise HTTPException(404, "sign-in is not set up on this server")
+        state, verifier = new_state(), new_verifier()
+        login_cookie = secrets.token_urlsafe(32)
+        store.save_pending_sign_in(state, verifier, token_hash(login_cookie))
+        query = urlencode(
+            {
+                "response_type": "code",
+                "client_id": settings.oauth_client_id,
+                "redirect_uri": settings.oauth_redirect_uri,
+                "scope": "openid",
+                "state": state,
+                "code_challenge": challenge_for(verifier),
+                "code_challenge_method": "S256",
+            }
+        )
+        separator = "&" if "?" in settings.oauth_authorize_url else "?"
+        response = RedirectResponse(f"{settings.oauth_authorize_url}{separator}{query}", 303)
+        response.set_cookie(
+            LOGIN_COOKIE_NAME,
+            login_cookie,
+            max_age=SIGN_IN_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+            path=LOGIN_COOKIE_PATH,
+        )
+        return response
+
+    @app.get("/api/auth/callback")
+    async def sign_in_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+        if not settings.oauth_enabled:
+            raise HTTPException(404, "sign-in is not set up on this server")
+        if error or not code or not state:
+            return PlainTextResponse("Sign-in was cancelled. Try again.\n", status_code=400)
+        pending = store.peek_pending_sign_in(state)
+        if pending is None:
+            return PlainTextResponse(
+                "This sign-in has expired or was already used. Try again.\n", status_code=400
+            )
+        verifier, binding = pending
+        started_here = request.cookies.get(LOGIN_COOKIE_NAME, "")
+        if not started_here or not hmac.compare_digest(binding, token_hash(started_here)):
+            return PlainTextResponse(
+                "Open the sign-in in the same browser where you started it.\n", status_code=400
+            )
+        store.forget_pending_sign_in(state)
+
+        try:
+            async with httpx.AsyncClient(
+                transport=oauth_transport, timeout=10, headers={"User-Agent": "chaupal"}
+            ) as client:
+                token = await client.post(
+                    settings.oauth_token_url,
+                    data={
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "redirect_uri": settings.oauth_redirect_uri,
+                        "client_id": settings.oauth_client_id,
+                        "client_secret": settings.oauth_client_secret,
+                        "code_verifier": verifier,
+                    },
+                    headers={"Accept": "application/json"},
+                )
+                token.raise_for_status()
+                info = await client.get(
+                    settings.oauth_userinfo_url,
+                    headers={"Authorization": f"Bearer {token.json()['access_token']}"},
+                )
+                info.raise_for_status()
+                subject = info.json()["sub"]
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
+            return PlainTextResponse(
+                "Could not finish signing in with the institute's login. Try again later.\n",
+                status_code=502,
+            )
+        if not isinstance(subject, str) or not subject:
+            return PlainTextResponse("The login did not say who you are.\n", status_code=502)
+
+        # Only the keyed form of the id is kept, and the cookie only carries a random value.
+        cookie_value = secrets.token_urlsafe(32)
+        store.save_sign_in(token_hash(cookie_value), account_id(settings.secret, subject))
+        response = RedirectResponse(settings.web_url, status_code=303)
+        response.delete_cookie(LOGIN_COOKIE_NAME, path=LOGIN_COOKIE_PATH)
+        response.set_cookie(
+            COOKIE_NAME,
+            cookie_value,
+            max_age=SIGN_IN_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+            path="/api",
+        )
+        return response
+
     @app.post("/api/join")
     async def join(request: Request):
-        if not settings.open_join:
+        if not settings.open_join and not settings.oauth_enabled:
             return JSONResponse({"error": "joining is turned off on this server"}, 403)
 
         pubkey, problem = pubkey_from_header(
@@ -120,11 +246,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not isinstance(handle, str):
             return JSONResponse({"error": 'send a JSON body like {"handle": "meera"}'}, 400)
 
+        if settings.open_join:
+            try:
+                store.add_member(pubkey, handle.strip().lower(), check_protected=True)
+            except ValueError as error:
+                return JSONResponse({"error": str(error)}, 409)
+            return JSONResponse(store.member(pubkey), 201)
+
+        # Joining needs a sign-in. The cookie proves it, and is used up by the join.
+        cookie = request.cookies.get(COOKIE_NAME)
+        if not cookie:
+            return JSONResponse({"error": "sign in with your institute account first"}, 401)
         try:
-            store.add_member(pubkey, handle.strip().lower(), check_protected=True)
+            store.join_with_sign_in(token_hash(cookie), pubkey, handle.strip().lower())
+        except PermissionError as error:
+            return JSONResponse({"error": str(error)}, 401)
         except ValueError as error:
             return JSONResponse({"error": str(error)}, 409)
-        return JSONResponse(store.member(pubkey), 201)
+        response = JSONResponse(store.member(pubkey), 201)
+        response.delete_cookie(COOKIE_NAME, path="/api")
+        return response
 
     async def require_admin(request: Request):
         pubkey, _ = pubkey_from_header(
