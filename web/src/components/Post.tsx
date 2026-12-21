@@ -10,6 +10,8 @@ type Props = {
   children?: React.ReactNode;
   pollContent?: React.ReactNode;
   context?: string;
+  /** Like "Expires in 2 days", for a post that goes away. */
+  expiry?: string;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
@@ -41,6 +43,7 @@ export function Post({
   children,
   pollContent,
   context,
+  expiry,
   likeCount = 0,
   likedByMe = false,
   canLike = false,
@@ -108,6 +111,7 @@ export function Post({
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
           <RelativeTime createdAt={event.created_at} />
+          {expiry && <span className="post-expiry">{expiry}</span>}
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
