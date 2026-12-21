@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 
-if (location.pathname === "/benchmark") {
+if (import.meta.env.DEV && location.pathname === "/benchmark") {
   document.body.innerHTML = "<pre>Running 16,384-member proof…</pre>";
   import("./lib/feedback")
     .then((m) => m.benchmark())
