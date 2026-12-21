@@ -52,10 +52,45 @@ The server reads a few settings from environment variables, all optional:
 | `CHAUPAL_MAX_MESSAGE_BYTES` | `65536` | Bigger messages are refused |
 | `CHAUPAL_MAX_LIMIT` | `500` | The most events one filter can ask for |
 | `CHAUPAL_MAX_QUEUE` | `256` | A client with more new events than this waiting to be sent is disconnected |
+| `CHAUPAL_OAUTH_AUTHORIZE_URL`, `CHAUPAL_OAUTH_TOKEN_URL`, `CHAUPAL_OAUTH_USERINFO_URL` | empty | The institute's login provider: its authorize, token and userinfo addresses |
+| `CHAUPAL_OAUTH_CLIENT_ID`, `CHAUPAL_OAUTH_CLIENT_SECRET` | empty | The client the provider knows Chaupal as |
+| `CHAUPAL_OAUTH_REDIRECT_URI` | empty | This server's `/api/auth/callback`, exactly as registered with the provider |
+| `CHAUPAL_WEB_URL` | `/` | Where the browser goes after signing in |
+| `CHAUPAL_SECRET` | empty | Keys the institute's account ids before they're stored. Required, at least 32 characters, whenever sign-in is configured. **Set it once and never change it:** every stored id would stop matching, and everyone could link a second key. |
 | `CHAUPAL_MAX_EVENTS_PER_MINUTE` | `30` | Events one key can post in any 60 seconds. One connection gets the same, whatever keys it uses. |
 | `CHAUPAL_MAX_SUBSCRIPTIONS` | `20` | Subscriptions one connection can have open |
 | `CHAUPAL_MAX_FILTERS` | `10` | Filters one `REQ` can have |
 | `CHAUPAL_SYNC_PUBKEY` | unset | On the primary, allow this backup's 64-character hex public key to read private data and upload signed events |
+
+### Joining with the institute's account
+
+With `CHAUPAL_OPEN_JOIN=0` and all the `CHAUPAL_OAUTH_*` settings set, joining needs a sign-in first. The web app then shows "Sign in with your institute account". Each account can link one key, and each key one account. Nothing about the account is shown on the site or in the relay's data, only a keyed form of it in the database.
+
+Try it on your own computer with the fake provider, which asks you to pick one of three made-up accounts (no passwords):
+
+```sh
+# in server/, with the venv active, in a second terminal
+python -m chaupal.fake_provider      # listens on http://127.0.0.1:9000
+```
+
+Then start the server with:
+
+```sh
+export CHAUPAL_OPEN_JOIN=0
+export CHAUPAL_SECRET=$(python -c "import secrets; print(secrets.token_hex(32))")
+export CHAUPAL_OAUTH_AUTHORIZE_URL=http://127.0.0.1:9000/authorize
+export CHAUPAL_OAUTH_TOKEN_URL=http://127.0.0.1:9000/token
+export CHAUPAL_OAUTH_USERINFO_URL=http://127.0.0.1:9000/userinfo
+export CHAUPAL_OAUTH_CLIENT_ID=chaupal-dev
+export CHAUPAL_OAUTH_CLIENT_SECRET=chaupal-dev-secret
+export CHAUPAL_OAUTH_REDIRECT_URI=http://localhost:8000/api/auth/callback
+export CHAUPAL_WEB_URL=http://localhost:5173/
+uvicorn chaupal.app:create_app --factory --reload
+```
+
+The fake provider is for trying things out only. Don't run it where other people can reach it.
+
+If someone loses their key (a cleared browser, a new phone), their institute account is still linked to the old one, so joining again says "this institute account already has a key". After checking who's asking, an admin can free the account with `python -m chaupal.members unlink <handle>` (or their npub, if they're no longer a member). Then they can sign in and join with a new key. A banned key can't be unlinked: unban it first if that person should be able to join again.
 
 ### Keeping a backup relay in sync
 

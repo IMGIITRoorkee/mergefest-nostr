@@ -19,6 +19,7 @@ from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
+from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
 ID_MODERATED_KINDS = (1, POLL)
@@ -91,6 +92,30 @@ CREATE INDEX IF NOT EXISTS recent_posts_posted_at ON recent_posts (posted_at);
 CREATE TABLE IF NOT EXISTS relay_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- Institute sign-in. An institute account id is stored as an HMAC (see signin.py), never as it
+-- came from the provider, and each account links to one key, and each key to one account.
+CREATE TABLE IF NOT EXISTS linked_accounts (
+    account TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL UNIQUE,
+    linked_at INTEGER NOT NULL
+);
+
+-- A sign-in that has started: its state, and the PKCE verifier that goes with it.
+CREATE TABLE IF NOT EXISTS pending_sign_ins (
+    state TEXT PRIMARY KEY,
+    verifier TEXT NOT NULL,
+    -- Hash of the login cookie set in the same browser that started the sign-in.
+    binding TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+-- A finished sign-in waiting for its join. Only the hash of the cookie value is kept.
+CREATE TABLE IF NOT EXISTS sign_ins (
+    token_hash TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    created_at REAL NOT NULL
 );
 
 -- Banned keys: they can't join or post. Their old posts stay until someone hides them.
@@ -914,6 +939,111 @@ class Store:
             (pubkey, handle, role, int(time.time())),
         )
 
+    # ----------------------------------------------------------------- sign-in
+
+    def save_pending_sign_in(self, state: str, verifier: str, binding: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._forget_older_than("pending_sign_ins", SIGN_IN_SECONDS)
+            self.db.execute(
+                "INSERT INTO pending_sign_ins (state, verifier, binding, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (state, verifier, binding, time.time()),
+            )
+
+    def peek_pending_sign_in(self, state: str) -> tuple[str, str] | None:
+        """The PKCE verifier and browser binding for this state, if it's still pending.
+
+        Nothing is used up here, so a callback from the wrong browser doesn't spend the
+        sign-in of the person who started it. Call forget_pending_sign_in() once it's used.
+        """
+        row = self.db.execute(
+            "SELECT verifier, binding, created_at FROM pending_sign_ins WHERE state = ?", (state,)
+        ).fetchone()
+        if row is None or time.time() - row["created_at"] > SIGN_IN_SECONDS:
+            return None
+        return row["verifier"], row["binding"]
+
+    def forget_pending_sign_in(self, state: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM pending_sign_ins WHERE state = ?", (state,))
+
+    def sign_in_waiting(self, token_hash: str) -> bool:
+        """Whether a finished sign-in is waiting to be used by this browser's cookie."""
+        row = self.db.execute(
+            "SELECT created_at FROM sign_ins WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+        return row is not None and time.time() - row["created_at"] <= SIGN_IN_SECONDS
+
+    def save_sign_in(self, token_hash: str, account: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._forget_older_than("sign_ins", SIGN_IN_SECONDS)
+            self.db.execute(
+                "INSERT INTO sign_ins (token_hash, account, created_at) VALUES (?, ?, ?)",
+                (token_hash, account, time.time()),
+            )
+
+    def _forget_older_than(self, table: str, seconds: float) -> None:
+        # Only the fixed table names above reach this, never user input.
+        self.db.execute(f"DELETE FROM {table} WHERE created_at < ?", (time.time() - seconds,))
+
+    def join_with_sign_in(
+        self, token_hash: str, pubkey: str, handle: str, *, check_protected: bool = True
+    ) -> None:
+        """Join as a student, linking the institute account the cookie proves to this key.
+
+        The cookie is used up in the same transaction, so it can't be used twice, and if the
+        join fails the cookie is left as it was. Only a student's key can be linked: the key
+        of a club, bhawan or department is refused. Raises ValueError with a message for the
+        person, and PermissionError if the sign-in isn't valid.
+        """
+        check_handle(handle)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT account, created_at FROM sign_ins WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+            if row is None or time.time() - row["created_at"] > SIGN_IN_SECONDS:
+                raise PermissionError("sign in with your institute account first")
+            account = row["account"]
+
+            member = self.member(pubkey)
+            if member is not None and member["role"] != "student":
+                # A club's key is shared and handed on, so it must never be tied to one
+                # person's account. Raising here leaves the sign-in for their own key.
+                raise ValueError(f"sign in from your own account, not the {member['role']}'s")
+
+            linked = self.db.execute(
+                "SELECT pubkey FROM linked_accounts WHERE account = ?", (account,)
+            ).fetchone()
+            if linked is not None and linked["pubkey"] != pubkey:
+                raise ValueError("this institute account already has a key")
+            key_owner = self.db.execute(
+                "SELECT account FROM linked_accounts WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if key_owner is not None and key_owner["account"] != account:
+                raise ValueError("this key is already linked to another institute account")
+
+            if linked is None and key_owner is None and member is not None:
+                # A member who joined before sign-in was required. Link their account to the key
+                # they already hold, rather than making a second member with a new key.
+                self.db.execute(
+                    "INSERT INTO linked_accounts (account, pubkey, linked_at) VALUES (?, ?, ?)",
+                    (account, pubkey, int(time.time())),
+                )
+                self.db.execute("DELETE FROM sign_ins WHERE token_hash = ?", (token_hash,))
+                return
+
+            self._insert_member(pubkey, handle, "student", check_protected=check_protected)
+            if linked is None:
+                self.db.execute(
+                    "INSERT INTO linked_accounts (account, pubkey, linked_at) VALUES (?, ?, ?)",
+                    (account, pubkey, int(time.time())),
+                )
+            self.db.execute("DELETE FROM sign_ins WHERE token_hash = ?", (token_hash,))
+
     def _check_protected_handle(self, handle: str) -> None:
         rows = self.db.execute(
             "SELECT handle FROM reserved_handles UNION "
@@ -987,6 +1117,39 @@ class Store:
                 raise ValueError("that key isn't banned")
             self.db.execute("DELETE FROM banned_keys WHERE pubkey = ?", (pubkey,))
             return row["role"]
+
+    # ------------------------------------------------------------ unlinking
+
+    def unlink_handle(self, handle: str) -> None:
+        """Free the institute account linked to a member's key, by the member's handle."""
+        check_handle(handle)
+        banned = self.db.execute(
+            "SELECT pubkey FROM banned_keys WHERE handle = ?", (handle,)
+        ).fetchone()
+        if banned is not None:
+            self.unlink_key(banned["pubkey"])  # raises: a banned key stays linked
+        member = self.member_by_handle(handle)
+        if member is None:
+            raise ValueError("no member has that handle")
+        self.unlink_key(member["pubkey"])
+
+    def unlink_key(self, pubkey: str) -> None:
+        """Free the institute account linked to this key, so its owner can join with a new one.
+
+        For someone who lost their key: an admin checks who's asking, then runs this. The old
+        member and handle stay as they are. A banned key stays linked: unlinking it would let
+        the banned person join again with a new key through the same institute account.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.is_banned(pubkey):
+                raise ValueError(
+                    "that key is banned, so its institute account stays linked. "
+                    "Unban it first if this person should be able to join again."
+                )
+            cursor = self.db.execute("DELETE FROM linked_accounts WHERE pubkey = ?", (pubkey,))
+            if cursor.rowcount == 0:
+                raise ValueError("no institute account is linked to that key")
 
     def remove_member(self, handle: str) -> None:
         check_handle(handle)
