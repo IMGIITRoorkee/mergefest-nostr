@@ -30,12 +30,14 @@ import {
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
+import { hiddenNotices, type HiddenNotice } from "../lib/reports";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import {
   buildLikeEvent,
   countLikes,
   emptyFeed,
+  formatFullTime,
   newPostCount,
   newPostsLabel,
   parseProfile,
@@ -180,6 +182,41 @@ function currentTag() {
   return new URLSearchParams(window.location.search).get("tag")?.trim().toLowerCase() ?? "";
 }
 
+function ModerationNotices({ secretKey }: { secretKey: Uint8Array }) {
+  const [notices, setNotices] = useState<HiddenNotice[]>([]);
+  useEffect(() => {
+    let active = true;
+    hiddenNotices(secretKey)
+      .then((items) => {
+        if (active) setNotices(items);
+      })
+      .catch(() => {
+        // The public feed still works if this server doesn't support private notices.
+      });
+    return () => {
+      active = false;
+    };
+  }, [secretKey]);
+
+  if (!notices.length) return null;
+  return (
+    <section aria-label="Private moderation notices" className="feed">
+      {notices.map((notice) => (
+        <article className="post" key={notice.id}>
+          <div className="post-body">
+            <div className="muted">
+              Your post from {formatFullTime(notice.created_at)} · Only you
+            </div>
+            <p className="post-content">
+              Hidden by a moderator{notice.reason ? ": " + notice.reason : ""}
+            </p>
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
+
 export function Feed(props: Props) {
   const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
@@ -252,6 +289,12 @@ export function Feed(props: Props) {
             All posts
           </a>
         </div>
+      )}
+      {view === "all" && props.secretKey && !tag && (
+        <ModerationNotices
+          key={publicKeyOf(props.secretKey) + ":" + revision}
+          secretKey={props.secretKey}
+        />
       )}
       <PostList
         key={revision + ":" + tag}
