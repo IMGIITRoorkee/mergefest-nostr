@@ -973,7 +973,9 @@ function PostList({
                     canBookmark={canBookmark}
                     bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
                     onBookmark={togglePostBookmark}
-                    canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
+                    canFollow={Boolean(
+                      secretKey && onToggleFollow && viewerPubkey !== event.pubkey,
+                    )}
                     isFollowing={followSet.has(event.pubkey)}
                     onToggleFollow={onToggleFollow}
                     context={

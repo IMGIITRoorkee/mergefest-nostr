@@ -234,7 +234,7 @@ export default function App() {
                           handles={handles}
                           onRetry={retry}
                           followListEvent={followListEvent}
-                    followListLoaded={followListLoaded}
+                          followListLoaded={followListLoaded}
                           onToggleFollow={handleToggleFollow}
                         />
                       ) : (

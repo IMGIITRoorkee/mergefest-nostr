@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { finalizeEvent, generateSecretKey, getPublicKey, type Event, type Relay } from "nostr-tools";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+  type Event,
+  type Relay,
+} from "nostr-tools";
 import { followsOf } from "../src/components/FollowingFeed";
 import { FOLLOW_LIST_KIND, mergeFollowTags, publishFollowUpdate } from "../src/lib/followList";
 import { RelayPool } from "../src/lib/pool";
