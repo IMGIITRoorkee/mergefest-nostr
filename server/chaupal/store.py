@@ -13,12 +13,14 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
+from pathlib import Path
 
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
 
+COUNT_TIMEOUT_SECONDS = 0.25
 ID_MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
@@ -165,8 +167,12 @@ class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
         self.now = now or time.time
-        # Each process runs the relay in one thread, so one connection is enough. Other
+        # The feed and writes share one connection per relay process. Other
         # processes may be writing too, so wait for them instead of failing.
+        # File-backed counts can use independent read-only connections off the relay loop.
+        self.count_uri = (
+            Path(path).resolve().as_uri() + "?mode=ro" if path and path != ":memory:" else None
+        )
         self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
@@ -431,6 +437,17 @@ class Store:
     def _query_rows(
         self, db: sqlite3.Connection, filter_: dict, max_limit: int, *, ids_only: bool = False
     ) -> Iterable[sqlite3.Row]:
+        sql, params = self._filter_sql(filter_, max_limit, ids_only=ids_only)
+        return db.execute(sql, params)
+
+    def _filter_sql(
+        self, filter_: dict, max_limit: int | None = None, *, ids_only: bool = False
+    ) -> tuple[str, list]:
+        """Build a SELECT for REQ, negentropy or COUNT. Only REQ needs the event JSON."""
+        limit = filter_.get("limit")
+        if max_limit is not None:
+            limit = min(filter_.get("limit", max_limit), max_limit)
+        raw = "" if ids_only else ", raw"
         where = [
             "kind != ?",
             "id NOT IN (SELECT id FROM hidden_posts)",
@@ -444,14 +461,13 @@ class Store:
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
-                    return []
+                    return f"SELECT created_at, id{raw} FROM events WHERE 0", []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
         tags = [(k[1:], v) for k, v in filter_.items() if k.startswith("#")]
         tags.sort(key=lambda pair: len(pair[1]))
-        limit = min(filter_.get("limit", max_limit), max_limit)
-        if not limit or any(not values for _, values in tags):
-            return []
+        if limit == 0 or any(not values for _, values in tags):
+            return f"SELECT created_at, id{raw} FROM events WHERE 0", []
 
         # For an author or ID lookup, probe the tag primary key for each candidate.
         # Otherwise merge the shortest list of ordered tag ranges, deduplicating
@@ -484,20 +500,57 @@ class Store:
         predicate = " AND ".join(where)
         if lead:
             letter, values = lead
-            fields = "tagged_at, event_id" if ids_only else "tagged_at, event_id, raw"
             select = (
-                f"SELECT {fields} FROM event_tags JOIN events ON id = event_id "
+                f"SELECT tagged_at AS created_at, event_id AS id{raw} "
+                "FROM event_tags JOIN events ON events.id = event_id "
                 f"WHERE letter = ? AND value = ? AND {predicate}"
             )
             sql = " UNION ".join(select for _ in values)
-            sql += " ORDER BY tagged_at DESC, event_id LIMIT ?"
             params = [arg for value in values for arg in (letter, value, *params)]
         else:
-            fields = "created_at, id" if ids_only else "raw"
-            # Negentropy sorts the full set itself. Only a limited filter needs the newest first.
-            order = "" if ids_only and "limit" not in filter_ else " ORDER BY created_at DESC, id"
-            sql = f"SELECT {fields} FROM events WHERE {predicate}{order} LIMIT ?"
-        return db.execute(sql, [*params, limit])
+            sql = f"SELECT created_at, id{raw} FROM events WHERE {predicate}"
+        if limit is not None:
+            # Negentropy sorts the full set itself. Its scan cap only detects overflow.
+            if not ids_only or "limit" in filter_:
+                sql += " ORDER BY created_at DESC, id"
+            sql += " LIMIT ?"
+            params.append(limit)
+        return sql, params
+
+    def count(self, filters: list[dict]) -> int:
+        """Count distinct visible events without the relay's delivery cap."""
+        if not filters:
+            return 0
+        deadline = time.monotonic() + COUNT_TIMEOUT_SECONDS
+        queries = []
+        params = []
+        for filter_ in filters:
+            query, args = self._filter_sql(filter_, ids_only=True)
+            # Each explicit limit applies before combining overlapping filters.
+            queries.append(f"SELECT id FROM ({query})")
+            params.extend(args)
+        sql = "SELECT count(*) FROM (" + " UNION ".join(queries) + ")"
+
+        if self.count_uri is None:
+            # A private in-memory database cannot be opened from a second connection.
+            return self._run_count(self.db, sql, params, deadline)
+        with closing(sqlite3.connect(self.count_uri, uri=True, timeout=0)) as reader:
+            return self._run_count(reader, sql, params, deadline)
+
+    @staticmethod
+    def _run_count(db: sqlite3.Connection, sql: str, params: list, deadline: float) -> int:
+        try:
+            db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            result = db.execute(sql, params).fetchone()[0]
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            return result
+        except sqlite3.OperationalError as exc:
+            if time.monotonic() >= deadline:
+                raise TimeoutError from exc
+            raise
+        finally:
+            db.set_progress_handler(None, 0)
 
     def negentropy_items(self, filter_: dict, max_scan: int) -> list[tuple[int, bytes]]:
         items = []
