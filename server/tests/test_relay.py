@@ -348,3 +348,70 @@ def test_huge_expiration_timestamp_is_accepted(client, member_key, monkeypatch):
         send(ws, "REQ", "feed", {})
         assert receive(ws) == ["EVENT", "feed", event]
         assert receive(ws) == ["EOSE", "feed"]
+
+
+def test_failed_event_save_answers_with_ok_false_and_no_details(
+    client, member_key, store, monkeypatch, caplog
+):
+    import sqlite3
+
+    def fail_add(_event):
+        raise sqlite3.OperationalError("database is locked: /tmp/secret.db")
+
+    monkeypatch.setattr(store, "add_event", fail_add)
+    event = sign_event(member_key, 1, "quiz at 6")
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", event)
+        ok = receive(ws)
+        assert ok[:3] == ["OK", event["id"], False]
+        assert ok[3].startswith("error: ")
+        assert "database is locked" not in ok[3]
+        assert "/tmp/secret.db" not in ok[3]
+    assert "database is locked" in caplog.text
+
+
+def test_failed_req_answers_with_closed_and_keeps_other_subscriptions(
+    client, member_key, store, monkeypatch, caplog
+):
+    import sqlite3
+
+    post = sign_event(member_key, 1, "live post", created_at=1)
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "ok-sub", {})
+        assert receive(ws) == ["EOSE", "ok-sub"]
+
+        def fail_snapshot(_filters, _max_limit):
+            raise sqlite3.OperationalError("disk I/O error: /var/db")
+
+        monkeypatch.setattr(store, "snapshot", fail_snapshot)
+        send(ws, "REQ", "broken-sub", {})
+        closed = receive(ws)
+        assert closed[:2] == ["CLOSED", "broken-sub"]
+        assert closed[2].startswith("error: ")
+        assert "disk I/O error" not in closed[2]
+        assert "/var/db" not in closed[2]
+
+        # The existing subscription still receives new events.
+        send(ws, "EVENT", post)
+        assert receive(ws) == ["OK", post["id"], True, ""]
+        assert receive(ws) == ["EVENT", "ok-sub", post]
+    assert "disk I/O error" in caplog.text
+
+
+def test_failure_after_event_saved_still_answers_ok_true_once(
+    client, member_key, store, monkeypatch, caplog
+):
+    def fail_wake():
+        raise RuntimeError("wake failed")
+
+    monkeypatch.setattr(client.app.state.relay, "wake", fail_wake)
+    event = sign_event(member_key, 1, "saved before wake failed")
+    with client.websocket_connect("/") as ws:
+        send(ws, "EVENT", event)
+        assert receive(ws) == ["OK", event["id"], True, ""]
+        # Confirm no second OK or NOTICE was queued after the OK true.
+        send(ws, "REQ", "check", {"ids": [event["id"]]})
+        assert receive(ws) == ["EVENT", "check", event]
+        assert receive(ws) == ["EOSE", "check"]
+    assert store.has_event(event["id"])
+    assert "wake failed" in caplog.text
