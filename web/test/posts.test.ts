@@ -5,8 +5,10 @@ import {
   buildLikeEvent,
   countLikes,
   emptyFeed,
-  newPostCount,
+  formatFullTime,
+  formatTime,
   isLikeEvent,
+  newPostCount,
   newPostsLabel,
   parseProfile,
   receivePost,
@@ -56,6 +58,65 @@ describe("parseProfile", () => {
     expect(parseProfile(event("p", 5, "not json", 0))).toBeNull();
     expect(parseProfile(event("p", 5, "null", 0))).toBeNull();
     expect(parseProfile(event("p", 5, '{"name": 42}', 0))?.name).toBeUndefined();
+  });
+});
+
+describe("formatTime", () => {
+  // 19 Dec 2026, 12:00 UTC (midday avoids midnight boundary drift across timezones)
+  const now = Math.floor(Date.UTC(2026, 11, 19, 12, 0, 0) / 1000);
+
+  it("shows just now for under a minute and slight clock skew", () => {
+    expect(formatTime(now + 10, now)).toBe("just now");
+    expect(formatTime(now, now)).toBe("just now");
+    expect(formatTime(now - 59, now)).toBe("just now");
+  });
+
+  it("shows minutes for 1 to 59 minutes ago", () => {
+    expect(formatTime(now - 60, now)).toBe("1m");
+    expect(formatTime(now - 5 * 60, now)).toBe("5m");
+    expect(formatTime(now - 3599, now)).toBe("59m");
+  });
+
+  it("shows hours for 1 to 23 hours ago", () => {
+    expect(formatTime(now - 3600, now)).toBe("1h");
+    expect(formatTime(now - 3 * 3600, now)).toBe("3h");
+    expect(formatTime(now - 86399, now)).toBe("23h");
+  });
+
+  it("shows yesterday for 24 to under 48 hours ago", () => {
+    expect(formatTime(now - 86400, now)).toBe("yesterday");
+    expect(formatTime(now - 2 * 86400 + 1, now)).toBe("yesterday");
+  });
+
+  it("shows days for 2 to 6 days ago", () => {
+    expect(formatTime(now - 2 * 86400, now)).toBe("2d");
+    expect(formatTime(now - 6 * 86400, now)).toBe("6d");
+  });
+
+  it("shows the date for a week or older, adding the year for previous years", () => {
+    expect(formatTime(now - 7 * 86400, now)).toBe("12 Dec");
+    expect(formatTime(now - 8 * 86400, now)).toBe("11 Dec");
+
+    const lastYear = Math.floor(Date.UTC(2025, 11, 11, 12, 0, 0) / 1000);
+    expect(formatTime(lastYear, now)).toBe(
+      new Date(lastYear * 1000).toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      }),
+    );
+  });
+
+  it("keeps full date and time formatting for the tooltip", () => {
+    const eightDaysAgo = now - 8 * 86400;
+    expect(formatFullTime(eightDaysAgo)).toBe(
+      new Date(eightDaysAgo * 1000).toLocaleString("en-IN", {
+        day: "numeric",
+        month: "short",
+        hour: "numeric",
+        minute: "2-digit",
+      }),
+    );
   });
 });
 
