@@ -207,7 +207,7 @@ class Store:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
-            self.db.executescript(registrations.SCHEMA)
+            registrations.initialize(self.db)
             self._index_replacements()
             self._index_tags()
             self._backfill_expirations()

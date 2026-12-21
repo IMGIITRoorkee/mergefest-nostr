@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from .auth import pubkey_from_header
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS registrations (
+CREATE TABLE IF NOT EXISTS workshop_registrations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     workshop TEXT NOT NULL,
     member TEXT NOT NULL,
@@ -19,17 +19,28 @@ CREATE TABLE IF NOT EXISTS registrations (
     active INTEGER NOT NULL,
     UNIQUE(workshop, member)
 );
-CREATE INDEX IF NOT EXISTS queue_order ON registrations(workshop, active, seq);
+CREATE INDEX IF NOT EXISTS queue_order ON workshop_registrations(workshop, active, seq);
 CREATE TABLE IF NOT EXISTS signup_tickets (
     ticket TEXT PRIMARY KEY, member TEXT, workshop TEXT, expires INTEGER
 );
 """
 
 
+def initialize(db):
+    # Earlier workshop builds used the name now owned by feedback. Serialize
+    # the schema check and rename so two starting relays cannot migrate twice.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        columns = [row[1] for row in db.execute("PRAGMA table_info(registrations)")]
+        if columns == ["seq", "workshop", "member", "revision", "active"]:
+            db.execute("ALTER TABLE registrations RENAME TO workshop_registrations")
+    db.executescript(SCHEMA)
+
+
 def release_departed(db):
     """Run after a removal, ban, or complete roster replacement, before commit."""
     db.execute(
-        "UPDATE registrations SET active=0, revision=revision+1 "
+        "UPDATE workshop_registrations SET active=0, revision=revision+1 "
         "WHERE active=1 AND member NOT IN (SELECT pubkey FROM members)"
     )
     db.execute("DELETE FROM signup_tickets WHERE member NOT IN (SELECT pubkey FROM members)")
@@ -91,7 +102,7 @@ def registration(store, member, workshop, action="status", revision=None):
             raise HTTPException(404, "Sign-ups unavailable")
         pair = (workshop, member)
         row = db.execute(
-            "SELECT * FROM registrations WHERE workshop=? AND member=?", pair
+            "SELECT * FROM workshop_registrations WHERE workshop=? AND member=?", pair
         ).fetchone()
         current = row["revision"] if row else 0
         active = bool(row and row["active"])
@@ -106,13 +117,13 @@ def registration(store, member, workshop, action="status", revision=None):
                 if joining:
                     # Replacing a cancelled row allocates a fresh sequence at the tail.
                     db.execute(
-                        "INSERT OR REPLACE INTO registrations "
+                        "INSERT OR REPLACE INTO workshop_registrations "
                         "(workshop,member,revision,active) VALUES(?,?,?,1)",
                         (*pair, current),
                     )
                 else:
                     db.execute(
-                        "UPDATE registrations SET active=0, revision=? "
+                        "UPDATE workshop_registrations SET active=0, revision=? "
                         "WHERE workshop=? AND member=?",
                         (current, *pair),
                     )
@@ -120,9 +131,9 @@ def registration(store, member, workshop, action="status", revision=None):
         # in the same commit, even if no clients are connected.
         rank, total = db.execute(
             """
-            SELECT count(CASE WHEN seq <= (SELECT seq FROM registrations
+            SELECT count(CASE WHEN seq <= (SELECT seq FROM workshop_registrations
                 WHERE workshop=? AND member=? AND active=1) THEN 1 END), count(*)
-            FROM registrations WHERE workshop=? AND active=1
+            FROM workshop_registrations WHERE workshop=? AND active=1
         """,
             (*pair, workshop),
         ).fetchone()

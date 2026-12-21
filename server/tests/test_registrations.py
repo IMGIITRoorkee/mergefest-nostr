@@ -51,6 +51,30 @@ def signed(secret, address, action="status", revision=0):
     return dict(content=body, headers={"Authorization": "Nostr " + token})
 
 
+def test_legacy_workshop_queue_survives_feedback_setup(settings, new_key):
+    from chaupal.app import create_app
+
+    with closing(Store(settings.db_path)) as store:
+        club, first, second = [new_key() for _ in range(3)]
+        author = public_key(club)
+        address = f"31923:{author}:lab"
+        store.add_member(author, "makers", "club")
+        store.add_event(event(club, "1", 0))
+        for key, name in [(first, "tara"), (second, "mira")]:
+            store.add_member(public_key(key), name)
+            registration(store, public_key(key), address, "join", 0)
+        store.db.execute("ALTER TABLE workshop_registrations RENAME TO registrations")
+
+    with closing(create_app(settings).state.store) as store:
+        assert registration(store, public_key(first), address)["seated"]
+        assert registration(store, public_key(second), address)["position"] == 1
+        store.db.execute("SELECT pubkey, commitment, event FROM registrations")
+
+    with closing(Store(settings.db_path)) as store:
+        assert registration(store, public_key(second), address)["revision"] == 1
+        store.db.execute("SELECT pubkey, commitment, event FROM registrations")
+
+
 def test_last_seat_across_connections(workshop, settings):
     _, users, address = workshop
     start = Barrier(2, timeout=10)
