@@ -346,7 +346,7 @@ button.like-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 12px;
+  padding: 4px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--card);
@@ -630,6 +630,12 @@ button.link.report {
   padding: 6px 0;
 }
 
+.feed-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
 .relay-status {
   /* Its own line under the like and reply buttons. */
   flex-basis: 100%;
@@ -709,6 +715,35 @@ button.link.report {
   display: flex;
   gap: 6px;
   margin-bottom: 12px;
+}
+
+button.bookmark-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+button.bookmark-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.bookmark-button.bookmarked {
+  border-color: var(--accent);
+  background: rgba(181, 83, 42, 0.12);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.bookmark-icon {
+  font-size: 1rem;
+  line-height: 1;
 }
 
 .post-via {

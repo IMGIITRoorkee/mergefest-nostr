@@ -49,7 +49,7 @@ describe("FollowingFeed", () => {
     FakeRelay.all = [our];
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
-    render(
+    const { unmount } = render(
       <FollowingFeed
         pool={pool}
         ourUrl={OUR}
@@ -58,19 +58,32 @@ describe("FollowingFeed", () => {
         trusted={[OUR, B, C]}
         onAllow={() => {}}
         handles={new Map()}
+        followListEvent={null}
+        followListLoaded={false}
       />,
     );
     await flush();
     expect(screen.getByText("Loading who you follow…")).toBeInTheDocument();
 
-    // My follow list is on our relay.
-    send(our, 3, [
-      event(ME, 3, [
-        ["p", RIYA],
-        ["p", KABIR],
-        ["p", "not a key"],
-      ]),
-    ]);
+    unmount();
+    const { rerender } = render(
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR, B, C]}
+        onAllow={() => {}}
+        handles={new Map()}
+        followListEvent={event(ME, 3, [
+          ["p", RIYA],
+          ["p", KABIR],
+          ["p", "not a key"],
+        ])}
+        followListLoaded={true}
+      />,
+    );
+    void rerender;
     await flush();
     expect(sub(our, 10002).filters[0].authors).toEqual([RIYA, KABIR]);
 
@@ -125,15 +138,12 @@ describe("FollowingFeed", () => {
         trusted={[OUR, B, C]}
         onAllow={() => {}}
         handles={new Map()}
+        followListEvent={event(ME, 3, [
+          ["p", RIYA],
+          ["p", KABIR],
+        ])}
       />,
     );
-    await flush();
-    send(our, 3, [
-      event(ME, 3, [
-        ["p", RIYA],
-        ["p", KABIR],
-      ]),
-    ]);
     await flush();
     send(our, 10002, [event(RIYA, 10002, [["r", B]]), event(KABIR, 10002, [["r", C]])]);
     await flush();
@@ -158,10 +168,9 @@ describe("FollowingFeed", () => {
         trusted={[OUR, B, C]}
         onAllow={() => {}}
         handles={new Map()}
+        followListEvent={null}
       />,
     );
-    await flush();
-    send(our, 3, []);
     expect(screen.getByText(/You don't follow anyone yet/)).toBeInTheDocument();
     vi.useRealTimers();
   });
@@ -172,6 +181,7 @@ describe("FollowingFeed", () => {
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
     const allowed: string[] = [];
+    const followEvent = event(ME, 3, [["p", RIYA]]);
     const feed = () => (
       <FollowingFeed
         pool={pool}
@@ -181,11 +191,10 @@ describe("FollowingFeed", () => {
         trusted={[OUR, ...allowed]}
         onAllow={(url) => allowed.push(url)}
         handles={new Map()}
+        followListEvent={followEvent}
       />
     );
     const { rerender } = render(feed());
-    await flush();
-    send(our, 3, [event(ME, 3, [["p", RIYA]])]);
     await flush();
     send(our, 10002, [
       event(RIYA, 10002, [
@@ -233,8 +242,6 @@ describe("FollowingFeed", () => {
         onToggleFollow={onToggleFollow}
       />,
     );
-    await flush();
-    send(our, 3, [initialList]);
     await flush();
     send(our, 10002, []);
     await flush();

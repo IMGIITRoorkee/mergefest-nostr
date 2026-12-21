@@ -52,6 +52,34 @@ class Settings:
     admins: frozenset[str] = frozenset()
     sync_pubkey: str = ""
 
+    # Sign-in with the institute's account (OAuth2 with PKCE). Used only when open_join is off.
+    # All of these must be set for it to work; see CONTRIBUTING.md.
+    oauth_authorize_url: str = ""
+    oauth_token_url: str = ""
+    oauth_userinfo_url: str = ""
+    oauth_client_id: str = ""
+    oauth_client_secret: str = ""
+    # Where the provider sends people back to: this server's /api/auth/callback.
+    oauth_redirect_uri: str = ""
+    # Where the browser goes after signing in, normally the web app.
+    web_url: str = "/"
+    # Keys the institute account ids before they're stored, so the database alone can't
+    # match them back to people. It must never change: every stored id would stop matching.
+    secret: str = ""
+
+    @property
+    def oauth_enabled(self) -> bool:
+        return all(
+            [
+                self.oauth_authorize_url,
+                self.oauth_token_url,
+                self.oauth_userinfo_url,
+                self.oauth_client_id,
+                self.oauth_client_secret,
+                self.oauth_redirect_uri,
+            ]
+        )
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
@@ -69,9 +97,26 @@ class Settings:
             max_limit=_positive_int("CHAUPAL_MAX_LIMIT", cls.max_limit),
             max_future_seconds=_positive_int("CHAUPAL_MAX_FUTURE_SECONDS", cls.max_future_seconds),
             max_queue=_positive_int("CHAUPAL_MAX_QUEUE", cls.max_queue),
+            oauth_authorize_url=os.environ.get("CHAUPAL_OAUTH_AUTHORIZE_URL", ""),
+            oauth_token_url=os.environ.get("CHAUPAL_OAUTH_TOKEN_URL", ""),
+            oauth_userinfo_url=os.environ.get("CHAUPAL_OAUTH_USERINFO_URL", ""),
+            oauth_client_id=os.environ.get("CHAUPAL_OAUTH_CLIENT_ID", ""),
+            oauth_client_secret=os.environ.get("CHAUPAL_OAUTH_CLIENT_SECRET", ""),
+            oauth_redirect_uri=os.environ.get("CHAUPAL_OAUTH_REDIRECT_URI", ""),
+            web_url=os.environ.get("CHAUPAL_WEB_URL", cls.web_url),
+            secret=os.environ.get("CHAUPAL_SECRET", ""),
             max_events_per_minute=_positive_int(
                 "CHAUPAL_MAX_EVENTS_PER_MINUTE", cls.max_events_per_minute
             ),
             max_subscriptions=_positive_int("CHAUPAL_MAX_SUBSCRIPTIONS", cls.max_subscriptions),
             max_filters=_positive_int("CHAUPAL_MAX_FILTERS", cls.max_filters),
         )
+
+    def check(self) -> None:
+        """Refuse settings that would let sign-in run unsafely."""
+        if self.oauth_enabled and len(self.secret) < 32:
+            raise SystemExit(
+                "CHAUPAL_SECRET must be set to at least 32 characters when sign-in is configured. "
+                'Generate one with: python -c "import secrets; print(secrets.token_hex(32))". '
+                "Keep it: changing it makes every linked account look new."
+            )

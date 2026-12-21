@@ -63,6 +63,7 @@ export default function App() {
   const { resend } = myRelays;
   const {
     event: followListEvent,
+    loaded: followListLoaded,
     follows,
     setFollow,
   } = useFollowList(pool, OUR_URL, myReadRelays, myWriteRelays, pubkey);
@@ -233,6 +234,7 @@ export default function App() {
                           handles={handles}
                           onRetry={retry}
                           followListEvent={followListEvent}
+                    followListLoaded={followListLoaded}
                           onToggleFollow={handleToggleFollow}
                         />
                       ) : (
