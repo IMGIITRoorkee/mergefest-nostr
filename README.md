@@ -104,6 +104,8 @@ uvicorn chaupal.app:create_app --factory --workers 4
 
 They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
 
+From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
+
 ## Monitoring the relay
 
 `GET /metrics` is off by default (404). Set `CHAUPAL_METRICS_TOKEN` to a private random
@@ -141,4 +143,4 @@ Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBU
 
 ## License
 
-MIT
+The `/feedback` page uses GPL-3.0 libraries (snarkjs and its dependencies). The rest of the app remains MIT-licensed.
