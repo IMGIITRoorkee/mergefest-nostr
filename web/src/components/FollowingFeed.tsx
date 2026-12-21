@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Event } from "nostr-tools";
+import { expiresAt, expiryLabel, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
 import { useOutboxFeed } from "../lib/outbox";
 import type { RelayPool } from "../lib/pool";
@@ -64,12 +65,20 @@ export function FollowingFeed(props: Props) {
   }, [pool, pubkey, lookInKey]);
   const follows = useMemo(() => followsOf(followList), [followList]);
 
-  const { items, profiles, seenOn, loaded, untrusted } = useOutboxFeed(follows, {
+  const {
+    items: all,
+    profiles,
+    seenOn,
+    loaded,
+    untrusted,
+  } = useOutboxFeed(follows, {
     pool,
     ourUrl,
     lookIn,
     trusted,
   });
+  const now = useExpiryClock(all);
+  const items = all.filter((event) => !isExpired(event, now));
   const [notNow, setNotNow] = useState<string[]>([]);
   const asks = [...untrusted].filter(([url]) => !notNow.includes(url));
 
@@ -107,10 +116,12 @@ export function FollowingFeed(props: Props) {
             const relays = seenOn[event.id] ?? [];
             // Posts not on our relay haven't been through our moderation: say where they're from.
             const elsewhere = relays.length > 0 && !relays.some((url) => pool.isMain(url));
+            const expiry = expiresAt(event);
             return (
               <Post
                 key={event.id}
                 event={event}
+                expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
               >
