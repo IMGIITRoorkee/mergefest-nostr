@@ -103,6 +103,9 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <h1>Chaupal</h1>
+          <a href="/feedback" rel="noreferrer">
+            Feedback
+          </a>
           <ConnectionStatus status={status} />
         </div>
         {pubkey && (
