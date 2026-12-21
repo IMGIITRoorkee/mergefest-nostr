@@ -52,7 +52,7 @@ export function Admin({ secretKey, handles, children }: Props) {
     };
   }, [secretKey]);
 
-  async function update(item?: Summary) {
+  async function update(item?: Summary, reason?: string) {
     setBusy(true);
     setError("");
     let failed = "";
@@ -64,7 +64,7 @@ export function Admin({ secretKey, handles, children }: Props) {
         const path = item.address
           ? `slots/${action}?address=${encodeURIComponent(item.address)}`
           : `posts/${item.post.id}/${action}`;
-        const response = await adminRequest(secretKey, path, "POST");
+        const response = await adminRequest(secretKey, path, "POST", reason);
         if (!response.ok) {
           failed =
             "This changed since the list loaded. The list is refreshed, so you can try again.";
@@ -120,7 +120,14 @@ export function Admin({ secretKey, handles, children }: Props) {
       <div className="feed">
         {reports.map((item) => {
           const actions = (
-            <div className="report-actions">
+            <form
+              className="report-actions"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const reason = new FormData(event.currentTarget).get("reason");
+                void update(item, typeof reason === "string" ? reason.trim() : undefined);
+              }}
+            >
               <strong>
                 {item.reporter_count} {item.reporter_count === 1 ? "reporter" : "reporters"}
               </strong>
@@ -130,13 +137,19 @@ export function Admin({ secretKey, handles, children }: Props) {
                   .join(", ")}
               </span>
               <span className="muted">{item.hidden ? "Hidden" : "Visible"}</span>
-              <button disabled={busy} onClick={() => update(item)}>
+              {!item.hidden && !item.address && (
+                <label>
+                  Reason for the author (optional)
+                  <input name="reason" maxLength={280} disabled={busy} />
+                </label>
+              )}
+              <button type="submit" disabled={busy}>
                 {item.hidden ? "Unhide" : "Hide"}
               </button>
-              <button disabled={busy} onClick={() => banAuthor(item.post.pubkey)}>
+              <button type="button" disabled={busy} onClick={() => banAuthor(item.post.pubkey)}>
                 Ban author
               </button>
-            </div>
+            </form>
           );
           const handle = handles.get(item.post.pubkey);
           if (item.post.kind === 0) {

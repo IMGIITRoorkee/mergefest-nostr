@@ -71,6 +71,11 @@ def main() -> int:
         "ban", help="ban a member's key: it's removed, and can't join or post again"
     ).add_argument("handle")
     commands.add_parser("unban", help="let a banned key join again").add_argument("handle")
+    commands.add_parser(
+        "unlink",
+        help="free the institute account linked to a member's key, for someone who lost their "
+        "key (check who's asking first). Refused for a banned key.",
+    ).add_argument("member", help="the member's handle, or their npub or 64 hex characters")
     commands.add_parser("reserve", help="protect a handle from signup").add_argument("handle")
     commands.add_parser("list", help="show members and reservations")
     args = parser.parse_args()
@@ -94,6 +99,16 @@ def main() -> int:
                         f"They were a {role} before the ban. An admin has to add them again "
                         f"with --role {role}, using their public key from `members list`."
                     )
+            elif args.command == "unlink":
+                # A key also works, for someone whose member row is gone (e.g. banned, unbanned).
+                if args.member.startswith("npub1") or len(args.member) == 64:
+                    store.unlink_key(_public_key(args.member))
+                else:
+                    store.unlink_handle(args.member)
+                print(
+                    f"Unlinked {args.member}. They can sign in with their institute account "
+                    "and join again with a new key."
+                )
             elif args.command == "reserve":
                 store.reserve_handle(args.handle)
                 print(f"Reserved {args.handle}.")

@@ -286,3 +286,57 @@ def test_visibility_updates_only_reach_web_feeds(client, settings, store, member
         assert session.post(path, headers={"Authorization": token}).status_code == 200
         ws.send_json(["REQ", "ordinary", {"limit": 0}])
         assert ws.receive_json() == ["EOSE", "ordinary"]
+
+
+@pytest.mark.parametrize("kind", [1, 1068])
+def test_private_hide_notice(client, store, settings, new_key, member_key, kind):
+    admin = new_key()
+    settings.admins = {public_key(admin)}
+    other = new_key()
+    store.add_member(public_key(other), "dev")
+    post = sign_event(member_key, kind, "Example")
+    store.add_event(post)
+    path = f"/api/admin/posts/{post['id']}/"
+    notices = "/api/me/hidden-posts"
+
+    def headers(key, url, method="GET"):
+        return {"Authorization": auth_header(key, "http://testserver" + url, method)}
+
+    def hide(body=None):
+        return client.post(path + "hide", headers=headers(admin, path + "hide", "POST"), json=body)
+
+    def mine():
+        response = client.get(notices, headers=headers(member_key, notices))
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        return response.json()
+
+    assert hide({"reason": "x" * 281}).status_code == 422
+    assert mine() == []
+    assert hide({"reason": "  Off topic  "}).status_code == 200
+    assert hide().status_code == 200
+    expected = {"id": post["id"], "created_at": post["created_at"], "reason": "Off topic"}
+    assert mine() == [expected]
+    assert "Off topic" not in json.dumps(store.backup_snapshot())
+    assert client.get(notices).status_code == 401
+    for key in [other, admin]:
+        assert client.get(notices, headers=headers(key, notices)).json() == []
+    assert store.query([{"ids": [post["id"]]}], 1) == []
+
+    for body in [None, {"reason": "   "}]:
+        assert client.post(
+            path + "unhide", headers=headers(admin, path + "unhide", "POST")
+        ).is_success
+        assert mine() == []
+        assert hide(body).is_success
+        assert mine() == [{**expected, "reason": None}]
+
+
+def test_hide_notice_expires_with_the_post(store, member_key):
+    end = int(time.time()) + 3600
+    post = sign_event(member_key, 1, "Example", [["expiration", str(end)]])
+    store.add_event(post)
+    store.set_hidden(post["id"], True, "Duplicate")
+    assert store.hidden_notices(post["pubkey"])
+    store.now = lambda: end
+    assert store.hidden_notices(post["pubkey"]) == []

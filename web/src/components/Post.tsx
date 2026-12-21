@@ -11,6 +11,8 @@ type Props = {
   children?: React.ReactNode;
   pollContent?: React.ReactNode;
   context?: string;
+  /** Like "Expires in 2 days", for a post that goes away. */
+  expiry?: string;
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
@@ -18,6 +20,9 @@ type Props = {
   likedByMe?: boolean;
   canLike?: boolean;
   onLike?: (post: Event) => Promise<void> | void;
+  bookmarkedByMe?: boolean;
+  canBookmark?: boolean;
+  onBookmark?: (post: Event) => Promise<void> | void;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -39,14 +44,20 @@ export function Post({
   children,
   pollContent,
   context,
+  expiry,
   likeCount = 0,
   likedByMe = false,
   canLike = false,
   onLike,
+  bookmarkedByMe = false,
+  canBookmark = false,
+  onBookmark,
 }: Props) {
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
   const [printing, setPrinting] = useState(false);
+  const [bookmarking, setBookmarking] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState("");
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const picture = validHttpsUrl(profile?.picture);
@@ -63,6 +74,19 @@ export function Post({
       setLikeError(err instanceof Error ? err.message : String(err));
     } finally {
       setLiking(false);
+    }
+  }
+
+  async function handleBookmark() {
+    if (!canBookmark || bookmarking || !onBookmark) return;
+    setBookmarking(true);
+    setBookmarkError("");
+    try {
+      await onBookmark(event);
+    } catch (err) {
+      setBookmarkError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBookmarking(false);
     }
   }
 
@@ -89,6 +113,7 @@ export function Post({
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
           <RelativeTime createdAt={event.created_at} />
+          {expiry && <span className="post-expiry">{expiry}</span>}
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
@@ -114,8 +139,24 @@ export function Post({
               Print
             </button>
           )}
+          {canBookmark && (
+            <button
+              type="button"
+              className={`bookmark-button${bookmarkedByMe ? " bookmarked" : ""}`}
+              aria-label={bookmarkedByMe ? "Remove bookmark" : "Bookmark"}
+              title={bookmarkedByMe ? "Remove bookmark" : "Bookmark"}
+              aria-pressed={bookmarkedByMe}
+              disabled={bookmarking}
+              onClick={handleBookmark}
+            >
+              <span className="bookmark-icon" aria-hidden="true">
+                {bookmarkedByMe ? "★" : "☆"}
+              </span>
+            </button>
+          )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
+          {bookmarkError && <span className="error">{bookmarkError}</span>}
         </footer>
       </div>
       {printing && (

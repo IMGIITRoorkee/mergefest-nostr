@@ -1,7 +1,8 @@
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { finalizeEvent, type Relay } from "nostr-tools";
+import { canHostEvents, fetchHandles, fetchRoles, type Handles, type Roles } from "../lib/handles";
 import { join } from "../lib/join";
-import { decryptSecretKey, newSecretKey, parseSecretKey } from "../lib/keys";
+import { decryptSecretKey, newSecretKey, parseSecretKey, publicKeyOf } from "../lib/keys";
 
 type Props = {
   relay: Relay | null;
@@ -18,6 +19,28 @@ export function Join({ relay, onReady }: Props) {
   const [backupFileName, setBackupFileName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // null until the server has said whether joining needs a sign-in with the institute account,
+  // and whether this browser already has one waiting.
+  const [sign, setSign] = useState<{ required: boolean; signedIn: boolean } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/status")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((status) => {
+        if (active)
+          setSign({
+            required: Boolean(status?.sign_in_required),
+            signedIn: Boolean(status?.signed_in),
+          });
+      })
+      .catch(() => {
+        if (active) setSign({ required: false, signedIn: false });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function switchMode(next: "new" | "existing" | "restore") {
     setMode(next);
@@ -54,13 +77,72 @@ export function Join({ relay, onReady }: Props) {
     }
   }
 
-  function submitExistingKey(e: FormEvent) {
+  // Signed in with the institute account: a student's key is joined (or linked, if it's
+  // already a member), so the account is tied to it. Otherwise it's only used on this browser.
+  const linking = Boolean(sign?.required && sign.signedIn);
+
+  // Who is a member already and as what, to tell what a pasted key needs. If these can't be
+  // fetched, the handle is asked for and the key is sent to the server, which ignores the
+  // handle for a member and refuses a club's key.
+  const [members, setMembers] = useState<Handles | null>(null);
+  const [roles, setRoles] = useState<Roles | null>(null);
+  useEffect(() => {
+    if (!linking) return;
+    let active = true;
+    fetchHandles()
+      .then((handles) => {
+        if (active) setMembers(handles);
+      })
+      .catch(() => {});
+    fetchRoles()
+      .then((fresh) => {
+        if (active) setRoles(fresh);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [linking]);
+
+  const pastedPubkey = useMemo(() => {
+    try {
+      return publicKeyOf(parseSecretKey(pasted));
+    } catch {
+      return null;
+    }
+  }, [pasted]);
+
+  // The handle the pasted key already has here. The server keeps it when it links the
+  // account to the key, so there's no handle to pick.
+  const memberHandle = (pastedPubkey && members?.get(pastedPubkey)) || null;
+  // The key of a club, bhawan or department is shared and handed on, so a personal account
+  // is never linked to it. It's only used on this browser, and the sign-in stays for the
+  // person's own key.
+  const sharedRole = pastedPubkey ? roles?.get(pastedPubkey) : undefined;
+  const sharedKey = canHostEvents(sharedRole);
+
+  async function submitExistingKey(e: FormEvent) {
     e.preventDefault();
     setError("");
+    let secretKey: Uint8Array;
     try {
-      onReady(parseSecretKey(pasted));
+      secretKey = parseSecretKey(pasted);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    if (!linking || sharedKey) {
+      onReady(secretKey);
+      return;
+    }
+    setBusy(true);
+    try {
+      await join(memberHandle ?? handle.trim().toLowerCase(), secretKey);
+      onReady(secretKey);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -91,8 +173,23 @@ export function Join({ relay, onReady }: Props) {
     }
   }
 
+  const needsHandle = linking && !sharedKey && !memberHandle;
+
   return (
     <section className="join">
+      {sign?.required && !sign.signedIn && (
+        <p>
+          <a className="button" href="/api/auth/login">
+            Sign in with your institute account
+          </a>{" "}
+          <span className="muted">First, then come back here to join.</span>
+        </p>
+      )}
+      {sign?.required && sign.signedIn && (
+        <p className="muted">
+          You're signed in with your institute account. Pick a handle to join.
+        </p>
+      )}
       {mode === "new" ? (
         <form key="new" onSubmit={joinWithNewKey}>
           <h2>Join Chaupal</h2>
@@ -135,9 +232,38 @@ export function Join({ relay, onReady }: Props) {
               required
             />
           </label>
+          {linking && sharedKey && (
+            <p className="muted">
+              This is the key of a {sharedRole}
+              {memberHandle ? ` (${memberHandle})` : ""}. It will be used on this browser, and your
+              institute account won't be linked to it. Your sign-in is kept for joining with your
+              own key.
+            </p>
+          )}
+          {linking && !sharedKey && memberHandle && (
+            <p className="muted">
+              This key has already joined as {memberHandle}. Your institute account will be linked
+              to it.
+            </p>
+          )}
+          {needsHandle && (
+            <label>
+              Handle
+              <input
+                value={handle}
+                onChange={(e) => setHandle(e.target.value)}
+                placeholder="meera"
+                autoComplete="off"
+                required
+              />
+            </label>
+          )}
           {error && <p className="error">{error}</p>}
-          <button type="submit" disabled={!pasted.trim()}>
-            Use this key
+          <button
+            type="submit"
+            disabled={busy || !pasted.trim() || (needsHandle && !handle.trim())}
+          >
+            {busy ? "Linking…" : "Use this key"}
           </button>
           <button type="button" className="link" onClick={() => switchMode("new")}>
             Make a new key instead

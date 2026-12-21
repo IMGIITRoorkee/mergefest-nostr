@@ -42,13 +42,32 @@ export type Summary = {
   address?: string;
 };
 
-export async function adminRequest(key: Uint8Array, path: string, method = "GET") {
-  const url = new URL("/api/admin/" + path, window.location.origin).href;
+export function adminRequest(key: Uint8Array, path: string, method = "GET", reason?: string) {
+  return signedRequest(key, "/api/admin/" + path, method, reason);
+}
+
+export type HiddenNotice = { id: string; created_at: number; reason: string | null };
+
+export async function hiddenNotices(key: Uint8Array): Promise<HiddenNotice[]> {
+  const response = await signedRequest(key, "/api/me/hidden-posts", "GET");
+  if (!response.ok) throw new Error("Could not load moderation notices");
+  const notices = await response.json();
+  return Array.isArray(notices) ? notices : [];
+}
+
+async function signedRequest(key: Uint8Array, path: string, method: string, reason?: string) {
+  const url = new URL(path, window.location.origin).href;
   const authorization = await nip98.getToken(
     url,
     method,
     (event) => finalizeEvent(event, key),
     true,
   );
-  return fetch(url, { method, headers: { Authorization: authorization } });
+  const headers = { Authorization: authorization };
+  if (!reason) return fetch(url, { method, headers });
+  return fetch(url, {
+    method,
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
 }
