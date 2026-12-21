@@ -1,3 +1,4 @@
+import { registerServiceWorker } from './lib/registerServiceWorker';
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
@@ -14,6 +15,7 @@ if (import.meta.env.DEV && location.pathname === "/benchmark") {
     createRoot(document.getElementById("root")!).render(<Feedback />),
   );
 } else
+  registerServiceWorker();
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <App />
