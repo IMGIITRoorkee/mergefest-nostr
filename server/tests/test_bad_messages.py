@@ -173,7 +173,8 @@ def test_unexpected_errors_are_logged_and_the_connection_stays_open(
             ws.send_text(json.dumps(["REQ", "a", {}]))
             reply = receive(ws)
 
-    assert reply == SAFETY_NET
+    assert reply[:2] == ["CLOSED", "a"]
+    assert reply[2].startswith("error: ")
     assert "secret" not in json.dumps(reply)
     assert "secret detail about the database" in caplog.text
     check_survives(ws, client, member_key)

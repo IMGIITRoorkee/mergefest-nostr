@@ -469,3 +469,19 @@ it("removes notices when switching authors or signing out", async () => {
   rerender(<Feed {...props} />);
   expect(notices).toHaveBeenCalledTimes(2);
 });
+
+it("shows private moderation notices on All posts but not Bookmarks", async () => {
+  const { relay } = connectedRelay();
+  vi.stubGlobal("fetch", async (path: string) =>
+    String(path).endsWith("/api/me/hidden-posts")
+      ? Response.json([{ id: post.id, created_at: 1, reason: "Off topic" }])
+      : Response.json({}),
+  );
+  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  const notice = "Hidden by a moderator: Off topic";
+  expect(await screen.findByText(notice)).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+  expect(screen.queryByText(notice)).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
+  expect(await screen.findByText(notice)).toBeVisible();
+});
