@@ -95,7 +95,23 @@ export function fetchLatestFollowList(
       resolve({ event: best, responded });
     };
     const timer = setTimeout(finish, timeoutMs);
+    const connectedUrls = new Set<string>();
+    const settledUrls = new Set<string>();
+    const settleUrl = (url: string) => {
+      if (settledUrls.has(url)) return;
+      settledUrls.add(url);
+      remaining -= 1;
+      if (remaining <= 0) finish();
+    };
     for (const url of uniqueUrls) {
+      void pool
+        .connect(url)
+        .then(() => {
+          connectedUrls.add(url);
+        })
+        .catch(() => {
+          settleUrl(url);
+        });
       const sub = pool.subscribe(url, [{ kinds: [FOLLOW_LIST_KIND], authors: [pubkey] }], {
         onevent: (incoming) => {
           if (incoming.kind === FOLLOW_LIST_KIND && incoming.pubkey === pubkey) {
@@ -104,9 +120,10 @@ export function fetchLatestFollowList(
           }
         },
         oneose: () => {
-          responded = true;
-          remaining -= 1;
-          if (remaining <= 0) finish();
+          if (connectedUrls.has(url)) {
+            responded = true;
+          }
+          settleUrl(url);
         },
       });
       subs.push(sub);

@@ -142,4 +142,34 @@ describe("followList (NIP-02)", () => {
     expect(followsOf(secondList)).toEqual([ALICE, BOB]);
     expect(secondList.created_at).toBe(firstList.created_at + 1);
   });
+  it("does not count EOSE from a relay that failed to connect even when a write relay is up", async () => {
+    const sk = generateSecretKey();
+    const pk = getPublicKey(sk);
+    const writeUrl = "wss://write.example/";
+    const writeRelay = new FakeRelay(writeUrl);
+    writeRelay.succeed();
+    const pool = new RelayPool({
+      makeRelay: (url) => {
+        if (url === writeUrl) return writeRelay as unknown as Relay;
+        throw new Error("connection refused");
+      },
+    });
+    // Our relay is down (mainRelay = null -> pool.connect(OUR) rejects, and pool.subscribe calls oneose).
+    pool.setMain(OUR, null);
+
+    await expect(
+      publishFollowUpdate({
+        pool,
+        readUrls: [OUR],
+        writeUrls: [OUR, writeUrl],
+        pubkey: pk,
+        secretKey: sk,
+        localEvent: null,
+        targetPubkey: ALICE,
+        follow: true,
+      }),
+    ).rejects.toThrow(/Could not reach any relay/i);
+
+    expect(writeRelay.published).toHaveLength(0);
+  });
 });
