@@ -485,3 +485,73 @@ it("shows private moderation notices on All posts but not Bookmarks", async () =
   fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
   expect(await screen.findByText(notice)).toBeVisible();
 });
+
+it("keeps a reply and its expiry when a different post is hidden", () => {
+  const { relay, subscribe } = connectedRelay();
+  const key = newSecretKey();
+  const feed = (secretKey: Uint8Array) => (
+    <Feed relay={relay} handles={new Map()} secretKey={secretKey} />
+  );
+  const { rerender } = render(feed(key));
+  const other = finalizeEvent(
+    { kind: 1, content: "Unrelated", tags: [], created_at: 2 },
+    newSecretKey(),
+  );
+  function subscription() {
+    return [...subscribe.mock.results]
+      .reverse()
+      .find((r) => r.value.id.startsWith("chaupal-feed:"))!.value;
+  }
+  function load(version: string, events: (typeof post)[]) {
+    const sub = subscription();
+    act(() => {
+      sub.oncustom(["VISIBILITY", sub.id, version]);
+      for (const event of events) sub.onevent(event);
+      sub.oneose();
+    });
+  }
+  function refresh(version: string) {
+    const sub = subscription();
+    act(() => sub.oncustom(["VISIBILITY", sub.id, version]));
+    expect(screen.queryByText("Unrelated")).toBeNull();
+    load(version, [post]);
+  }
+  load("a", [other, post]);
+  fireEvent.click(screen.getAllByText("Reply")[1]);
+  fireEvent.change(screen.getByLabelText("New reply"), { target: { value: "See you there!" } });
+  fireEvent.change(screen.getByLabelText("Remove after"), { target: { value: "1d" } });
+  refresh("b");
+  expect(screen.getByLabelText("New reply")).toHaveValue("See you there!");
+  expect(screen.getByLabelText("Remove after")).toHaveValue("1d");
+  fireEvent.click(screen.getByText("Cancel"));
+  refresh("c");
+  expect(screen.queryByLabelText("New reply")).toBeNull();
+  fireEvent.click(screen.getByText("Reply"));
+  expect(screen.getByLabelText("New reply")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("New reply"), { target: { value: "Private draft" } });
+  rerender(feed(newSecretKey()));
+  load("c", [post]);
+  expect(screen.queryByLabelText("New reply")).toBeNull();
+  fireEvent.click(screen.getByText("Reply"));
+  expect(screen.getByLabelText("New reply")).toHaveValue("");
+});
+
+it("does not keep a moderated parent visible to show its reply draft", () => {
+  const { relay, subscribe } = connectedRelay();
+  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  const sub = subscribe.mock.results[0].value;
+  act(() => {
+    sub.oncustom(["VISIBILITY", sub.id, "initial"]);
+    sub.onevent(post);
+    sub.oneose();
+  });
+  fireEvent.click(screen.getByText("Reply"));
+  fireEvent.change(screen.getByLabelText("New reply"), { target: { value: "Unsent" } });
+  act(() => sub.oncustom(["VISIBILITY", sub.id, "hidden"]));
+  const current = [...subscribe.mock.results]
+    .reverse()
+    .find((r) => r.value.id.startsWith("chaupal-feed:"))!.value;
+  act(() => current.oneose());
+  expect(screen.queryByText("Example")).toBeNull();
+  expect(screen.queryByLabelText("New reply")).toBeNull();
+});

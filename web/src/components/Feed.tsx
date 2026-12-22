@@ -48,7 +48,7 @@ import {
 } from "../lib/posts";
 import { POLL_KIND, parsePoll } from "../lib/polls";
 import { PollCard } from "./PollCard";
-import { Composer } from "./Composer";
+import { Composer, type ReplyDraft } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
@@ -321,8 +321,12 @@ export function Feed(props: Props) {
           secretKey={props.secretKey}
         />
       )}
-      <PostList
-        key={revision + ":" + tag}
+      <FeedSession
+        key={JSON.stringify([
+          tag,
+          props.secretKey ? publicKeyOf(props.secretKey) : props.currentPubkey,
+        ])}
+        revision={revision}
         {...props}
         tag={view === "bookmarks" ? "" : tag}
         view={view}
@@ -331,6 +335,27 @@ export function Feed(props: Props) {
       />
     </div>
   );
+}
+
+type ListProps = Props & {
+  tag: string;
+  view: FeedTab;
+  pageSize: number | null;
+  refresh: () => void;
+};
+
+// The relay invalidates all cached posts on moderation. Keep only the user's
+// unsent text and expiry choices across that remount, never the posts themselves.
+function FeedSession({ revision, ...props }: ListProps & { revision: number }) {
+  const drafts = useRef(new Map<string, ReplyDraft>());
+  const save = useCallback((id: string, draft: ReplyDraft) => {
+    drafts.current.set(id, draft);
+  }, []);
+  const discard = useCallback((id: string) => {
+    drafts.current.delete(id);
+  }, []);
+  const restore = useCallback(() => new Map(drafts.current), []);
+  return <PostList key={revision} {...props} save={save} discard={discard} restore={restore} />;
 }
 
 /**
@@ -352,7 +377,14 @@ function PostList({
   view,
   pageSize,
   refresh,
-}: Props & { tag: string; view: FeedTab; pageSize: number | null; refresh: () => void }) {
+  save,
+  discard,
+  restore,
+}: ListProps & {
+  save: (id: string, draft: ReplyDraft) => void;
+  discard: (id: string) => void;
+  restore: () => Map<string, ReplyDraft>;
+}) {
   const [bookmarkedExtraItems, setBookmarkedExtraItems] = useState<Event[]>([]);
   const [bookmarkEvents, setBookmarkEvents] = useState<Event[]>([]);
   const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
@@ -360,7 +392,8 @@ function PostList({
   const items = feed.shown;
   const list = useRef<HTMLElement>(null);
   // Posts you're writing a reply to. They stay on the page if they expire, or the text would go too.
-  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(new Set());
+  const [restored] = useState(restore);
+  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(() => new Set(restored.keys()));
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
@@ -1009,15 +1042,18 @@ function PostList({
                           publishPost={publishPost}
                           secretKey={secretKey}
                           event={event}
+                          initial={restored.get(event.id)}
+                          save={save}
                           onOpen={() => {
                             if (!expanded) toggleThread(rootId);
                             setReplyingTo((ids) => new Set(ids).add(event.id));
                           }}
-                          onClose={() =>
+                          onClose={() => {
+                            discard(event.id);
                             setReplyingTo(
                               (ids) => new Set([...ids].filter((id) => id !== event.id)),
-                            )
-                          }
+                            );
+                          }}
                         />
                       )}
                       {showReplies}
@@ -1062,21 +1098,30 @@ function PostList({
 
 function Reply({
   event,
+  initial,
+  save,
   onOpen,
   onClose,
   ...props
 }: React.ComponentProps<typeof Composer> & {
   event: Event;
+  initial?: ReplyDraft;
+  save: (id: string, draft: ReplyDraft) => void;
   onOpen: () => void;
   onClose: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initial !== undefined);
+  const [draft, setDraft] = useState(initial);
+  const saveDraft = useCallback((value: ReplyDraft) => save(event.id, value), [save, event.id]);
   if (open) {
     const close = () => {
       setOpen(false);
+      setDraft(undefined);
       onClose();
     };
-    return <Composer {...props} reply={{ parent: event, close }} />;
+    return (
+      <Composer {...props} reply={{ parent: event, close, initial: draft, save: saveDraft }} />
+    );
   }
   return (
     <button
