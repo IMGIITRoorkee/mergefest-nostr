@@ -891,6 +891,7 @@ function PostList({
               <EventCard
                 key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
                 event={calendarEvent}
+                secretKey={secretKey}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 canEdit={canEdit}

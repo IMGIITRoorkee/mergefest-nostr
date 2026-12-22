@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, registrations
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
@@ -55,6 +55,7 @@ def create_app(
     app.include_router(feedback_router(store, settings))
     app.state.settings = settings
     app.state.store = store
+    registrations.install(app, store)
     app.state.relay = relay
 
     # Nostr apps on other sites need to read nostr.json and the relay info (NIP-05, NIP-11).

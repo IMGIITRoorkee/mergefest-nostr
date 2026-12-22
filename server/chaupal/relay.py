@@ -47,6 +47,7 @@ from .events import check_event, check_expiration, is_text
 from .filters import check_filter, matches_any
 from .metrics import Metrics
 from .nip77 import Sessions
+from .registrations import CapacityError
 from .store import Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
@@ -403,6 +404,8 @@ class Relay:
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"
+        except CapacityError as error:
+            return False, f"invalid: {error}"
         except Exception:
             log.exception("unexpected error saving EVENT %s", event["id"])
             return False, "error: could not save that event, please try again"
