@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, registrations
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
@@ -55,6 +55,7 @@ def create_app(
     app.include_router(feedback_router(store, settings))
     app.state.settings = settings
     app.state.store = store
+    registrations.install(app, store)
     app.state.relay = relay
 
     # Nostr apps on other sites need to read nostr.json and the relay info (NIP-05, NIP-11).
@@ -63,6 +64,23 @@ def create_app(
     @app.websocket("/")
     async def websocket(websocket: WebSocket):
         await relay.serve(websocket)
+
+    if relay.metrics is not None:
+        expected = settings.metrics_token.encode()
+
+        @app.get("/metrics", include_in_schema=False)
+        async def metrics(request: Request):
+            scheme, _, token = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() != "bearer" or not secrets.compare_digest(token.encode(), expected):
+                raise HTTPException(
+                    401, "Metrics token required", headers={"WWW-Authenticate": "Bearer"}
+                )
+            clients = relay.clients
+            return Response(
+                relay.metrics.render(len(clients), sum(len(c.subscriptions) for c in clients)),
+                media_type="text/plain; version=0.0.4; charset=utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
 
     @app.get("/")
     async def home(request: Request):

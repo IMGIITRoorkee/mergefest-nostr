@@ -202,6 +202,7 @@ export default function App() {
                         connected={canPost}
                         publishPost={publishPost}
                         canCreateEvents={allowEvents}
+                        isClub={myRole === "club"}
                         editingEvent={editingEvent}
                         onCancelEdit={() => setEditingEvent(null)}
                       />
