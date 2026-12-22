@@ -83,7 +83,7 @@ describe("tag feed", () => {
     const [filters, handlers] = subscribe.mock.calls[0];
     expect(filters).toEqual([
       { kinds: [1, 1068, 31922, 31923], limit: 200, "#t": ["quiz"] },
-      { kinds: [0] },
+      { kinds: [0], limit: 0 },
     ]);
     expect(screen.getByRole("heading", { name: "#quiz" })).toBeInTheDocument();
     act(() => handlers.oneose?.());
@@ -109,13 +109,13 @@ describe("tag feed", () => {
     expect(screen.getByRole("article")).toHaveTextContent(content);
     fireEvent.click(link);
     expect(window.location.search).toBe("?tag=quiz");
-    expect(close).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
-    expect(subscribe.mock.calls[2][0][0]["#t"]).toEqual(["quiz"]);
+    expect(subscribe.mock.calls[3][0][0]["#t"]).toEqual(["quiz"]);
 
     window.history.back();
-    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(4));
-    expect(subscribe.mock.calls[3][0][0]).toEqual({ kinds: [1, 1068, 31922, 31923], limit: 200 });
-    expect(close).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(5));
+    expect(subscribe.mock.calls[4][0][0]).toEqual({ kinds: [1, 1068, 31922, 31923], limit: 200 });
+    expect(close).toHaveBeenCalledTimes(4);
   });
 });

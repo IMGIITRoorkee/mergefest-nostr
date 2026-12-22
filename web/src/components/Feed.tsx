@@ -466,6 +466,22 @@ function PostList({
   const likeSubs = useRef<Array<{ close: () => void }>>([]);
   const likesClosed = useRef(false);
 
+  const receiveProfile = useCallback((event: Event) => {
+    if (event.kind !== PROFILE_KIND) return;
+    const profile = parseProfile(event);
+    if (!profile) return;
+    setProfiles((current) => {
+      const old = current[event.pubkey];
+      if (old && old.createdAt >= profile.createdAt) return current;
+      return { ...current, [event.pubkey]: profile };
+    });
+    setProfileEvents((current) => {
+      const old = current[event.pubkey];
+      if (old && old.created_at >= event.created_at) return current;
+      return { ...current, [event.pubkey]: event };
+    });
+  }, []);
+
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
     let caughtUp = false;
@@ -474,15 +490,14 @@ function PostList({
     let count = 0;
 
     // Kind 1 is a post, 1068 is a poll, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
-    // Profiles are asked for separately so lots of posts can't push them out of the limit.
+    // Live edits only. The saved profiles are fetched by author below.
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
-    const profileFilter: Filter = { kinds: [PROFILE_KIND] };
+    const profileFilter: Filter = { kinds: [PROFILE_KIND], limit: 0 };
     if (tag) filter["#t"] = [tag];
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
       const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
       filter.since = since;
-      profileFilter.since = since;
       delete filter.limit;
     }
 
@@ -496,37 +511,26 @@ function PostList({
         visibility.current = version;
       },
       onevent(event) {
+        if (event.kind === PROFILE_KIND) {
+          receiveProfile(event);
+          return;
+        }
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
         // would skip everything posted between now and then, so never go past the present.
         const now = Math.floor(Date.now() / 1000);
         newest = Math.max(newest, Math.min(event.created_at, now));
         if (caughtUp) syncedTo.current = newest;
 
-        if (event.kind === PROFILE_KIND) {
-          const profile = parseProfile(event);
-          if (!profile) return;
-          setProfiles((current) => {
-            const old = current[event.pubkey];
-            if (old && old.createdAt >= profile.createdAt) return current;
-            return { ...current, [event.pubkey]: profile };
-          });
-          setProfileEvents((current) => {
-            const old = current[event.pubkey];
-            if (old && old.created_at >= event.created_at) return current;
-            return { ...current, [event.pubkey]: event };
-          });
-        } else {
-          if (!caughtUp) {
-            count++;
-            oldest = Math.min(oldest, event.created_at);
-          }
-          // Skip calendar events whose start/end tags are missing, broken, or out of range.
-          if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
-          const hold = loaded.current && scrolledDown(list.current);
-          // Several posts can arrive before the page changes: keep the first place we saw.
-          if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
-          setFeed((current) => receivePost(current, event, { hold, me: myKey.current }));
+        if (!caughtUp) {
+          count++;
+          oldest = Math.min(oldest, event.created_at);
         }
+        // Skip calendar events whose start/end tags are missing, broken, or out of range.
+        if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
+        const hold = loaded.current && scrolledDown(list.current);
+        // Several posts can arrive before the page changes: keep the first place we saw.
+        if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
+        setFeed((current) => receivePost(current, event, { hold, me: myKey.current }));
       },
       oneose() {
         // EOSE means all the saved posts have been sent. They come newest first, so if we
@@ -539,7 +543,7 @@ function PostList({
         setLoading(false);
       },
     });
-  }, [relay, tag, attempt, refresh]);
+  }, [relay, tag, attempt, refresh, receiveProfile]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -704,6 +708,45 @@ function PostList({
 
     subscribeLikesBatch(newIds);
   }, [relay, items, bookmarkedExtraItems]);
+
+  // A kind-0 profile is replaceable, so one author takes at most one result.
+  // Keep only one history lookup open, even when paging through a large feed.
+  const requestProfiles = useRef<(events: Event[]) => void>(() => {});
+  useEffect(() => {
+    const requested = new Set<string>();
+    const pending: string[] = [];
+    let close: (() => void) | undefined;
+
+    function next() {
+      if (close || !pending.length || !relay.connected) return;
+      const authors = pending.splice(0, pageSize ?? 1);
+      function finish() {
+        close?.();
+        close = undefined;
+        next();
+      }
+      close = subscribeToPosts(relay, [{ kinds: [PROFILE_KIND], authors }], {
+        onevent: receiveProfile,
+        oneose: finish,
+        ontimeout: finish,
+        onclose: finish,
+      });
+    }
+
+    requestProfiles.current = (events) => {
+      for (const { pubkey } of events) {
+        if (requested.has(pubkey)) continue;
+        requested.add(pubkey);
+        pending.push(pubkey);
+      }
+      next();
+    };
+    return () => close?.();
+  }, [relay, pageSize, receiveProfile]);
+
+  useEffect(() => {
+    requestProfiles.current([...items, ...bookmarkedExtraItems]);
+  }, [relay, pageSize, items, bookmarkedExtraItems]);
 
   function setHidden(key: string, hide: boolean) {
     setHiddenLikes((prev) => {
