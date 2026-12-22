@@ -919,3 +919,35 @@ it("respects the relay cap, queues new authors and reloads on reconnect", async 
   unmount();
   expect(lookups(second)).toHaveLength(0);
 });
+
+it.each(["CLOSED", "timeout"])(
+  "retries failed profile authors on the next feed change after %s",
+  (failure) => {
+    vi.useFakeTimers();
+    try {
+      const relay = connectedRelay();
+      render(feed(relay));
+      const first = post("First", NOW);
+      const second = { ...post("Second", NOW - 1), pubkey: "b".repeat(64) };
+      const lookups = () => relay.subscriptions.filter((s) => s.filters[0].authors);
+      send(relay, [first, second]);
+      const lookup = lookups()[0];
+      expect(lookup.filters[0].authors).toEqual([first.pubkey, second.pubkey]);
+      act(() => {
+        if (failure === "CLOSED") lookup.onclose!();
+        else vi.advanceTimersByTime(60_000);
+      });
+      expect(lookup.closed).toBe(true);
+      expect(lookups()).toHaveLength(1);
+
+      send(relay, [post("Third", NOW + 1)], { eose: false });
+      expect(lookups()).toHaveLength(2);
+      expect(lookups()[1].filters).toEqual(lookup.filters);
+      act(() => lookups()[1].oneose());
+      send(relay, [post("Fourth", NOW + 2)], { eose: false });
+      expect(lookups()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

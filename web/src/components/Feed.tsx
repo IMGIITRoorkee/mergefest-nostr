@@ -725,11 +725,16 @@ function PostList({
         close = undefined;
         next();
       }
+      function failed() {
+        // Let the next feed change retry this batch without immediately looping.
+        for (const author of authors) requested.delete(author);
+        finish();
+      }
       close = subscribeToPosts(relay, [{ kinds: [PROFILE_KIND], authors }], {
         onevent: receiveProfile,
         oneose: finish,
-        ontimeout: finish,
-        onclose: finish,
+        ontimeout: failed,
+        onclose: failed,
       });
     }
 
