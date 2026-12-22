@@ -211,6 +211,7 @@ class Store:
             self._index_replacements()
             self._index_tags()
             self._backfill_expirations()
+            self._index_trending_tags()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -295,6 +296,17 @@ class Store:
                     (_expires_at(json.loads(row["raw"])), row["id"]),
                 )
             self.db.execute("PRAGMA user_version = 3")
+
+    def _index_trending_tags(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+                return
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS tags_recent"
+                " ON event_tags (letter, tagged_at DESC, value, event_id)"
+            )
+            self.db.execute("PRAGMA user_version = 4")
 
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
@@ -735,6 +747,33 @@ class Store:
                 (json.dumps(times + [now] * count),),
             )
             return True
+
+    def trending_tags(self, *, days: int = 7, limit: int = 10) -> list[dict]:
+        """Most-used #t tags in the last `days` days, ranked by distinct authors."""
+        now = self.now()
+        cutoff = int(now) - days * 24 * 60 * 60
+        rows = self.db.execute(
+            """
+            SELECT LOWER(et.value) AS tag, COUNT(DISTINCT e.pubkey) AS count
+            FROM event_tags et INDEXED BY tags_recent
+            CROSS JOIN events e ON e.id = et.event_id
+            WHERE et.letter = 't'
+              AND et.tagged_at >= ?
+              AND e.kind IN (1, 1068, 31922, 31923)
+              AND e.id NOT IN (SELECT id FROM hidden_posts)
+              AND NOT EXISTS (
+                  SELECT 1 FROM hidden_slots h
+                  WHERE h.pubkey = e.pubkey AND h.kind = e.kind AND h.key = e.replacement_key
+              )
+              AND e.pubkey NOT IN (SELECT pubkey FROM banned_keys)
+              AND (e.expires_at IS NULL OR e.expires_at > ?)
+            GROUP BY LOWER(et.value)
+            ORDER BY count DESC, tag ASC
+            LIMIT ?
+            """,
+            (cutoff, now, limit),
+        ).fetchall()
+        return [{"tag": row["tag"], "count": row["count"]} for row in rows]
 
     # --------------------------------------------------------------- moderation
 

@@ -37,6 +37,8 @@ from .signin import (
 )
 from .store import Store
 
+TRENDING_CACHE_SECONDS = 60
+
 
 class HidePost(BaseModel):
     reason: str = Field(default="", max_length=280)
@@ -117,6 +119,17 @@ def create_app(
                 for m in store.members()
             ]
         }
+
+    trending_cache: dict[str, object] = {"at": None, "tags": []}
+
+    @app.get("/api/trending")
+    async def trending():
+        now = store.now()
+        cached_at = trending_cache["at"]
+        if cached_at is None or abs(now - cached_at) >= TRENDING_CACHE_SECONDS:
+            trending_cache["tags"] = store.trending_tags()
+            trending_cache["at"] = now
+        return {"tags": trending_cache["tags"]}
 
     @app.get("/calendar/{handle}.ics")
     async def calendar_feed(handle: str):

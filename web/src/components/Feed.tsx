@@ -224,6 +224,21 @@ export function Feed(props: Props) {
   const [tag, setTag] = useState(currentTag);
   const [view, setView] = useState<FeedTab>("all");
   const [pageSize, setPageSize] = useState<number | null>(PAGE_SIZE);
+  const [trending, setTrending] = useState<{ tag: string; count: number }[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/trending")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.tags)) return;
+        setTrending(data.tags.slice(0, 5));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [revision]);
 
   useEffect(() => {
     let active = true;
@@ -283,6 +298,16 @@ export function Feed(props: Props) {
             Bookmarks
           </button>
         </div>
+      )}
+      {view === "all" && !tag && trending.length > 0 && (
+        <nav className="trending" aria-label="Trending hashtags">
+          <span className="trending-label">Trending:</span>
+          {trending.map((item) => (
+            <a key={item.tag} className="hashtag" href={"?tag=" + encodeURIComponent(item.tag)}>
+              #{item.tag}
+            </a>
+          ))}
+        </nav>
       )}
       {view === "all" && tag && (
         <div className="tag-header">
