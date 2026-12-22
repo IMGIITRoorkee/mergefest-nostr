@@ -45,7 +45,9 @@ from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, check_expiration, is_text
 from .filters import check_filter, matches_any
+from .metrics import Metrics
 from .nip77 import Sessions
+from .registrations import CapacityError
 from .store import Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
@@ -144,9 +146,16 @@ class Client:
             self.loading_sub = None
             self.loads = max(0, self.loads - 1)
 
-    def finish_load(self, sub_id: str) -> None:
+    def finish_load(self, sub_id: str, metrics: Metrics | None, started: float) -> None:
         """Queue the EOSE, and then the live events that were held back for it."""
-        self._queue_answer(to_json(["EOSE", sub_id]), self._eose_sent)
+
+        def eose_sent():
+            self._answer_sent()
+            self.loads -= 1
+            if metrics:
+                metrics.req_finished(time.perf_counter() - started)
+
+        self._queue_answer(to_json(["EOSE", sub_id]), eose_sent)
         for text in self.held:
             self.queue.put_nowait((text, None))
         self.held = []
@@ -196,10 +205,6 @@ class Client:
         if self.answers_waiting < self.max_queue:
             self.room.set()
 
-    def _eose_sent(self) -> None:
-        self._answer_sent()
-        self.loads -= 1
-
     def _live_sent(self) -> None:
         self.live_waiting -= 1
 
@@ -210,6 +215,7 @@ class Relay:
         self.settings = settings
         self.now = now or time.time
         self.clients: set[Client] = set()
+        self.metrics = Metrics() if settings.metrics_token else None
         self.count_starts: deque[float] = deque()
         self.count_lock = Lock()
         self.active_counts = 0
@@ -243,7 +249,9 @@ class Relay:
                     tasks, timeout=STUCK_SECONDS, return_when=asyncio.FIRST_COMPLETED
                 )
                 if client.is_stuck():
-                    self.drop(client, "error: you stopped reading, so you were disconnected")
+                    self.drop(
+                        client, "error: you stopped reading, so you were disconnected", slow=True
+                    )
         finally:
             self.negentropy.close(client)
             self.clients.discard(client)
@@ -283,8 +291,10 @@ class Relay:
                 log.exception("unexpected error handling a relay message")
                 client.answer("NOTICE", "error: could not handle that message")
 
-    def drop(self, client: Client, reason: str) -> None:
+    def drop(self, client: Client, reason: str, *, slow: bool = False) -> None:
         """Stop sending to a client. This never waits: serve() notices, and says goodbye."""
+        if slow and self.metrics and client.drop_reason is None:
+            self.metrics.slow_drops += 1
         self.clients.discard(client)
         client.drop_reason = reason
         client.writer.cancel()
@@ -346,6 +356,8 @@ class Relay:
             event_id = ""
 
         accepted, reason = self.accept_event(event, client)
+        if self.metrics:
+            self.metrics.event(accepted, reason)
         client.answer("OK", event_id, accepted, reason)
 
     def accept_event(self, event: object, client: Client | None = None) -> tuple[bool, str]:
@@ -392,6 +404,8 @@ class Relay:
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"
+        except CapacityError as error:
+            return False, f"invalid: {error}"
         except Exception:
             log.exception("unexpected error saving EVENT %s", event["id"])
             return False, "error: could not save that event, please try again"
@@ -488,6 +502,7 @@ class Relay:
             client.answer("COUNT", query_id, {"count": count})
 
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
+        started = time.perf_counter() if self.metrics else 0.0
         if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
             client.answer("NOTICE", "error: subscription id must be 1 to 64 characters")
             return
@@ -538,7 +553,7 @@ class Relay:
                 if not self.store.is_event_hidden(event):
                     client.answer("EVENT", sub_id, event)
             await client.room.wait()
-            client.finish_load(sub_id)
+            client.finish_load(sub_id, self.metrics, started)
         except Exception:
             log.exception("unexpected error handling REQ %s", sub_id)
             client.cancel_load(sub_id)
@@ -630,5 +645,9 @@ class Relay:
             for sub_id, filters in client.subscriptions.items():
                 if seq > client.since[sub_id] and matches_any(filters, event):
                     if not client.live(sub_id, f'["EVENT", {to_json(sub_id)}, {event_json}]'):
-                        self.drop(client, "error: you read too slowly, so you were disconnected")
+                        self.drop(
+                            client,
+                            "error: you read too slowly, so you were disconnected",
+                            slow=True,
+                        )
                         break
