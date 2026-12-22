@@ -23,6 +23,9 @@ import { RelayPool } from "./lib/pool";
 import { recordPost, usePendingPosts } from "./lib/postStatus";
 import { RELAY_URL, useRelay } from "./lib/relay";
 import { normalizeRelayUrl, readRelays, writeRelays } from "./lib/relayList";
+import { Directory } from "./components/Directory";
+import { RoleBadge, RolesContext } from "./components/RoleBadge";
+import { followLink, navigate, useRoute } from "./lib/route";
 
 const OUR_URL = normalizeRelayUrl(RELAY_URL) ?? RELAY_URL;
 
@@ -108,6 +111,11 @@ export default function App() {
   }
   const [pool] = useState(() => new RelayPool());
   const [view, setView] = useState<"campus" | "following" | "relays">("campus");
+  const route = useRoute();
+  const memberPubkey =
+    route.page === "member"
+      ? [...handles].find(([, handle]) => handle === route.handle)?.[0]
+      : undefined;
 
   // The pool shares our relay's connection instead of opening a second one.
   useEffect(() => pool.setMain(OUR_URL, relay), [pool, relay]);
@@ -187,11 +195,56 @@ export default function App() {
   backUrl.searchParams.delete("post");
   const backHref = window.history.state?.chaupalFeed ?? backUrl.href;
 
-  return (
+  const page =
+    route.page === "directory" ? (
+      <Directory handles={handles} roles={roles} />
+    ) : route.page === "member" ? (
+      <>
+        <div className="tag-header">
+          <h2>
+            @{route.handle} {memberPubkey && <RoleBadge pubkey={memberPubkey} />}
+          </h2>
+          <a href="/?view=directory" onClick={followLink}>
+            Directory
+          </a>
+        </div>
+        {relay && memberPubkey ? (
+          <Feed
+            key={memberPubkey}
+            author={memberPubkey}
+            relay={relay}
+            handles={handles}
+            secretKey={secretKey}
+            currentPubkey={pubkey}
+            connected={canPost}
+            publishPost={publishPost}
+            onRetry={retry}
+            followingPubkeys={follows}
+            onToggleFollow={handleToggleFollow}
+          />
+        ) : (
+          <p className="muted">
+            {handles.size && !memberPubkey ? "No such member." : "Loading member…"}
+          </p>
+        )}
+      </>
+    ) : null;
+
+  const content = (
     <div className="app">
       <header className="topbar">
         <div className="brand">
           <h1>Chaupal</h1>
+          <a
+            href="/?view=directory"
+            onClick={(event) => {
+              followLink(event);
+              setShowKey(false);
+              setView("campus");
+            }}
+          >
+            Directory
+          </a>
           <a href="/feedback" rel="noreferrer">
             Feedback
           </a>
@@ -206,18 +259,20 @@ export default function App() {
                   type="button"
                   className="link"
                   onClick={() => {
-                    setEditingProfile((open) => !open);
+                    setEditingProfile((open) => page !== null || !open);
                     setShowKey(false);
+                    if (page) navigate("/");
                   }}
                 >
-                  {editingProfile ? "Close profile" : "Edit profile"}
+                  {editingProfile && !page ? "Close profile" : "Edit profile"}
                 </button>
                 <button
                   type="button"
                   className="link"
                   onClick={() => {
-                    setView((v) => (v === "relays" ? "campus" : "relays"));
+                    setView((v) => (v === "relays" && !page ? "campus" : "relays"));
                     setShowKey(false);
+                    if (page) navigate("/");
                   }}
                 >
                   Relays
@@ -267,7 +322,9 @@ export default function App() {
             )}
             {visitedFeed && (
               <div hidden={postCode !== null}>
-                {secretKey && pubkey ? (
+                {page && !showKey ? (
+                  page
+                ) : secretKey && pubkey ? (
                   showKey ? (
                     <YourKey
                       key={pubkey}
@@ -383,4 +440,5 @@ export default function App() {
       </main>
     </div>
   );
+  return <RolesContext.Provider value={roles}>{content}</RolesContext.Provider>;
 }

@@ -55,6 +55,7 @@ import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
 import { RelayStatus } from "./RelayStatus";
+import { navigate } from "../lib/route";
 
 const PROFILE_KIND = 0;
 const POST_KIND = 1;
@@ -75,6 +76,8 @@ type Props = {
   onRetry?: (event: Event, urls: string[]) => void;
   followingPubkeys?: readonly string[];
   onToggleFollow?: (pubkey: string) => Promise<void> | void;
+  /** Show only this key's posts, for a member's page. */
+  author?: string;
 };
 
 const PAGE_SIZE = 200;
@@ -203,20 +206,18 @@ export function Feed(props: Props) {
     return () => window.removeEventListener("popstate", update);
   }, []);
 
-  function navigate(event: MouseEvent) {
+  function followHashtag(event: MouseEvent) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
       return;
     const link = event.target;
     if (!(link instanceof HTMLAnchorElement) || !link.classList.contains("hashtag")) return;
     event.preventDefault();
-    if (link.href === window.location.href) return;
-    window.history.pushState(null, "", link.href);
-    setTag(currentTag());
+    navigate(link.href);
   }
 
   return (
-    <div onClick={navigate}>
-      {Boolean(props.secretKey || props.currentPubkey) && (
+    <div onClick={followHashtag}>
+      {!props.author && Boolean(props.secretKey || props.currentPubkey) && (
         <div className="feed-tabs" role="tablist" aria-label="Feed view">
           <button
             type="button"
@@ -238,7 +239,7 @@ export function Feed(props: Props) {
           </button>
         </div>
       )}
-      {view === "all" && !tag && trending.length > 0 && (
+      {!props.author && view === "all" && !tag && trending.length > 0 && (
         <nav className="trending" aria-label="Trending hashtags">
           <span className="trending-label">Trending:</span>
           {trending.map((item) => (
@@ -256,7 +257,7 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      {view === "all" && props.secretKey && !tag && (
+      {!props.author && view === "all" && props.secretKey && !tag && (
         <ModerationNotices
           key={publicKeyOf(props.secretKey) + ":" + revision}
           secretKey={props.secretKey}
@@ -323,6 +324,7 @@ function PostList({
   save,
   discard,
   restore,
+  author: onlyAuthor,
 }: ListProps & {
   save: (id: string, draft: ReplyDraft) => void;
   discard: (id: string) => void;
@@ -464,6 +466,7 @@ function PostList({
     // Live edits only. The saved profiles are fetched by author below.
     const profileFilter: Filter = { kinds: [PROFILE_KIND], limit: 0 };
     if (tag) filter["#t"] = [tag];
+    if (onlyAuthor) filter.authors = profileFilter.authors = [onlyAuthor];
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
       const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
@@ -513,7 +516,7 @@ function PostList({
         setLoading(false);
       },
     });
-  }, [relay, tag, attempt, refresh, receiveProfile]);
+  }, [relay, tag, onlyAuthor, attempt, refresh, receiveProfile]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -534,6 +537,7 @@ function PostList({
     // Fetch the entire boundary second separately so ties cannot fill the older page.
     const filter: Filter = { kinds: FEED_KINDS, until };
     if (tag) filter["#t"] = [tag];
+    if (onlyAuthor) filter.authors = [onlyAuthor];
     const filters: Filter[] = [{ ...filter, since: until }];
     if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
 
@@ -552,7 +556,7 @@ function PostList({
         setPaging("idle");
       },
     });
-  }, [relay, tag, until, paging, pageSize]);
+  }, [relay, tag, onlyAuthor, until, paging, pageSize]);
 
   useEffect(() => {
     if (!viewerPubkey || (loading && view !== "bookmarks")) return;
@@ -802,7 +806,7 @@ function PostList({
   );
   const others = items.filter((item) => item.kind !== 1 && !isExpired(item, now));
   if (groups.length === 0 && others.length === 0 && waiting === 0 && until === null)
-    return <p className="muted">No posts yet. Say hello!</p>;
+    return <p className="muted">{onlyAuthor ? "No posts yet." : "No posts yet. Say hello!"}</p>;
 
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
