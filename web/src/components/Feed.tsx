@@ -9,7 +9,6 @@ import {
   type MouseEvent,
 } from "react";
 import type { Event, Filter, Relay } from "nostr-tools";
-import { fetchRelayInformation } from "nostr-tools/nip11";
 import {
   BOOKMARK_LIST_KIND,
   bookmarkKey,
@@ -29,6 +28,7 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
+import { fetchRelayInformation } from "../lib/clock";
 import type { Handles } from "../lib/handles";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
 import { groupThreads } from "../lib/threads";

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
+import { ClockWarning } from "./components/ClockWarning";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
@@ -151,6 +152,7 @@ export default function App() {
 
       <main>
         {error && <p className="error">{error}</p>}
+        <ClockWarning />
         {secretKey && pubkey ? (
           showKey ? (
             <YourKey

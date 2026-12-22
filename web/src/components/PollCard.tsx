@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { finalizeEvent, type Relay } from "nostr-tools";
+import { nowMs, nowSeconds } from "../lib/clock";
 import { type Poll, usePollResults, VOTE_KIND } from "../lib/polls";
 
 type Props = {
@@ -45,7 +46,7 @@ export function PollCard({ poll, relay, connected, secretKey, pubkey }: Props) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!secretKey || !connected || sending || !selected.length || unchanged || closed) return;
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     if (now >= poll.end) {
       setClosed(true);
       return;
@@ -66,7 +67,7 @@ export function PollCard({ poll, relay, connected, secretKey, pubkey }: Props) {
       );
       setDraft(null);
       // Two votes signed in the same second would be ordered by id, not click order.
-      const wait = (now + 1) * 1000 - Date.now();
+      const wait = (now + 1) * 1000 - nowMs();
       if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

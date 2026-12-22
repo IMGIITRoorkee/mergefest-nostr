@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { nowSeconds } from "../lib/clock";
 import { formatFullTime, formatTime } from "../lib/posts";
 
 const MINUTE_MS = 60_000;
@@ -7,7 +8,7 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let now = readNowSeconds();
 
 function readNowSeconds(): number {
-  return Math.floor(Date.now() / 1000);
+  return nowSeconds();
 }
 
 function subscribe(listener: () => void) {

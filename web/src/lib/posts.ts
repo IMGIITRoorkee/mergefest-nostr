@@ -1,4 +1,5 @@
 import { finalizeEvent, type Event } from "nostr-tools";
+import { nowSeconds } from "./clock";
 import { replacementAddress, upsertFeedItem } from "./events";
 import { parseThread } from "./threads";
 
@@ -120,7 +121,7 @@ export function formatFullTime(createdAt: number): string {
 }
 
 /** Relative time like "just now", "5m", "3h", "yesterday", "3d", or a date for older posts. */
-export function formatTime(createdAt: number, now = Math.floor(Date.now() / 1000)): string {
+export function formatTime(createdAt: number, now = nowSeconds()): string {
   const diff = now - createdAt;
   if (diff < 60) return "just now";
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
@@ -159,7 +160,7 @@ export function targetPostId(event: Event): string | null {
 export function buildLikeEvent(
   post: Pick<Event, "id" | "pubkey">,
   secretKey: Uint8Array,
-  createdAt = Math.floor(Date.now() / 1000),
+  createdAt = nowSeconds(),
 ): Event {
   return finalizeEvent(
     {

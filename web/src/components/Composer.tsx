@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { finalizeEvent, type Event, type Relay } from "nostr-tools";
+import { nowSeconds } from "../lib/clock";
 import {
   addDaysToIsoDate,
   istDateTimeToUnix,
@@ -167,7 +168,7 @@ export function Composer({
     const submitted = text;
     const content = submitted.trim();
     if (!content || !connected || sendingRef.current) return;
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     const expiration = expirationTags(removeAfter, removeAt, now);
     if (!expiration) {
       setError("Pick a time in the future for the post to be removed.");
@@ -309,7 +310,7 @@ export function Composer({
       const event = finalizeEvent(
         {
           kind: activeKind,
-          created_at: Math.floor(Date.now() / 1000),
+          created_at: nowSeconds(),
           tags,
           content: description.trim(),
         },

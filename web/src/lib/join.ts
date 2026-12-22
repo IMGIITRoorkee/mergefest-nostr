@@ -1,4 +1,5 @@
 import { finalizeEvent, nip98 } from "nostr-tools";
+import { nowSeconds } from "./clock";
 
 /**
  * Become a member with this key and handle. The request is signed with the key (NIP-98),
@@ -9,7 +10,7 @@ export async function join(handle: string, secretKey: Uint8Array): Promise<void>
   const authorization = await nip98.getToken(
     url,
     "POST",
-    (event) => finalizeEvent(event, secretKey),
+    (event) => finalizeEvent({ ...event, created_at: nowSeconds() }, secretKey),
     true,
   );
   const response = await fetch(url, {

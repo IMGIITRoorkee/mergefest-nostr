@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { finalizeEvent, type Relay } from "nostr-tools";
+import { nowSeconds } from "../lib/clock";
 import { istDateTimeToUnix } from "../lib/events";
 import { hashtagTags } from "../lib/hashtags";
 import { POLL_KIND } from "../lib/polls";
@@ -20,7 +21,7 @@ export function PollComposer({ relay, secretKey, connected, hidden }: Props) {
     const labels = options.map((label) => label.trim());
     const [date, time] = String(data.get("closing")).split("T");
     const end = istDateTimeToUnix(date, time);
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     if (!question || labels.some((label) => !label))
       return setError("Enter a question and fill in every option.");
     if (!Number.isFinite(end) || end <= now)
