@@ -5,6 +5,34 @@ departments, A and B, and a student. Subscribe one test browser to A only.
 Use a fake push service for automated checks and load tests. Reserve real
 push delivery for the phone check.
 
+## Enable Web Push
+
+Push is off by default. Generate a P-256 key once on a trusted machine with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`. Store that value
+in the deployment's secret manager as `CHAUPAL_VAPID_KEYS`. Supply a contact
+such as `mailto:admin@example.org` in `CHAUPAL_VAPID_CONTACT`. Use the same
+settings in every worker. During planned rotation, put the new key first,
+then a comma and the previous key. Keep the old key until browsers have
+returned and renewed their subscriptions. Removing it stops delivery to
+subscriptions still bound to it.
+
+Build the web app with `npm run build` and serve `web/dist` over HTTPS.
+Set `VITE_RELAY_URL` to the secure WebSocket address before building.
+Serve `/sw.js` and `/push-sw.js` as revalidated JavaScript at the site root.
+Proxy `/api` to the relay with the original scheme and Host intact.
+The Vite development server does not install the worker. For desktop
+testing on localhost, run the relay on port 8000 and use `npm run preview`
+after building with the default relay URL.
+
+Each relay worker competes for a file lock next to the shared database.
+The holder records progress before sending up to 32 requests at once.
+A crash can lose the current batch. Timeouts are never replayed because
+the provider may already have accepted them. Only explicit retryable
+responses get another attempt, up to three attempts within an hour.
+The encrypted payload contains only the event ID. The provider can
+still see the endpoint, sender, message size and timing. The relay can
+associate a browser subscription with its selected departments.
+
 ## Record the phone check
 
 1. Serve the production build over HTTPS. On iPhone, check that Chaupal
@@ -46,6 +74,13 @@ Report missing alerts as well as repeats. Count display calls as well as
 visible alerts so that replacing a notification cannot mask a duplicate.
 
 ## Measure posting while pushes are in flight
+
+Run `python -m scripts.push_benchmark --delay 20` from `server/` with the
+development dependencies installed. This starts a local relay per run.
+The fake replaces the outbound send, including encryption and networking.
+The separate transport test decrypts a real encrypted payload in memory.
+The benchmark aborts if any control post misses its acknowledgement or
+if the loaded run finishes delivering before the controls complete.
 
 Compare fresh runs with zero and 5,000 subscriptions to A. Keep the machine,
 worker count, database contents apart from subscriptions, and input sequence

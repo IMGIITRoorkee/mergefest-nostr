@@ -23,6 +23,7 @@ from .config import Settings
 from .events import HEX_64
 from .feedback import router as feedback_router
 from .peer import router as peer_router
+from .push import router as push_router
 from .relay import Relay
 from .signin import (
     COOKIE_NAME,
@@ -55,6 +56,7 @@ def create_app(
 
     app = FastAPI(title="Chaupal", version=__version__)
     app.include_router(feedback_router(store, settings))
+    app.include_router(push_router(store, settings))
     app.state.settings = settings
     app.state.store = store
     registrations.install(app, store)

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Event } from "nostr-tools";
+import { Alerts, Notice } from "./components/Alerts";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
@@ -98,6 +99,19 @@ export default function App() {
     setEditingProfile(false);
   }
 
+  if (new URLSearchParams(location.search).get("notice")) {
+    return (
+      <main className="app">
+        <header className="topbar">
+          <h1>Chaupal</h1>
+          <a href="/">Back to feed</a>
+        </header>
+        <Notice />
+        <Alerts handles={handles} roles={roles} />
+      </main>
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -150,6 +164,7 @@ export default function App() {
       </header>
 
       <main>
+        <Alerts handles={handles} roles={roles} />
         {error && <p className="error">{error}</p>}
         {secretKey && pubkey ? (
           showKey ? (

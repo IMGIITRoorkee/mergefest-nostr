@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from . import registrations
@@ -346,40 +346,49 @@ class Store:
         New events also go in the feed, so every process sends them to its subscribers.
         Ephemeral events (20000 to 29999) only go in the feed, and reports never do.
         """
+        with self.event_transaction():
+            return self.insert_event(event)
+
+    @contextmanager
+    def event_transaction(self):
         with self.db:
             # Take the write lock now, so the feed's order is the order events were saved in.
             self.db.execute("BEGIN IMMEDIATE")
-            if 20000 <= event["kind"] < 30000:
-                self._add_to_feed(event=event)
-                return True
-            key = _replacement_key(event)
-            registrations.check_capacity(self, event, key)
-            cursor = self.db.execute(
-                """
-                INSERT OR IGNORE INTO events
-                    (id, pubkey, created_at, kind, raw, replacement_key, expires_at)
-                VALUES (:id, :pubkey, :created_at, :kind, :raw, :key, :expires_at)
-                ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
-                DO UPDATE SET id = excluded.id, created_at = excluded.created_at,
-                              raw = excluded.raw, expires_at = excluded.expires_at
-                WHERE excluded.created_at > events.created_at
-                   OR (excluded.created_at = events.created_at AND excluded.id < events.id)
-                """,
-                {
-                    **event,
-                    "raw": json.dumps(event, ensure_ascii=False),
-                    "key": key,
-                    "expires_at": _expires_at(event),
-                },
-            )
-            if not cursor.rowcount:
-                return False
-            if key is not None:
-                # ON UPDATE moved the previous version's tags to the new ID.
-                self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
-            if event["kind"] != REPORT_KIND:
-                self._insert_tags(event)
-                self._add_to_feed(event=event)
+            yield
+
+    def insert_event(self, event: dict) -> bool:
+        """Insert within an event_transaction, allowing the caller to commit related work."""
+        if 20000 <= event["kind"] < 30000:
+            self._add_to_feed(event=event)
+            return True
+        key = _replacement_key(event)
+        registrations.check_capacity(self, event, key)
+        cursor = self.db.execute(
+            """
+            INSERT OR IGNORE INTO events
+                (id, pubkey, created_at, kind, raw, replacement_key, expires_at)
+            VALUES (:id, :pubkey, :created_at, :kind, :raw, :key, :expires_at)
+            ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
+            DO UPDATE SET id = excluded.id, created_at = excluded.created_at,
+                          raw = excluded.raw, expires_at = excluded.expires_at
+            WHERE excluded.created_at > events.created_at
+               OR (excluded.created_at = events.created_at AND excluded.id < events.id)
+            """,
+            {
+                **event,
+                "raw": json.dumps(event, ensure_ascii=False),
+                "key": key,
+                "expires_at": _expires_at(event),
+            },
+        )
+        if not cursor.rowcount:
+            return False
+        if key is not None:
+            # ON UPDATE moved the previous version's tags to the new ID.
+            self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
+        if event["kind"] != REPORT_KIND:
+            self._insert_tags(event)
+            self._add_to_feed(event=event)
         return True
 
     # -------------------------------------------------------------------- feed
