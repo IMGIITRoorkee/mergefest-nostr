@@ -10,7 +10,7 @@ export default defineConfig({
   server: {
     proxy: {
       // NIP-98 checks the exact URL signed by the browser, including the Vite port.
-      "/api": { target: server, changeOrigin: false },
+      "/api": { target: server, changeOrigin: false, ws: true },
       "/.well-known": server,
       "/calendar": server,
     },

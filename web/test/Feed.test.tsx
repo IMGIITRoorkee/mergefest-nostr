@@ -556,6 +556,74 @@ describe("Feed likes subscriptions", () => {
     expect(screen.getByRole("button", { name: "Like (1000)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Like (3)" })).toBeInTheDocument();
   });
+
+  it("shows trending hashtags as links and hides the bar when none exist", async () => {
+    const relay = new FakeRelay();
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          tags: [
+            { tag: "quiz", count: 4 },
+            { tag: "mess", count: 2 },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const { unmount } = render(<Feed relay={relay as unknown as Relay} handles={new Map()} />);
+      const nav = await screen.findByRole("navigation", { name: "Trending hashtags" });
+      expect(nav).toHaveTextContent("#quiz");
+      expect(nav).toHaveTextContent("#mess");
+      expect(screen.getByRole("link", { name: "#quiz" })).toHaveAttribute("href", "?tag=quiz");
+      unmount();
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ tags: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      render(<Feed relay={relay as unknown as Relay} handles={new Map()} />);
+      await act(async () => {});
+      expect(
+        screen.queryByRole("navigation", { name: "Trending hashtags" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("hides trending hashtags on the Bookmarks tab", async () => {
+    const relay = new FakeRelay();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ tags: [{ tag: "quiz", count: 4 }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    try {
+      render(
+        <Feed
+          relay={relay as unknown as Relay}
+          handles={new Map()}
+          currentPubkey={"a".repeat(64)}
+        />,
+      );
+      expect(await screen.findByRole("navigation", { name: "Trending hashtags" })).toBeVisible();
+      fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+      expect(screen.queryByRole("navigation", { name: "Trending hashtags" })).toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
+      expect(screen.getByRole("navigation", { name: "Trending hashtags" })).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("Feed while you're reading", () => {

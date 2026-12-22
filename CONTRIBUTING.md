@@ -60,6 +60,7 @@ The server reads a few settings from environment variables, all optional:
 | `CHAUPAL_MAX_EVENTS_PER_MINUTE` | `30` | Events one key can post in any 60 seconds. One connection gets the same, whatever keys it uses. |
 | `CHAUPAL_MAX_SUBSCRIPTIONS` | `20` | Subscriptions one connection can have open |
 | `CHAUPAL_MAX_FILTERS` | `10` | Filters one `REQ` can have |
+| `CHAUPAL_METRICS_TOKEN` | unset | Enable [per-worker Prometheus metrics](README.md#monitoring-the-relay) with this bearer token |
 | `CHAUPAL_SYNC_PUBKEY` | unset | On the primary, allow this backup's 64-character hex public key to read private data and upload signed events |
 
 ### Joining with the institute's account

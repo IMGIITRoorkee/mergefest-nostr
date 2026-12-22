@@ -23,6 +23,7 @@ type Props = {
   publishPost?: (event: Event) => Promise<unknown>;
   reply?: { parent: Event; close: () => void };
   canCreateEvents?: boolean;
+  isClub?: boolean;
   editingEvent?: CalendarEvent | null;
   onCancelEdit?: () => void;
 };
@@ -102,6 +103,7 @@ export function Composer({
   publishPost,
   reply,
   canCreateEvents = false,
+  isClub = false,
   editingEvent = null,
   onCancelEdit,
 }: Props) {
@@ -144,6 +146,9 @@ export function Composer({
   const [endDate, setEndDate] = useState(initial.endDate);
   const [startTime, setStartTime] = useState(initial.startTime);
   const [endTime, setEndTime] = useState(initial.endTime);
+  const [capacity, setCapacity] = useState(
+    editingEvent?.rawTags.find((t) => t[0] === "capacity")?.[1] ?? "",
+  );
   const [location, setLocation] = useState(initial.location);
   const [description, setDescription] = useState(initial.description);
 
@@ -159,6 +164,7 @@ export function Composer({
     setStartTime("18:00");
     setEndTime("");
     setLocation("");
+    setCapacity("");
     setDescription("");
   }
 
@@ -252,6 +258,7 @@ export function Composer({
           ? Number(editingEvent.start)
           : istDateTimeToUnix(startDate, startTime);
         tags.push(["start", String(startTs)]);
+        if (!editingEvent && isClub && capacity) tags.push(["capacity", capacity]);
         if (!editingEvent) tags.push(["start_tzid", "Asia/Kolkata"]);
         if (endTime || endDate) {
           const effectiveEndDate = endDate || startDate;
@@ -510,6 +517,25 @@ export function Composer({
               </>
             )}
 
+            {!isWholeDay && isClub && (!editingEvent || capacity) && (
+              <label>
+                Places (optional, fixed at publication)
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={capacity}
+                  disabled={!!editingEvent || !connected}
+                  onChange={(e) => setCapacity(e.target.value)}
+                  placeholder="Leave blank for no sign-ups"
+                />
+                {editingEvent && (
+                  <small>
+                    Create a new event to change capacity. Existing seats are protected.
+                  </small>
+                )}
+              </label>
+            )}
             <label>
               Place
               <input

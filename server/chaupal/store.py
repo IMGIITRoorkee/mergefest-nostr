@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
 from pathlib import Path
 
+from . import registrations
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
@@ -206,9 +207,11 @@ class Store:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            registrations.initialize(self.db)
             self._index_replacements()
             self._index_tags()
             self._backfill_expirations()
+            self._index_trending_tags()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -294,6 +297,17 @@ class Store:
                 )
             self.db.execute("PRAGMA user_version = 3")
 
+    def _index_trending_tags(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+                return
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS tags_recent"
+                " ON event_tags (letter, tagged_at DESC, value, event_id)"
+            )
+            self.db.execute("PRAGMA user_version = 4")
+
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
             "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
@@ -339,6 +353,7 @@ class Store:
                 self._add_to_feed(event=event)
                 return True
             key = _replacement_key(event)
+            registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
                 """
                 INSERT OR IGNORE INTO events
@@ -691,6 +706,7 @@ class Store:
             self.db.executemany(
                 "INSERT INTO members VALUES (:pubkey, :handle, :role, :joined_at)", members
             )
+            registrations.release_departed(self.db)
             self.db.execute("DELETE FROM banned_keys")
             self.db.executemany(
                 "INSERT INTO banned_keys (pubkey, handle, role, banned_at)"
@@ -731,6 +747,33 @@ class Store:
                 (json.dumps(times + [now] * count),),
             )
             return True
+
+    def trending_tags(self, *, days: int = 7, limit: int = 10) -> list[dict]:
+        """Most-used #t tags in the last `days` days, ranked by distinct authors."""
+        now = self.now()
+        cutoff = int(now) - days * 24 * 60 * 60
+        rows = self.db.execute(
+            """
+            SELECT LOWER(et.value) AS tag, COUNT(DISTINCT e.pubkey) AS count
+            FROM event_tags et INDEXED BY tags_recent
+            CROSS JOIN events e ON e.id = et.event_id
+            WHERE et.letter = 't'
+              AND et.tagged_at >= ?
+              AND e.kind IN (1, 1068, 31922, 31923)
+              AND e.id NOT IN (SELECT id FROM hidden_posts)
+              AND NOT EXISTS (
+                  SELECT 1 FROM hidden_slots h
+                  WHERE h.pubkey = e.pubkey AND h.kind = e.kind AND h.key = e.replacement_key
+              )
+              AND e.pubkey NOT IN (SELECT pubkey FROM banned_keys)
+              AND (e.expires_at IS NULL OR e.expires_at > ?)
+            GROUP BY LOWER(et.value)
+            ORDER BY count DESC, tag ASC
+            LIMIT ?
+            """,
+            (cutoff, now, limit),
+        ).fetchall()
+        return [{"tag": row["tag"], "count": row["count"]} for row in rows]
 
     # --------------------------------------------------------------- moderation
 
@@ -1119,6 +1162,7 @@ class Store:
             (pubkey, handle, role, int(time.time())),
         )
         self.db.execute("DELETE FROM members WHERE pubkey = ?", (pubkey,))
+        registrations.release_departed(self.db)
 
     def unban_handle(self, handle: str) -> str:
         """Lift a ban. Returns the role the key had, which isn't given back automatically."""
@@ -1179,6 +1223,7 @@ class Store:
         check_handle(handle)
         with self.db:
             cursor = self.db.execute("DELETE FROM members WHERE handle = ?", (handle,))
+            registrations.release_departed(self.db)
             if cursor.rowcount == 0:
                 raise ValueError("no member has that handle")
 
