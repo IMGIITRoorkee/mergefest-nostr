@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { newSecretKey } from "../src/lib/keys";
 import { Feed } from "../src/components/Feed";
+import { checkClock } from "../src/lib/clock";
 import { FakeRelay } from "./fakeRelay";
 
 const NOW = 1765000000;
@@ -328,6 +329,21 @@ describe("Feed after a reconnect", () => {
     send(first, [post("from the future", NOW + 900)]);
 
     vi.setSystemTime((NOW + 600) * 1000);
+    const second = connectedRelay();
+    rerender(feed(second));
+    expect(sinceAskedFor(second)).toEqual([NOW - 60, NOW - 60]);
+  });
+
+  it("isn't fooled by one when the computer's clock is fast either", async () => {
+    vi.useFakeTimers({ now: (NOW + 1200) * 1000 });
+    vi.stubGlobal("fetch", async () =>
+      Response.json({}, { headers: { Date: new Date(NOW * 1000).toUTCString() } }),
+    );
+    await checkClock("ws://relay.test");
+    const first = connectedRelay();
+    const { rerender } = render(feed(first));
+    send(first, [post("from the future", NOW + 600)]);
+
     const second = connectedRelay();
     rerender(feed(second));
     expect(sinceAskedFor(second)).toEqual([NOW - 60, NOW - 60]);

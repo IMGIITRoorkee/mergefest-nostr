@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import App from "../src/App";
-import { clockWarning, nowSeconds, offsetFromDate } from "../src/lib/clock";
+import { checkClock, clockWarning, nowSeconds, offsetFromDate } from "../src/lib/clock";
 import { newSecretKey, saveSecretKey } from "../src/lib/keys";
 import { FakeRelay } from "./fakeRelay";
 
@@ -15,7 +15,7 @@ const RELAY_TIME = Date.UTC(2026, 11, 20, 4, 0, 0);
 const MINUTE = 60_000;
 
 /** The relay (port 8000) answers the information document with its own time in Date. */
-function relayAnswers(url: string) {
+async function relayAnswers(url: string) {
   if (url.endsWith("/api/admin/reports")) return new Response(null, { status: 403 });
   if (url.includes(":8000")) {
     return Response.json(
@@ -82,6 +82,94 @@ describe("with the relay answering", () => {
     await openApp(RELAY_TIME + 20 * MINUTE);
     await act(() => vi.advanceTimersByTimeAsync(90_000));
     expect(nowSeconds()).toBe(RELAY_TIME / 1000 + 90);
+  });
+});
+
+describe("signed out", () => {
+  /** Press Join, and return how many seconds from the relay's time the request was dated. */
+  async function pressJoin() {
+    const fetched = vi.mocked(fetch);
+    fireEvent.change(screen.getByLabelText(/^Handle/), { target: { value: "meera" } });
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const call = fetched.mock.calls.find(([url]) => String(url).endsWith("/api/join"));
+    const token = new Headers(call?.[1]?.headers).get("Authorization")!.replace("Nostr ", "");
+    return JSON.parse(atob(token)).created_at - RELAY_TIME / 1000;
+  }
+
+  it("warns about a fast clock and dates the request to join by the relay's clock", async () => {
+    vi.useFakeTimers({ now: RELAY_TIME + 20 * MINUTE });
+    render(<App />);
+    await act(async () => FakeRelay.latest.succeed());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText(/Your clock is 20 minutes fast\./)).toBeInTheDocument();
+    expect(await pressJoin()).toBe(0);
+  });
+
+  it("finds out the relay's time before joining, even if we aren't connected yet", async () => {
+    vi.useFakeTimers({ now: RELAY_TIME + 20 * MINUTE });
+    render(<App />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(await pressJoin()).toBe(0);
+  });
+});
+
+describe("when the computer's clock is put right", () => {
+  const warning = () => screen.queryByText(/Your clock is/);
+
+  it.each([
+    [
+      "the tab is shown again",
+      () => act(async () => void document.dispatchEvent(new Event("visibilitychange"))),
+    ],
+    ["a few seconds pass", () => act(() => vi.advanceTimersByTimeAsync(5000))],
+  ])("notices when %s", async (_, wait) => {
+    await openApp(RELAY_TIME + 20 * MINUTE);
+    expect(warning()).toBeInTheDocument();
+    vi.setSystemTime(RELAY_TIME);
+    await wait();
+    expect(warning()).not.toBeInTheDocument();
+    const sent = await post("Fixed my clock");
+    expect(sent?.created_at).toBe(RELAY_TIME / 1000);
+  });
+
+  it("asks once for each change, and not while nothing changes", async () => {
+    await openApp(RELAY_TIME + 20 * MINUTE);
+    vi.setSystemTime(RELAY_TIME);
+    vi.mocked(fetch).mockClear();
+    await act(() => vi.advanceTimersByTimeAsync(10 * MINUTE));
+    const asked = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(":8000"));
+    expect(asked).toHaveLength(1);
+  });
+});
+
+describe("checkClock", () => {
+  const answer = (time: number) =>
+    Response.json({}, { headers: { Date: new Date(time).toUTCString() } });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: RELAY_TIME + 20 * MINUTE });
+  });
+
+  it("keeps what it knows when a later check gets no answer", async () => {
+    await checkClock("ws://relay.test");
+    expect(nowSeconds()).toBe(RELAY_TIME / 1000 + 20 * 60);
+    vi.stubGlobal("fetch", async () => answer(RELAY_TIME));
+    await checkClock("ws://relay.test");
+    vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+    await checkClock("ws://relay.test");
+    expect(nowSeconds()).toBe(RELAY_TIME / 1000);
+  });
+
+  it("ignores an old answer that comes after a newer one", async () => {
+    let answerFirst: (response: Response) => void = () => {};
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => (answerFirst = resolve)));
+    const first = checkClock("ws://relay.test");
+    vi.stubGlobal("fetch", async () => answer(RELAY_TIME));
+    await checkClock("ws://relay.test");
+    answerFirst(answer(RELAY_TIME + 5 * MINUTE));
+    await first;
+    expect(nowSeconds()).toBe(RELAY_TIME / 1000);
   });
 });
 
