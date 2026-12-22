@@ -77,7 +77,7 @@ it.each(["live", "after reconnect"])("refreshes posts when visibility changes %s
   expect(screen.queryByText("Example")).toBeNull();
   expect(current.subscribe).toHaveBeenCalledTimes(3);
   expect(current.subscribe.mock.calls[2][0][0]).toEqual({
-    kinds: [1, 1068, 31922, 31923],
+    kinds: [1, 1068, 31922, 31923, 30023],
     limit: 200,
   });
 });

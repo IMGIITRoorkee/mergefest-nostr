@@ -1,6 +1,9 @@
 import { useState } from "react";
 import type { Event } from "nostr-tools";
-import type { Profile } from "../lib/posts";
+import { NOTICE_KIND } from "../lib/events";
+import { LongNotice, type NoticeEditor } from "./LongNotice";
+import { publishedAt } from "../lib/notices";
+import { formatFullTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
@@ -8,6 +11,7 @@ import { TextContent } from "./TextContent";
 type Props = {
   event: Event;
   children?: React.ReactNode;
+  noticeEditor?: NoticeEditor;
   pollContent?: React.ReactNode;
   context?: string;
   /** Like "Expires in 2 days", for a post that goes away. */
@@ -41,6 +45,7 @@ export function Post({
   profile,
   handle,
   children,
+  noticeEditor,
   pollContent,
   context,
   expiry,
@@ -58,7 +63,9 @@ export function Post({
   const [bookmarkError, setBookmarkError] = useState("");
 
   const name = profile?.name || handle || shortKey(event.pubkey);
-  const picture = validHttpsUrl(profile?.picture);
+  const notice = event.kind === NOTICE_KIND;
+  const original = notice ? publishedAt(event) : event.created_at;
+  const picture = notice ? undefined : validHttpsUrl(profile?.picture);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showPicture = picture !== undefined && picture !== failedUrl;
 
@@ -110,11 +117,20 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <RelativeTime createdAt={event.created_at} />
+          <RelativeTime createdAt={original} />
+          {original < event.created_at && (
+            <span className="muted" title={formatFullTime(event.created_at)}>
+              Edited
+            </span>
+          )}
           {expiry && <span className="post-expiry">{expiry}</span>}
         </header>
         {context && <div className="reply-context">{context}</div>}
-        <TextContent content={event.content} />
+        {notice ? (
+          <LongNotice event={event} editor={noticeEditor} />
+        ) : (
+          <TextContent content={event.content} />
+        )}
         {pollContent}
         <footer className="post-actions">
           {event.kind === 1 && (

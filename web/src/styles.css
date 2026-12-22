@@ -190,6 +190,81 @@ label textarea {
 }
 
 .composer-tabs,
+.notice-form .composer-footer {
+  flex-wrap: wrap;
+}
+
+.notice-actions {
+  display: flex;
+  gap: 14px;
+}
+
+.notice-actions [aria-pressed="true"] {
+  font-weight: 700;
+  box-shadow: 0 2px var(--accent);
+  border-radius: 0;
+}
+
+.notice-form .composer-footer small {
+  margin-right: auto;
+}
+
+.long-notice,
+.notice-preview {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.long-notice > h2,
+.notice-preview > h2 {
+  margin: 8px 0 4px;
+  font-size: 1.2rem;
+}
+
+.long-notice > p,
+.notice-preview > p {
+  margin: 0 0 6px;
+  color: var(--muted);
+}
+
+.notice-excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.notice-markdown {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+}
+
+.notice-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.1rem;
+  margin: 14px 0 6px;
+}
+
+.notice-markdown :is(p, ul, ol) {
+  margin: 6px 0;
+}
+
+.notice-markdown a {
+  color: var(--accent);
+}
+
+.notice-markdown pre {
+  background: var(--bg);
+  padding: 10px;
+  overflow-x: auto;
+}
+
+.notice-markdown blockquote {
+  margin: 8px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent);
+}
+
+.composer-tabs,
 .event-kind-toggle {
   display: inline-flex;
   gap: 6px;
