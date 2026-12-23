@@ -35,9 +35,13 @@ function article(key = newSecretKey()) {
   );
 }
 
-it("reads a Nostr Dev Kit article without loading its cover and reports its address", async () => {
+it("shows the author avatar but not the Nostr Dev Kit article cover and reports its address", async () => {
   const event = article();
-  const { container } = render(<Post event={event} />);
+  const picture = "https://images.example/avatar";
+  const { container } = render(
+    <Post event={event} profile={{ picture, createdAt: event.created_at }} />,
+  );
+  expect(container.querySelector(".avatar img")).toHaveAttribute("src", picture);
   expect(screen.getByText("Hostel checklist")).toBeVisible();
   expect(screen.getByText("What to pack")).toBeVisible();
   expect(container.querySelector("time")).toHaveAttribute(
@@ -46,10 +50,13 @@ it("reads a Nostr Dev Kit article without loading its cover and reports its addr
   );
   expect(screen.queryByText("Packing list")).toBeNull();
   expect(screen.queryByText("Edit")).toBeNull();
-  click("Read full notice");
+  await act(async () => {
+    click("Read full notice");
+    await vi.dynamicImportSettled();
+  });
   expect(await screen.findByRole("heading", { name: "Packing list" })).toBeVisible();
   expect(screen.getAllByRole("listitem")).toHaveLength(2);
-  expect(container.querySelector("img")).toBeNull();
+  expect(Array.from(container.querySelectorAll("img"), (img) => img.src)).toEqual([picture]);
   expect(signReport(event, "spam", newSecretKey()).tags).toContainEqual([
     "a",
     "30023:" + event.pubkey + ":docs:hostel",
@@ -183,6 +190,22 @@ it("falls back to plain text and keeps the received date when metadata is missin
   const edit = noticeTemplate({ title: "Update", summary: "", content: "Bring ID" }, "new", event);
   expect(edit.tags).toContainEqual(["published_at", String(event.created_at)]);
   expect(edit.tags).toContainEqual(["d", ""]);
+});
+
+it("gives an edit a newer timestamp even if both saves happen in the same second", () => {
+  const first = article();
+  vi.useFakeTimers({ now: first.created_at * 1000 });
+  try {
+    const edit = noticeTemplate(
+      { title: "Correction", summary: "", content: "Bring ID" },
+      "unused",
+      first,
+    );
+    expect(edit.created_at).toBe(first.created_at + 1);
+    expect(edit.tags).toContainEqual(["published_at", noticeTag(first, "published_at")]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("breaks ties by lowest id while keeping other authors and waiting posts separate", () => {
