@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { waitFor, fireEvent, render, screen } from "@testing-library/react";
+import { act, waitFor, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
@@ -377,6 +377,50 @@ describe("NIP-52 calendar events", () => {
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(screen.getByLabelText("Title")).toHaveAttribute("readonly");
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  });
+
+  it("keeps another event's edit open when an earlier save finishes", async () => {
+    const user = userEvent.setup();
+    let accept!: () => void;
+    const relay = {
+      publish: () => new Promise<void>((resolve) => (accept = resolve)),
+    } as unknown as Relay;
+    const secretKey = newSecretKey();
+    const onCancelEdit = vi.fn();
+    const composerFor = (name: string) => {
+      const event = parseCalendarEvent(
+        makeEvent({
+          tags: [
+            ["d", name],
+            ["title", name],
+            ["start", String(istDateTimeToUnix("2026-12-18", "18:00"))],
+          ],
+        }),
+      );
+      return (
+        <Composer
+          key={name}
+          relay={relay}
+          secretKey={secretKey}
+          connected
+          canCreateEvents
+          editingEvent={event}
+          onCancelEdit={onCancelEdit}
+        />
+      );
+    };
+    const { rerender } = render(composerFor("Quiz"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    rerender(composerFor("Workshop"));
+    await user.type(screen.getByLabelText("Title"), " in Hall B");
+
+    await act(async () => accept());
+    expect(onCancelEdit).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Title")).toHaveValue("Workshop in Hall B");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await act(async () => accept());
+    expect(onCancelEdit).toHaveBeenCalledOnce();
   });
 
   it("disables event publishing while offline", async () => {

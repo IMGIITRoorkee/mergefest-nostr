@@ -172,6 +172,13 @@ export function Composer({
   const [error, setError] = useState("");
   // State updates are async, so a fast double submit could slip past `sending`.
   const sendingRef = useRef(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   function resetEventForm() {
     setTitle("");
@@ -339,6 +346,8 @@ export function Composer({
         secretKey,
       );
       await relay.publish(event);
+      // Another event may have been opened for editing meanwhile, so leave its form alone.
+      if (!mountedRef.current) return;
       resetEventForm();
       if (editingEvent && onCancelEdit) {
         onCancelEdit();
