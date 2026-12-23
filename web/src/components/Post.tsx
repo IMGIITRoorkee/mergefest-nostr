@@ -160,7 +160,13 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <RelativeTime createdAt={original} />
+          {link ? (
+            <a className="post-permalink" data-post-route href={link}>
+              <RelativeTime createdAt={original} />
+            </a>
+          ) : (
+            <RelativeTime createdAt={original} />
+          )}
           {original < event.created_at && (
             <span className="muted" title={formatFullTime(event.created_at)}>
               Edited
