@@ -279,7 +279,7 @@ describe("Feed after a reconnect", () => {
     const second = connectedRelay();
     rerender(feed(second));
     expect(first.subscriptions[0].closed).toBe(true);
-    expect(sinceAskedFor(second)).toEqual([NOW - 160, NOW - 160]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 160, undefined]);
     // The old posts stay while it catches up.
     expect(shownPosts()).toEqual(["quiz", "movie"]);
 
@@ -295,7 +295,7 @@ describe("Feed after a reconnect", () => {
     const { rerender } = render(feed(first));
     expect(first.subscriptions[0].filters).toEqual([
       { kinds: [1, 1068, 31922, 31923], "#t": ["quiz"], limit: 200 },
-      { kinds: [0] },
+      { kinds: [0], limit: 0 },
     ]);
     send(first, [post("round one", NOW - 100)]);
 
@@ -305,7 +305,7 @@ describe("Feed after a reconnect", () => {
     // Profiles have no hashtags, so only the posts are filtered by tag.
     expect(second.subscriptions[0].filters).toEqual([
       { kinds: [1, 1068, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
-      { kinds: [0], since: NOW - 160 },
+      { kinds: [0], limit: 0 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
     expect(shownPosts()).toEqual(["round two", "round one"]);
@@ -319,7 +319,7 @@ describe("Feed after a reconnect", () => {
 
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([NOW - 70, NOW - 70]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 70, undefined]);
   });
 
   it("isn't fooled by a post dated in the future", () => {
@@ -330,7 +330,7 @@ describe("Feed after a reconnect", () => {
     vi.setSystemTime((NOW + 600) * 1000);
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([NOW - 60, NOW - 60]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 60, undefined]);
   });
 
   it("loads everything again if the connection dropped before EOSE", () => {
@@ -359,7 +359,7 @@ describe("Feed after a reconnect", () => {
 
     const third = connectedRelay();
     rerender(feed(third));
-    expect(sinceAskedFor(third)).toEqual([NOW - 560, NOW - 560]);
+    expect(sinceAskedFor(third)).toEqual([NOW - 560, undefined]);
   });
 
   it("doesn't go back to the loading message", () => {
@@ -472,23 +472,27 @@ it("keeps calendar cards separate and reporting available on threaded notes", ()
   expect(screen.getByText("Campus fest")).toBeVisible();
 });
 
+function likes(relay: FakeRelay) {
+  return relay.subscriptions.filter((s) => s.filters[0].kinds?.includes(REACTION_KIND));
+}
+
 describe("Feed likes subscriptions", () => {
   it("subscribes only for new posts without reopening existing subscriptions", () => {
     const first = connectedRelay();
     render(feed(first));
-    expect(first.subscriptions).toHaveLength(1);
+    expect(likes(first)).toHaveLength(0);
 
     send(first, [post("quiz", NOW - 100), post("movie", NOW - 200)]);
-    expect(first.subscriptions).toHaveLength(2);
-    expect(first.subscriptions[1].filters).toEqual([
+    expect(likes(first)).toHaveLength(1);
+    expect(likes(first)[0].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["quiz", "movie"], limit: 500 },
     ]);
-    expect(first.subscriptions[1].closed).toBe(false);
+    expect(likes(first)[0].closed).toBe(false);
 
     send(first, [post("live", NOW - 10)], { eose: false });
-    expect(first.subscriptions).toHaveLength(3);
-    expect(first.subscriptions[1].closed).toBe(false);
-    expect(first.subscriptions[2].filters).toEqual([
+    expect(likes(first)).toHaveLength(2);
+    expect(likes(first)[0].closed).toBe(false);
+    expect(likes(first)[1].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["live"], limit: 500 },
     ]);
   });
@@ -498,7 +502,7 @@ describe("Feed likes subscriptions", () => {
     render(feed(first));
 
     send(first, [post("popular", NOW - 500), post("other", NOW - 600)]);
-    const initialLikeSub = first.subscriptions[1];
+    const initialLikeSub = likes(first)[0];
 
     const page1: Event[] = Array.from({ length: 500 }, (_, i) => ({
       id: `p1-${i}`,
@@ -514,11 +518,11 @@ describe("Feed likes subscriptions", () => {
       initialLikeSub.oneose();
     });
 
-    expect(first.subscriptions[2].filters).toEqual([
+    expect(likes(first)[1].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["popular", "other"], until: NOW - 100, limit: 500 },
     ]);
 
-    const page2Sub = first.subscriptions[2];
+    const page2Sub = likes(first)[1];
     const page2: Event[] = Array.from({ length: 500 }, (_, i) => ({
       id: `p2-${i}`,
       pubkey: (500 + i).toString(16).padStart(64, "0"),
@@ -534,11 +538,11 @@ describe("Feed likes subscriptions", () => {
     });
 
     expect(page2Sub.closed).toBe(true);
-    expect(first.subscriptions[3].filters).toEqual([
+    expect(likes(first)[2].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["popular", "other"], until: NOW - 101, limit: 500 },
     ]);
 
-    const page3Sub = first.subscriptions[3];
+    const page3Sub = likes(first)[2];
     const otherLikes: Event[] = [0, 1, 2].map((i) => ({
       id: `other-${i}`,
       pubkey: (1000 + i).toString(16).padStart(64, "0"),
@@ -868,3 +872,82 @@ describe("Feed while you're reading", () => {
     expect(newPostsButton()).toHaveTextContent("1 new post");
   });
 });
+
+it("looks up older profiles by feed author and keeps newer live edits", async () => {
+  const relay = connectedRelay();
+  render(<Feed relay={relay as unknown as Relay} handles={new Map()} secretKey={newSecretKey()} />);
+  const first = post("Notice", NOW);
+  const profile = { ...post('{"name":"Quiz Club"}', NOW - 10000), kind: 0 };
+  send(relay, [first, post("Second notice", NOW - 1)]);
+  const lookup = relay.subscriptions.find(
+    (s) => s.filters[0].kinds?.includes(0) && s.filters[0].authors,
+  );
+  expect(lookup?.filters[0].authors).toEqual([first.pubkey]);
+  act(() => {
+    lookup!.onevent(profile);
+    lookup!.oneose();
+  });
+  expect(screen.getAllByText("Quiz Club")).toHaveLength(2);
+  expect(screen.getAllByText("Report profile")).toHaveLength(2);
+  expect(lookup!.closed).toBe(true);
+  send(relay, [{ ...profile, created_at: NOW, content: '{"name":"New name"}' }], { eose: false });
+  expect(screen.getAllByText("New name")).toHaveLength(2);
+});
+
+it("respects the relay cap, queues new authors and reloads on reconnect", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 2 } }));
+  const relay = connectedRelay();
+  const { rerender, unmount } = render(feed(relay));
+  const authors = ["a", "b", "c", "d"].map((letter) => letter.repeat(64));
+  const events = authors.map((pubkey, i) => ({ ...post("Note " + i, NOW - i), pubkey }));
+  const lookups = (r: FakeRelay) =>
+    r.subscriptions.filter((s) => s.filters[0].authors && !s.closed);
+  send(relay, events.slice(0, 2));
+  await screen.findByText("Load older posts");
+  expect(lookups(relay)).toHaveLength(1);
+  expect(lookups(relay)[0].filters[0].authors).toEqual(authors.slice(0, 2));
+  fireEvent.click(screen.getByText("Load older posts"));
+  send(relay, events.slice(2, 3));
+  send(relay, events.slice(3), { eose: false });
+  expect(lookups(relay)).toHaveLength(1);
+  act(() => lookups(relay)[0].oneose());
+  expect(lookups(relay)[0].filters[0].authors).toEqual(authors.slice(2));
+  const second = connectedRelay();
+  rerender(feed(second));
+  expect(lookups(relay)).toHaveLength(0);
+  expect(lookups(second)[0].filters[0].authors).toHaveLength(2);
+  unmount();
+  expect(lookups(second)).toHaveLength(0);
+});
+
+it.each(["CLOSED", "timeout"])(
+  "retries failed profile authors on the next feed change after %s",
+  (failure) => {
+    vi.useFakeTimers();
+    try {
+      const relay = connectedRelay();
+      render(feed(relay));
+      const first = post("First", NOW);
+      const second = { ...post("Second", NOW - 1), pubkey: "b".repeat(64) };
+      const lookups = () => relay.subscriptions.filter((s) => s.filters[0].authors);
+      send(relay, [first, second]);
+      const lookup = lookups()[0];
+      expect(lookup.filters[0].authors).toEqual([first.pubkey, second.pubkey]);
+      act(() => {
+        if (failure === "CLOSED") lookup.onclose!();
+        else vi.advanceTimersByTime(60_000);
+      });
+      expect(lookup.closed).toBe(true);
+      expect(lookups()).toHaveLength(1);
+
+      send(relay, [post("Third", NOW + 1)], { eose: false });
+      expect(lookups()).toHaveLength(2);
+      expect(lookups()[1].filters).toEqual(lookup.filters);
+      act(() => lookups()[1].oneose());
+      send(relay, [post("Fourth", NOW + 2)], { eose: false });
+      expect(lookups()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

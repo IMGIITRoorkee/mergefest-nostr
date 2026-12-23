@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Event } from "nostr-tools";
 import { expiresAt, expiryLabel, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
 import { useOutboxFeed } from "../lib/outbox";
 import type { RelayPool } from "../lib/pool";
-import { newer } from "../lib/relayList";
 import { Post } from "./Post";
 import { RelayStatus } from "./RelayStatus";
 
@@ -19,6 +18,9 @@ type Props = {
   onAllow: (url: string) => void;
   handles: Handles;
   onRetry?: (event: Event, urls: string[]) => void;
+  followListEvent?: Event | null;
+  followListLoaded?: boolean;
+  onToggleFollow?: (pubkey: string) => Promise<void> | void;
 };
 
 /** The public keys in a NIP-02 follow list (kind 3). */
@@ -39,31 +41,22 @@ export function hostOf(url: string) {
  * The campus feed stays on our relay; this one can reach other relays.
  */
 export function FollowingFeed(props: Props) {
-  const { pool, ourUrl, pubkey, readRelays, trusted, onAllow, handles, onRetry } = props;
+  const {
+    pool,
+    ourUrl,
+    pubkey,
+    readRelays,
+    trusted,
+    onAllow,
+    handles,
+    onRetry,
+    followListEvent = null,
+    followListLoaded = true,
+    onToggleFollow,
+  } = props;
   const lookIn = useMemo(() => [...new Set([ourUrl, ...readRelays])], [ourUrl, readRelays]);
-  const lookInKey = lookIn.join(" ");
-
-  // Your follow list, from our relay and your read relays.
-  const [followList, setFollowList] = useState<Event | null>(null);
-  const [followsLoaded, setFollowsLoaded] = useState(false);
-  useEffect(() => {
-    let waiting = lookIn.length;
-    const subs = lookIn.map((url) =>
-      pool.subscribe(url, [{ kinds: [3], authors: [pubkey] }], {
-        onevent: (event) => {
-          if (event.kind === 3 && event.pubkey === pubkey) setFollowList((c) => newer(c, event));
-        },
-        oneose: () => {
-          waiting -= 1;
-          if (waiting === 0) setFollowsLoaded(true);
-        },
-      }),
-    );
-    return () => subs.forEach((sub) => sub.close());
-    // lookInKey stands for lookIn.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pool, pubkey, lookInKey]);
-  const follows = useMemo(() => followsOf(followList), [followList]);
+  const follows = useMemo(() => followsOf(followListEvent), [followListEvent]);
+  const followsLoaded = followListLoaded || Boolean(followListEvent);
 
   const {
     items: all,
@@ -124,6 +117,9 @@ export function FollowingFeed(props: Props) {
                 expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
+                canFollow={Boolean(onToggleFollow && event.pubkey !== pubkey)}
+                isFollowing={follows.includes(event.pubkey)}
+                onToggleFollow={onToggleFollow}
               >
                 {elsewhere && (
                   <small className="post-via">via {relays.map(hostOf).join(", ")}</small>
