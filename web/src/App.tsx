@@ -14,17 +14,31 @@ import { YourKey } from "./components/YourKey";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
+import { RELAY_URL, useRelay } from "./lib/relay";
+import {
+  extensionSigner,
+  extensionWasChosen,
+  forgetSignerChoice,
+  rememberExtensionChoice,
+  storedKeySigner,
+  type Signer,
+} from "./lib/signer";
 import { useAllowedRelays } from "./lib/allowedRelays";
 import { publishToRelays, useMyRelays } from "./lib/myRelays";
 import { RelayPool } from "./lib/pool";
 import { recordPost, usePendingPosts } from "./lib/postStatus";
-import { RELAY_URL, useRelay } from "./lib/relay";
 import { normalizeRelayUrl, readRelays, writeRelays } from "./lib/relayList";
 
 const OUR_URL = normalizeRelayUrl(RELAY_URL) ?? RELAY_URL;
 
 export default function App() {
-  const [secretKey, setSecretKey] = useState(loadSecretKey);
+  const [secretKey, setSecretKey] = useState<Uint8Array | null>(loadSecretKey);
+  const [signer, setSigner] = useState<Signer | null>(() => {
+    return secretKey ? storedKeySigner(secretKey) : null;
+  });
+  const [pubkey, setPubkey] = useState<string | null>(() =>
+    secretKey ? publicKeyOf(secretKey) : null,
+  );
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
@@ -39,7 +53,6 @@ export default function App() {
   useEffect(() => pool.setMain(OUR_URL, relay), [pool, relay]);
   useEffect(() => () => pool.closeAll(), [pool]);
 
-  const pubkey = secretKey ? publicKeyOf(secretKey) : null;
   const myRelays = useMyRelays(pool, OUR_URL, pubkey);
   const myWriteRelays = writeRelays(myRelays.relays);
   const myReadRelays = readRelays(myRelays.relays);
@@ -90,19 +103,71 @@ export default function App() {
   const myRole = pubkey ? roles.get(pubkey) : undefined;
   const allowEvents = canHostEvents(myRole);
 
-  function rememberKey(key: Uint8Array) {
-    saveSecretKey(key);
-    setSecretKey(key);
+  useEffect(() => {
+    let cancelled = false;
+    signer
+      ?.getPublicKey()
+      .then((key) => {
+        if (!cancelled) setPubkey(key);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPubkey(null);
+          if (signer?.kind === "extension") {
+            forgetSignerChoice();
+            setSigner(null);
+          }
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signer]);
+
+  useEffect(() => {
+    if (signer || !extensionWasChosen()) return;
+    let cancelled = false;
+    let attempts = 0;
+    const checkExtension = () => {
+      if (cancelled) return;
+      if (window.nostr) {
+        setSigner(extensionSigner());
+        return;
+      }
+      if (attempts++ < 20) setTimeout(checkExtension, 100);
+    };
+    checkExtension();
+    return () => {
+      cancelled = true;
+    };
+  }, [signer]);
+
+  function rememberSigner(next: Signer, key?: Uint8Array) {
+    setPubkey(null);
+    if (key) {
+      saveSecretKey(key);
+      forgetSignerChoice();
+    } else {
+      forgetSecretKey();
+      rememberExtensionChoice();
+    }
+    setSecretKey(key ?? null);
+    setSigner(next);
     reload();
     setRoleVersion((v) => v + 1);
   }
 
   function logOut() {
-    const sure = window.confirm(
-      "Your key is only saved in this browser. If you haven't kept a copy, you won't be able to post as this account again. Log out?",
-    );
-    if (!sure) return;
+    const message =
+      signer?.kind === "extension"
+        ? "You use a browser extension to sign in. Logging out will disconnect Chaupal from it on this device. Log out?"
+        : "Your key is only saved in this browser. If you haven't kept a copy, you won't be able to post as this account again. Log out?";
+    if (!window.confirm(message)) return;
     forgetSecretKey();
+    forgetSignerChoice();
+    setSigner(null);
+    setPubkey(null);
+    setView("campus");
     setSecretKey(null);
     setEditingEvent(null);
     setShowKey(false);
@@ -132,38 +197,41 @@ export default function App() {
             >
               {editingProfile ? "Close profile" : "Edit profile"}
             </button>
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                setView((v) => (v === "relays" ? "campus" : "relays"));
-                setShowKey(false);
-              }}
-            >
-              Relays
-            </button>
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                setShowKey((open) => !open);
-                setEditingProfile(false);
-              }}
-              aria-expanded={showKey}
-            >
-              Your key
-            </button>
+            {secretKey && (
+              <>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    setView((v) => (v === "relays" ? "campus" : "relays"));
+                    setShowKey(false);
+                  }}
+                >
+                  Relays
+                </button>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    setShowKey((open) => !open);
+                    setEditingProfile(false);
+                  }}
+                  aria-expanded={showKey}
+                >
+                  Your key
+                </button>
+              </>
+            )}
             <button type="button" className="link" onClick={logOut}>
               Log out
             </button>
           </div>
         )}
       </header>
-
       <main>
         {error && <p className="error">{error}</p>}
-        {secretKey && pubkey ? (
-          showKey ? (
+        {signer && pubkey ? (
+          showKey && secretKey ? (
             <YourKey
               key={pubkey}
               secretKey={secretKey}
@@ -171,20 +239,20 @@ export default function App() {
               onClose={() => setShowKey(false)}
             />
           ) : (
-            <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+            <Admin key={pubkey} signer={signer} handles={handles}>
               {relay && (
                 <>
                   {editingProfile && (
                     <EditProfile
                       key={pubkey}
                       relay={relay}
-                      secretKey={secretKey}
+                      signer={signer}
                       pubkey={pubkey}
                       connected={status === "connected"}
                       onClose={() => setEditingProfile(false)}
                     />
                   )}
-                  {view === "relays" ? (
+                  {view === "relays" && secretKey ? (
                     <RelaySettings
                       relays={myRelays.relays}
                       ourUrl={OUR_URL}
@@ -198,6 +266,8 @@ export default function App() {
                       <Composer
                         key={editingEvent ? editingEvent.id : "new"}
                         relay={relay}
+                        signer={signer}
+                        pubkey={pubkey}
                         secretKey={secretKey}
                         connected={canPost}
                         publishPost={publishPost}
@@ -245,6 +315,7 @@ export default function App() {
                         <Feed
                           relay={relay}
                           handles={handles}
+                          signer={signer}
                           secretKey={secretKey}
                           connected={canPost}
                           publishPost={publishPost}
@@ -267,7 +338,7 @@ export default function App() {
           )
         ) : (
           <>
-            <Join relay={relay} onReady={rememberKey} />
+            <Join relay={relay} onReady={rememberSigner} />
             {relay && <Feed relay={relay} handles={handles} />}
           </>
         )}

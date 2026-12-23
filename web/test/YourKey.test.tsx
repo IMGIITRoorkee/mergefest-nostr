@@ -195,7 +195,7 @@ describe("Join restore from backup", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
 
-    expect(onReady).toHaveBeenCalledWith(secretKey);
+    expect(onReady).toHaveBeenCalledWith(expect.objectContaining({ kind: "stored" }), secretKey);
   });
 
   it("loads an uploaded backup file and restores it", async () => {
@@ -217,6 +217,6 @@ describe("Join restore from backup", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
 
-    expect(onReady).toHaveBeenCalledWith(secretKey);
+    expect(onReady).toHaveBeenCalledWith(expect.objectContaining({ kind: "stored" }), secretKey);
   });
 });

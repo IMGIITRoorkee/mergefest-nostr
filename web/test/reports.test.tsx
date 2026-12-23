@@ -1,35 +1,46 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { finalizeEvent, Relay, verifyEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey, Relay, verifyEvent } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { Feed } from "../src/components/Feed";
 import { Report } from "../src/components/Report";
 import { Admin } from "../src/components/Admin";
-import { newSecretKey } from "../src/lib/keys";
-import { signReport } from "../src/lib/reports";
-
+import { signReport, adminRequest } from "../src/lib/reports";
+import { extensionSigner, storedKeySigner } from "../src/lib/signer";
+const newSecretKey = generateSecretKey;
 afterEach(() => vi.unstubAllGlobals());
 
 const post = finalizeEvent(
   { kind: 1, content: "Example", tags: [], created_at: 1 },
-  newSecretKey(),
+  generateSecretKey(),
 );
 
-it.each(["spam", "impersonation", "profanity", "other"] as const)("signs a %s report", (reason) => {
-  const report = signReport(post, reason, newSecretKey());
-  expect(report.kind).toBe(1984);
-  expect(verifyEvent(JSON.parse(JSON.stringify(report)))).toBe(true);
-  expect(report.tags).toEqual(
-    reason === "impersonation"
-      ? [
-          ["e", post.id],
-          ["p", post.pubkey, reason],
-        ]
-      : [
-          ["e", post.id, reason],
-          ["p", post.pubkey],
-        ],
-  );
-});
+function extensionFor(secretKey = generateSecretKey()) {
+  window.nostr = {
+    getPublicKey: async () => (await import("nostr-tools")).getPublicKey(secretKey),
+    signEvent: async (template) => finalizeEvent(template, secretKey),
+  };
+  return extensionSigner();
+}
+
+it.each(["spam", "impersonation", "profanity", "other"] as const)(
+  "signs a %s report",
+  async (reason) => {
+    const report = await signReport(post, reason, storedKeySigner(generateSecretKey()));
+    expect(report.kind).toBe(1984);
+    expect(verifyEvent(JSON.parse(JSON.stringify(report)))).toBe(true);
+    expect(report.tags).toEqual(
+      reason === "impersonation"
+        ? [
+            ["e", post.id],
+            ["p", post.pubkey, reason],
+          ]
+        : [
+            ["e", post.id, reason],
+            ["p", post.pubkey],
+          ],
+    );
+  },
+);
 
 it("lets a reporter retry after rejection and maps Abuse to profanity", async () => {
   const relay = new Relay("ws://localhost:8000");
@@ -37,7 +48,7 @@ it("lets a reporter retry after rejection and maps Abuse to profanity", async ()
     .spyOn(relay, "publish")
     .mockRejectedValueOnce(new Error())
     .mockResolvedValue("");
-  render(<Report relay={relay} post={post} secretKey={newSecretKey()} />);
+  render(<Report relay={relay} post={post} signer={storedKeySigner(generateSecretKey())} />);
   fireEvent.click(screen.getByText("Report"));
   fireEvent.change(screen.getByLabelText("Report reason"), { target: { value: "profanity" } });
   fireEvent.click(screen.getByText("Send report"));
@@ -91,7 +102,7 @@ it("loads the admin queue and signs the hide request for the selected post", asy
     .mockResolvedValueOnce(Response.json([{ ...summary, hidden: true }]));
   vi.stubGlobal("fetch", request);
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(generateSecretKey())}>
       Feed
     </Admin>,
   );
@@ -116,6 +127,58 @@ it("loads the admin queue and signs the hide request for the selected post", asy
   );
 });
 
+it("signs report events through an extension signer", async () => {
+  const signer = extensionFor();
+  const report = await signReport(post, "spam", signer);
+  expect(verifyEvent(JSON.parse(JSON.stringify(report)))).toBe(true);
+});
+
+it("sends extension-signed authorization for admin requests", async () => {
+  const signer = extensionFor();
+  const request = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", request);
+  const response = await adminRequest(signer, "reports");
+  expect(response.ok).toBe(true);
+  const [url, options] = request.mock.calls[0];
+  const event = JSON.parse(atob(options.headers.Authorization.split(" ")[1]));
+  expect(verifyEvent(event)).toBe(true);
+  expect(event.tags).toEqual(
+    expect.arrayContaining([
+      ["u", url],
+      ["method", "GET"],
+    ]),
+  );
+});
+
+it("shows the report action for an extension signer", () => {
+  const relay = new Relay("ws://localhost:8000");
+  vi.spyOn(relay, "connected", "get").mockReturnValue(true);
+  const subscribe = vi
+    .spyOn(relay, "subscribe")
+    .mockImplementation((filters, params) => relay.prepareSubscription(filters, params));
+  render(<Feed relay={relay} handles={new Map()} signer={extensionFor()} />);
+  act(() => {
+    subscribe.mock.calls[0][1].onevent?.(post);
+    subscribe.mock.calls[0][1].oneose?.();
+  });
+  expect(screen.getByRole("button", { name: "Report" })).toBeInTheDocument();
+});
+
+it("does not prompt an extension signer for admin authorization until Admin tools is clicked", async () => {
+  const signer = extensionFor();
+  const signEvent = vi.spyOn(window.nostr!, "signEvent");
+  const request = vi.fn().mockResolvedValue(Response.json([]));
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} signer={signer}>
+      Feed
+    </Admin>,
+  );
+  expect(signEvent).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Admin tools" }));
+  await screen.findByText("No reported posts.");
+  expect(signEvent).toHaveBeenCalledOnce();
+});
 const poll = finalizeEvent(
   {
     kind: 1068,
@@ -141,7 +204,16 @@ it("lets a member report a closed poll by event and author", async () => {
         Response.json({ counts: { a: 0, b: 0 }, selected: [], voters: 0 }),
       ),
   );
-  render(<Feed relay={relay} secretKey={newSecretKey()} handles={new Map()} />);
+  const key = newSecretKey();
+  render(
+    <Feed
+      relay={relay}
+      signer={storedKeySigner(key)}
+      currentPubkey={getPublicKey(key)}
+      secretKey={key}
+      handles={new Map()}
+    />,
+  );
   act(() => {
     subscribe.mock.calls[0][1].onevent?.(poll);
     subscribe.mock.calls[0][1].oneose?.();
@@ -169,7 +241,7 @@ it("shows admins the options of a hidden poll without fetching its results", asy
     );
   vi.stubGlobal("fetch", request);
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(newSecretKey())}>
       Feed
     </Admin>,
   );
@@ -191,7 +263,7 @@ it("bans the author of a reported post after confirming, and reloads the queue",
   vi.stubGlobal("fetch", request);
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(generateSecretKey())}>
       Feed
     </Admin>,
   );
@@ -215,7 +287,7 @@ it("doesn't ban anyone if the admin says no", async () => {
   vi.stubGlobal("fetch", request);
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(generateSecretKey())}>
       Feed
     </Admin>,
   );
@@ -225,13 +297,15 @@ it("doesn't ban anyone if the admin says no", async () => {
   confirm.mockRestore();
 });
 
-it("names the slot when reporting a profile or a calendar event, but not a post", () => {
+it("names the slot when reporting a profile or a calendar event, but not a post", async () => {
   const author = newSecretKey();
   const profileEvent = finalizeEvent(
     { kind: 0, content: JSON.stringify({ name: "Rude Name" }), tags: [], created_at: 1 },
     author,
   );
-  expect(signReport(profileEvent, "profanity", newSecretKey()).tags).toEqual([
+  expect(
+    (await signReport(profileEvent, "profanity", storedKeySigner(newSecretKey()))).tags,
+  ).toEqual([
     ["e", profileEvent.id, "profanity"],
     ["a", `0:${profileEvent.pubkey}:`],
     ["p", profileEvent.pubkey],
@@ -249,11 +323,11 @@ it("names the slot when reporting a profile or a calendar event, but not a post"
     },
     author,
   );
-  expect(signReport(calendar, "spam", newSecretKey()).tags).toContainEqual([
-    "a",
-    `31923:${calendar.pubkey}:quiz-1`,
-  ]);
-  expect(signReport(post, "spam", newSecretKey()).tags.some((tag) => tag[0] === "a")).toBe(false);
+  expect((await signReport(calendar, "spam", storedKeySigner(newSecretKey()))).tags).toContainEqual(
+    ["a", `31923:${calendar.pubkey}:quiz-1`],
+  );
+  const plain = await signReport(post, "spam", storedKeySigner(newSecretKey()));
+  expect(plain.tags.some((tag) => tag[0] === "a")).toBe(false);
 });
 
 it("lets members report a profile from a post and a calendar event from its card", () => {
@@ -277,7 +351,7 @@ it("lets members report a profile from a post and a calendar event from its card
     },
     author,
   );
-  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  render(<Feed relay={relay} handles={new Map()} signer={storedKeySigner(newSecretKey())} />);
   act(() => {
     const handlers = subscribe.mock.calls[0][1];
     handlers.onevent?.(note);
@@ -309,7 +383,7 @@ it("shows a reported profile in the admin queue and hides it by its id", async (
     .mockResolvedValueOnce(Response.json([{ ...summary, hidden: true }]));
   vi.stubGlobal("fetch", request);
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(newSecretKey())}>
       Feed
     </Admin>,
   );
@@ -346,7 +420,7 @@ it("shows a reported calendar event as an event card in the admin queue", async 
       .mockResolvedValueOnce(Response.json([summary])),
   );
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(newSecretKey())}>
       Feed
     </Admin>,
   );
@@ -355,7 +429,7 @@ it("shows a reported calendar event as an event card in the admin queue", async 
   expect(screen.getByText("2 reporters")).toBeInTheDocument();
 });
 
-it("ignores a d tag on a profile when it signs the report's slot address", () => {
+it("ignores a d tag on a profile when it signs the report's slot address", async () => {
   const author = newSecretKey();
   const profileWithD = finalizeEvent(
     {
@@ -366,10 +440,9 @@ it("ignores a d tag on a profile when it signs the report's slot address", () =>
     },
     author,
   );
-  expect(signReport(profileWithD, "profanity", newSecretKey()).tags).toContainEqual([
-    "a",
-    `0:${profileWithD.pubkey}:`,
-  ]);
+  expect(
+    (await signReport(profileWithD, "profanity", storedKeySigner(newSecretKey()))).tags,
+  ).toContainEqual(["a", `0:${profileWithD.pubkey}:`]);
 });
 
 it("hides a reported profile by its address, so an edit doesn't break the hide", async () => {
@@ -393,7 +466,7 @@ it("hides a reported profile by its address, so an edit doesn't break the hide",
     .mockResolvedValueOnce(Response.json([{ ...summary, hidden: true }]));
   vi.stubGlobal("fetch", request);
   render(
-    <Admin handles={new Map()} secretKey={newSecretKey()}>
+    <Admin handles={new Map()} signer={storedKeySigner(newSecretKey())}>
       Feed
     </Admin>,
   );
@@ -489,7 +562,13 @@ it("keeps a reply and its expiry when a different post is hidden", () => {
   const { relay, subscribe } = connectedRelay();
   const key = newSecretKey();
   const feed = (secretKey: Uint8Array) => (
-    <Feed relay={relay} handles={new Map()} secretKey={secretKey} />
+    <Feed
+      relay={relay}
+      handles={new Map()}
+      signer={storedKeySigner(secretKey)}
+      currentPubkey={getPublicKey(secretKey)}
+      secretKey={secretKey}
+    />
   );
   const { rerender } = render(feed(key));
   const other = finalizeEvent(
@@ -537,7 +616,16 @@ it("keeps a reply and its expiry when a different post is hidden", () => {
 
 it("does not keep a moderated parent visible to show its reply draft", () => {
   const { relay, subscribe } = connectedRelay();
-  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  const key = newSecretKey();
+  render(
+    <Feed
+      relay={relay}
+      handles={new Map()}
+      signer={storedKeySigner(key)}
+      currentPubkey={getPublicKey(key)}
+      secretKey={key}
+    />,
+  );
   const sub = subscribe.mock.results[0].value;
   act(() => {
     sub.oncustom(["VISIBILITY", sub.id, "initial"]);

@@ -5,7 +5,8 @@ import { Composer } from "../src/components/Composer";
 import { Feed } from "../src/components/Feed";
 import { FollowingFeed } from "../src/components/FollowingFeed";
 import { expirationTags, expiresAt, expiryLabel, hideExpired, isExpired } from "../src/lib/expiry";
-import { newSecretKey } from "../src/lib/keys";
+import { storedKeySigner } from "../src/lib/signer";
+import { newSecretKey, publicKeyOf } from "../src/lib/keys";
 import { RelayPool } from "../src/lib/pool";
 import { groupThreads } from "../src/lib/threads";
 import { FakeRelay } from "./fakeRelay";
@@ -124,7 +125,14 @@ describe("An open feed", () => {
   function open(posts: Event[], secretKey?: Uint8Array) {
     const relay = new FakeRelay();
     relay.connected = true;
-    render(<Feed relay={relay as unknown as Relay} handles={new Map()} secretKey={secretKey} />);
+    render(
+      <Feed
+        relay={relay as unknown as Relay}
+        handles={new Map()}
+        signer={secretKey ? storedKeySigner(secretKey) : null}
+        currentPubkey={secretKey ? publicKeyOf(secretKey) : null}
+      />,
+    );
     const subscription = relay.subscriptions.find((s) => s.filters[0].kinds?.includes(1))!;
     act(() => {
       posts.forEach((p) => subscription.onevent(p));
@@ -277,7 +285,15 @@ describe("The Following feed", () => {
 describe("Remove after", () => {
   function open() {
     const relay = new FakeRelay();
-    render(<Composer relay={relay as unknown as Relay} secretKey={newSecretKey()} connected />);
+    const key = newSecretKey();
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        signer={storedKeySigner(key)}
+        pubkey={publicKeyOf(key)}
+        connected
+      />,
+    );
     return relay;
   }
   const choose = (value: string) =>

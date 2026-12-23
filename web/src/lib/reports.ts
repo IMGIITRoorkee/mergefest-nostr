@@ -1,4 +1,5 @@
-import { finalizeEvent, nip98, type Event } from "nostr-tools";
+import { nip98, type Event, type EventTemplate } from "nostr-tools";
+import type { Signer } from "./signer";
 
 export const reasons = {
   spam: "Spam",
@@ -11,7 +12,11 @@ export const reasons = {
 // its slot (NIP-01 "a" address: kind:pubkey:d). Then it still counts after the author edits it.
 const SLOT_KINDS = [0, 31922, 31923];
 
-export function signReport(post: Event, reason: keyof typeof reasons, key: Uint8Array) {
+export async function signReport(
+  post: Event,
+  reason: keyof typeof reasons,
+  signer: Signer,
+): Promise<Event> {
   const target = ["e", post.id];
   const author = ["p", post.pubkey];
   // NIP-56 categorizes impersonation as a report about the author.
@@ -22,15 +27,13 @@ export function signReport(post: Event, reason: keyof typeof reasons, key: Uint8
     const d = post.kind === 0 ? "" : (post.tags.find((tag) => tag[0] === "d")?.[1] ?? "");
     tags.splice(1, 0, ["a", `${post.kind}:${post.pubkey}:${d}`]);
   }
-  return finalizeEvent(
-    {
-      kind: 1984,
-      created_at: Math.floor(Date.now() / 1000),
-      content: "",
-      tags,
-    },
-    key,
-  );
+  const template: EventTemplate = {
+    kind: 1984,
+    created_at: Math.floor(Date.now() / 1000),
+    content: "",
+    tags,
+  };
+  return signer.signEvent(template);
 }
 
 export type Summary = {
@@ -42,27 +45,22 @@ export type Summary = {
   address?: string;
 };
 
-export function adminRequest(key: Uint8Array, path: string, method = "GET", reason?: string) {
-  return signedRequest(key, "/api/admin/" + path, method, reason);
+export function adminRequest(signer: Signer, path: string, method = "GET", reason?: string) {
+  return signedRequest(signer, "/api/admin/" + path, method, reason);
 }
 
 export type HiddenNotice = { id: string; created_at: number; reason: string | null };
 
-export async function hiddenNotices(key: Uint8Array): Promise<HiddenNotice[]> {
-  const response = await signedRequest(key, "/api/me/hidden-posts", "GET");
+export async function hiddenNotices(signer: Signer): Promise<HiddenNotice[]> {
+  const response = await signedRequest(signer, "/api/me/hidden-posts", "GET");
   if (!response.ok) throw new Error("Could not load moderation notices");
   const notices = await response.json();
   return Array.isArray(notices) ? notices : [];
 }
 
-async function signedRequest(key: Uint8Array, path: string, method: string, reason?: string) {
+async function signedRequest(signer: Signer, path: string, method: string, reason?: string) {
   const url = new URL(path, window.location.origin).href;
-  const authorization = await nip98.getToken(
-    url,
-    method,
-    (event) => finalizeEvent(event, key),
-    true,
-  );
+  const authorization = await nip98.getToken(url, method, (event) => signer.signEvent(event), true);
   const headers = { Authorization: authorization };
   if (!reason) return fetch(url, { method, headers });
   return fetch(url, {

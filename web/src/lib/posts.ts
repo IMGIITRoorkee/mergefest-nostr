@@ -1,4 +1,5 @@
-import { finalizeEvent, type Event } from "nostr-tools";
+import type { Event } from "nostr-tools";
+import type { Signer } from "./signer";
 import { replacementAddress, upsertFeedItem } from "./events";
 import { parseThread } from "./threads";
 
@@ -109,14 +110,24 @@ export function parseProfile(event: Event): Profile | null {
   }
 }
 
+// Reuse the locale formatters when rendering hundreds of timestamps on a feed page.
+const fullTime = new Intl.DateTimeFormat("en-IN", {
+  day: "numeric",
+  month: "short",
+  hour: "numeric",
+  minute: "2-digit",
+});
+const shortDate = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" });
+const dateWithYear = new Intl.DateTimeFormat("en-IN", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
 /** Full date and time like "11 Dec, 6:05 pm". */
 export function formatFullTime(createdAt: number): string {
-  return new Date(createdAt * 1000).toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  const date = new Date(createdAt * 1000);
+  return Number.isNaN(date.getTime()) ? "Invalid Date" : fullTime.format(date);
 }
 
 /** Relative time like "just now", "5m", "3h", "yesterday", "3d", or a date for older posts. */
@@ -132,11 +143,8 @@ export function formatTime(createdAt: number, now = Math.floor(Date.now() / 1000
   const date = new Date(createdAt * 1000);
   const nowDate = new Date(now * 1000);
   const includeYear = date.getFullYear() !== nowDate.getFullYear();
-  return date.toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-    ...(includeYear ? { year: "numeric" } : {}),
-  });
+  if (Number.isNaN(date.getTime())) return "Invalid Date";
+  return (includeYear ? dateWithYear : shortDate).format(date);
 }
 
 /** Per NIP-25, kind 7 with content "+" or "" is a like/upvote. */
@@ -156,23 +164,20 @@ export function targetPostId(event: Event): string | null {
 }
 
 /** Build and sign a NIP-25 like event (kind 7) for a post. */
-export function buildLikeEvent(
+export async function buildLikeEvent(
   post: Pick<Event, "id" | "pubkey">,
-  secretKey: Uint8Array,
+  signer: Signer,
   createdAt = Math.floor(Date.now() / 1000),
-): Event {
-  return finalizeEvent(
-    {
-      kind: 7,
-      created_at: createdAt,
-      tags: [
-        ["e", post.id],
-        ["p", post.pubkey],
-      ],
-      content: "+",
-    },
-    secretKey,
-  );
+): Promise<Event> {
+  return signer.signEvent({
+    kind: 7,
+    created_at: createdAt,
+    tags: [
+      ["e", post.id],
+      ["p", post.pubkey],
+    ],
+    content: "+",
+  });
 }
 
 /** Count unique likers for a post and whether viewerPubkey is among them. */

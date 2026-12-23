@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
 import { RelayStatus } from "../src/components/RelayStatus";
-import { newSecretKey } from "../src/lib/keys";
+import { storedKeySigner } from "../src/lib/signer";
+import { publicKeyOf, newSecretKey } from "../src/lib/keys";
 import { recordResult, resetPostStatus } from "../src/lib/postStatus";
 import { FakeRelay } from "./fakeRelay";
 
@@ -45,12 +46,14 @@ it("shows which relays took a post, and retries only the ones that didn't", asyn
 
 it("sends posts through publishPost when there is one", async () => {
   const user = userEvent.setup();
+  const key = newSecretKey();
   const relay = new FakeRelay();
   const publishPost = vi.fn(async () => {});
   render(
     <Composer
       relay={relay as unknown as Relay}
-      secretKey={newSecretKey()}
+      signer={storedKeySigner(key)}
+      pubkey={publicKeyOf(key)}
       connected
       publishPost={publishPost}
     />,

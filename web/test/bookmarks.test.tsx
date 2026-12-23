@@ -13,6 +13,7 @@ import {
 } from "../src/lib/bookmarks";
 import { parseCalendarEvent } from "../src/lib/events";
 import { newSecretKey, publicKeyOf } from "../src/lib/keys";
+import { storedKeySigner } from "../src/lib/signer";
 import { Feed } from "../src/components/Feed";
 import { FakeRelay } from "./fakeRelay";
 
@@ -211,6 +212,35 @@ describe("Bookmark UI and Bookmarks tab in Feed", () => {
     expect(screen.queryByRole("tab", { name: "Bookmarks" })).toBeNull();
   });
 
+  it("lets an extension user read bookmarks and reply without signing a bookmark change", () => {
+    const relay = connectedRelay();
+    const key = newSecretKey();
+    const pubkey = publicKeyOf(key);
+    const signer = {
+      kind: "extension" as const,
+      getPublicKey: async () => pubkey,
+      signEvent: vi.fn(),
+    };
+    const post = makePost("post-1", "Saved campus post", NOW);
+    render(
+      <Feed
+        relay={relay as unknown as Relay}
+        handles={new Map()}
+        signer={signer}
+        currentPubkey={pubkey}
+      />,
+    );
+    sendFeedEvents(relay, [post]);
+    sendBookmarkEvents(relay, [buildSignedBookmarkList(null, bookmarkRefForEvent(post), key, NOW)]);
+    expect(screen.queryByRole("button", { name: /bookmark/i })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+    expect(screen.getByText("Saved campus post")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /bookmark/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(screen.getByLabelText("New reply")).toBeVisible();
+    expect(signer.signEvent).not.toHaveBeenCalled();
+  });
+
   it("toggles bookmarks on posts and calendar events, publishes kind: 10003, and updates Bookmarks view immediately", async () => {
     const relay = connectedRelay();
     const sk = newSecretKey();
@@ -233,6 +263,7 @@ describe("Bookmark UI and Bookmarks tab in Feed", () => {
         relay={relay as unknown as Relay}
         handles={new Map()}
         secretKey={sk}
+        signer={storedKeySigner(sk)}
         currentPubkey={pk}
       />,
     );
@@ -302,6 +333,7 @@ describe("Bookmark UI and Bookmarks tab in Feed", () => {
         relay={relay as unknown as Relay}
         handles={new Map()}
         secretKey={sk}
+        signer={storedKeySigner(sk)}
         currentPubkey={pk}
       />,
     );
@@ -337,6 +369,7 @@ describe("Bookmark UI and Bookmarks tab in Feed", () => {
         relay={relay as unknown as Relay}
         handles={new Map()}
         secretKey={sk}
+        signer={storedKeySigner(sk)}
         currentPubkey={pk}
       />,
     );

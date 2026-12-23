@@ -16,7 +16,7 @@ import {
   targetPostId,
   type FeedPosts,
 } from "../src/lib/posts";
-
+import { storedKeySigner } from "../src/lib/signer";
 function event(
   id: string,
   createdAt: number,
@@ -252,10 +252,14 @@ describe("NIP-25 likes", () => {
     expect(targetPostId(event("r3", 10, "+", 7, alice, []))).toBeNull();
   });
 
-  it("signs a valid NIP-25 kind 7 event including when liking your own post", () => {
+  it("signs a valid NIP-25 kind 7 event including when liking your own post", async () => {
     const sk = generateSecretKey();
     const pk = getPublicKey(sk);
-    const selfLike = buildLikeEvent({ id: postId, pubkey: pk }, sk, 1765000010);
+    const selfLike = await buildLikeEvent(
+      { id: postId, pubkey: pk },
+      storedKeySigner(sk),
+      1765000010,
+    );
 
     expect(selfLike.kind).toBe(7);
     expect(selfLike.pubkey).toBe(pk);

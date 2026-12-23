@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { finalizeEvent, type Relay } from "nostr-tools";
 import { Composer, draftStorageKey } from "../src/components/Composer";
 import { newSecretKey, publicKeyOf } from "../src/lib/keys";
 import { FakeRelay } from "./fakeRelay";
+import { storedKeySigner } from "../src/lib/signer";
 
 describe("Composer", () => {
   it("keeps the draft but won't post while disconnected", async () => {
@@ -12,7 +13,12 @@ describe("Composer", () => {
     const relay = new FakeRelay();
     const secretKey = newSecretKey();
     const composer = (connected: boolean) => (
-      <Composer relay={relay as unknown as Relay} secretKey={secretKey} connected={connected} />
+      <Composer
+        relay={relay as unknown as Relay}
+        signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
+        connected={connected}
+      />
     );
     const { rerender } = render(composer(true));
     const box = screen.getByLabelText("New post");
@@ -39,7 +45,12 @@ describe("Composer", () => {
     function setup(relay = new FakeRelay(), secretKey = newSecretKey()) {
       const user = userEvent.setup();
       const view = render(
-        <Composer relay={relay as unknown as Relay} secretKey={secretKey} connected />,
+        <Composer
+          relay={relay as unknown as Relay}
+          signer={storedKeySigner(secretKey)}
+          pubkey={publicKeyOf(secretKey)}
+          connected
+        />,
       );
       return { user, relay, secretKey, view, box: screen.getByLabelText("New post") };
     }
@@ -73,7 +84,14 @@ describe("Composer", () => {
       const { view } = setup(relay, alice);
       expect(screen.getByLabelText("New post")).toHaveValue("from alice");
 
-      view.rerender(<Composer relay={relay as unknown as Relay} secretKey={bob} connected />);
+      view.rerender(
+        <Composer
+          relay={relay as unknown as Relay}
+          signer={storedKeySigner(bob)}
+          pubkey={publicKeyOf(bob)}
+          connected
+        />,
+      );
       expect(screen.getByLabelText("New post")).toHaveValue("");
       expect(localStorage.getItem(draftStorageKey(publicKeyOf(alice)))).toBe("from alice");
     });
@@ -150,7 +168,8 @@ describe("Composer", () => {
       render(
         <Composer
           relay={relay as unknown as Relay}
-          secretKey={secretKey}
+          signer={storedKeySigner(secretKey)}
+          pubkey={publicKeyOf(secretKey)}
           connected
           reply={{ parent, close: () => {} }}
         />,
@@ -186,7 +205,15 @@ describe("Composer", () => {
   describe("keyboard", () => {
     function setup(relay = new FakeRelay()) {
       const user = userEvent.setup();
-      render(<Composer relay={relay as unknown as Relay} secretKey={newSecretKey()} connected />);
+      const secretKey = newSecretKey();
+      render(
+        <Composer
+          relay={relay as unknown as Relay}
+          signer={storedKeySigner(secretKey)}
+          pubkey={publicKeyOf(secretKey)}
+          connected
+        />,
+      );
       return { user, relay, box: screen.getByLabelText("New post") };
     }
 
@@ -226,6 +253,8 @@ describe("Composer", () => {
       fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
       fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
       fireEvent.submit(box.closest("form")!);
+      // Signing is async now, so wait until the first publish has actually started.
+      await waitFor(() => expect(calls).toBe(1));
       await act(async () => accept());
       expect(calls).toBe(1);
       expect(relay.published).toHaveLength(1);

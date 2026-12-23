@@ -9,6 +9,7 @@ import {
 } from "nostr-tools";
 import { describe, expect, it, vi } from "vitest";
 import { EditProfile } from "../src/components/EditProfile";
+import { storedKeySigner } from "../src/lib/signer";
 
 type SubCallbacks = {
   onevent?: (event: Event) => void;
@@ -85,7 +86,13 @@ describe("EditProfile", () => {
     const user = userEvent.setup();
 
     render(
-      <EditProfile relay={fake.relay} secretKey={sk} pubkey={pubkey} connected onClose={vi.fn()} />,
+      <EditProfile
+        relay={fake.relay}
+        signer={storedKeySigner(sk)}
+        pubkey={pubkey}
+        connected
+        onClose={vi.fn()}
+      />,
     );
 
     const nameInput = await screen.findByLabelText(/Display name/i);
@@ -126,7 +133,13 @@ describe("EditProfile", () => {
     const user = userEvent.setup();
 
     render(
-      <EditProfile relay={fake.relay} secretKey={sk} pubkey={pubkey} connected onClose={vi.fn()} />,
+      <EditProfile
+        relay={fake.relay}
+        signer={storedKeySigner(sk)}
+        pubkey={pubkey}
+        connected
+        onClose={vi.fn()}
+      />,
     );
 
     const nameInput = await screen.findByLabelText(/Display name/i);
@@ -150,7 +163,13 @@ describe("EditProfile", () => {
     const fake = createFakeRelay({ initialEvents: [bad] });
 
     render(
-      <EditProfile relay={fake.relay} secretKey={sk} pubkey={pubkey} connected onClose={vi.fn()} />,
+      <EditProfile
+        relay={fake.relay}
+        signer={storedKeySigner(sk)}
+        pubkey={pubkey}
+        connected
+        onClose={vi.fn()}
+      />,
     );
 
     expect(await screen.findByText(/Could not load your existing profile/i)).toBeInTheDocument();
@@ -165,7 +184,13 @@ describe("EditProfile", () => {
     const user = userEvent.setup();
 
     render(
-      <EditProfile relay={fake.relay} secretKey={sk} pubkey={pubkey} connected onClose={vi.fn()} />,
+      <EditProfile
+        relay={fake.relay}
+        signer={storedKeySigner(sk)}
+        pubkey={pubkey}
+        connected
+        onClose={vi.fn()}
+      />,
     );
 
     const nameInput = await screen.findByLabelText(/Display name/i);
@@ -197,7 +222,13 @@ describe("EditProfile", () => {
     const user = userEvent.setup();
 
     render(
-      <EditProfile relay={fake.relay} secretKey={sk} pubkey={pubkey} connected onClose={vi.fn()} />,
+      <EditProfile
+        relay={fake.relay}
+        signer={storedKeySigner(sk)}
+        pubkey={pubkey}
+        connected
+        onClose={vi.fn()}
+      />,
     );
 
     const nameInput = await screen.findByLabelText(/Display name/i);

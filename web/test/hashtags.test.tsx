@@ -4,7 +4,8 @@ import { Relay, type Event } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
 import { Feed } from "../src/components/Feed";
 import { hashtagTags } from "../src/lib/hashtags";
-import { newSecretKey } from "../src/lib/keys";
+import { newSecretKey, publicKeyOf } from "../src/lib/keys";
+import { storedKeySigner } from "../src/lib/signer";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -31,7 +32,15 @@ describe("hashtags", () => {
   it("publishes the tags with the original post text", async () => {
     const relay = new Relay("ws://localhost:8000");
     const publish = vi.spyOn(relay, "publish").mockResolvedValue("");
-    render(<Composer relay={relay} secretKey={newSecretKey()} connected />);
+    const secretKey = newSecretKey();
+    render(
+      <Composer
+        relay={relay}
+        signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
+        connected
+      />,
+    );
     const content = "Quiz on Friday #Quiz #LHC";
     fireEvent.change(screen.getByLabelText("New post"), { target: { value: content } });
     fireEvent.click(screen.getByRole("button", { name: "Post" }));

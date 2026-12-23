@@ -30,6 +30,7 @@ import {
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
+import { storedKeySigner, type Signer } from "../lib/signer";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
 import { groupThreads } from "../lib/threads";
 import { publicKeyOf, shortKey } from "../lib/keys";
@@ -77,6 +78,7 @@ type Props = {
   currentPubkey?: string | null;
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
+  signer?: Signer | null;
   secretKey?: Uint8Array | null;
   connected?: boolean;
   /** Sends a post or reply to all your write relays. */
@@ -188,7 +190,7 @@ function ModerationNotices({ secretKey }: { secretKey: Uint8Array }) {
   const [notices, setNotices] = useState<HiddenNotice[]>([]);
   useEffect(() => {
     let active = true;
-    hiddenNotices(secretKey)
+    hiddenNotices(storedKeySigner(secretKey))
       .then((items) => {
         if (active) setNotices(items);
       })
@@ -371,6 +373,7 @@ function PostList({
   currentPubkey,
   canCreateEvents,
   onEditEvent,
+  signer,
   secretKey,
   connected,
   publishPost,
@@ -412,7 +415,7 @@ function PostList({
   const [paging, setPaging] = useState<"idle" | "loading" | "error">("idle");
   const loadButton = useRef<HTMLButtonElement>(null);
 
-  const viewerPubkey = secretKey ? publicKeyOf(secretKey) : (currentPubkey ?? null);
+  const viewerPubkey = signer ? (currentPubkey ?? null) : null;
   const canBookmark = Boolean(secretKey);
   const followSet = new Set(followingPubkeys ?? []);
 
@@ -811,7 +814,7 @@ function PostList({
   }
 
   async function toggleLike(post: Event) {
-    if (!secretKey || !viewerPubkey) return;
+    if (!signer || !viewerPubkey) return;
     const { likedByMe } = countLikes(Object.values(likesById), post.id, viewerPubkey);
     const key = `${viewerPubkey}:${post.id}`;
 
@@ -820,7 +823,7 @@ function PostList({
       return;
     }
 
-    const likeEvent = buildLikeEvent(post, secretKey);
+    const likeEvent = await buildLikeEvent(post, signer);
     await relay.publish(likeEvent);
     setLikesById((current) =>
       current[likeEvent.id] ? current : { ...current, [likeEvent.id]: likeEvent },
@@ -887,6 +890,7 @@ function PostList({
               <EventCard
                 key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
                 event={calendarEvent}
+                secretKey={secretKey}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 canEdit={canEdit}
@@ -895,14 +899,14 @@ function PostList({
                 bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
                 onBookmark={toggleCalendarBookmark}
               >
-                {secretKey && (
-                  <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
+                {signer && (
+                  <Report post={event} relay={relay} signer={signer} label="Report event" />
                 )}
-                {secretKey && profileEvents[event.pubkey] && (
+                {signer && profileEvents[event.pubkey] && (
                   <Report
                     post={profileEvents[event.pubkey]}
                     relay={relay}
-                    secretKey={secretKey}
+                    signer={signer}
                     label="Report profile"
                   />
                 )}
@@ -922,7 +926,7 @@ function PostList({
                 handle={handles.get(event.pubkey)}
                 likeCount={likeCount}
                 likedByMe={likedByMe}
-                canLike={Boolean(secretKey)}
+                canLike={Boolean(signer)}
                 onLike={toggleLike}
                 canBookmark={canBookmark}
                 bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
@@ -931,7 +935,20 @@ function PostList({
                 isFollowing={followSet.has(event.pubkey)}
                 onToggleFollow={onToggleFollow}
               >
-                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                {signer && viewerPubkey && (
+                  <Reply
+                    relay={relay}
+                    connected={connected ?? relay.connected}
+                    publishPost={publishPost}
+                    signer={signer}
+                    pubkey={viewerPubkey}
+                    event={event}
+                    initial={restored.get(event.id)}
+                    save={save}
+                    onClose={() => discard(event.id)}
+                  />
+                )}
+                {signer && <Report post={event} relay={relay} signer={signer} />}
               </Post>
             </div>
           );
@@ -992,7 +1009,7 @@ function PostList({
                   />
                 }
               >
-                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+                {signer && <Report post={event} relay={relay} signer={signer} />}
               </Post>
             );
           }
@@ -1014,14 +1031,14 @@ function PostList({
                 bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
                 onBookmark={toggleCalendarBookmark}
               >
-                {secretKey && (
-                  <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
+                {signer && (
+                  <Report post={event} relay={relay} signer={signer} label="Report event" />
                 )}
-                {secretKey && profileEvents[event.pubkey] && (
+                {signer && profileEvents[event.pubkey] && (
                   <Report
                     post={profileEvents[event.pubkey]}
                     relay={relay}
-                    secretKey={secretKey}
+                    signer={signer}
                     label="Report profile"
                   />
                 )}
@@ -1075,7 +1092,7 @@ function PostList({
                     handle={handles.get(event.pubkey)}
                     likeCount={likeCount}
                     likedByMe={likedByMe}
-                    canLike={Boolean(secretKey)}
+                    canLike={Boolean(signer)}
                     onLike={toggleLike}
                     canBookmark={canBookmark}
                     bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
@@ -1096,12 +1113,13 @@ function PostList({
                     }
                   >
                     <div className="reply-actions">
-                      {secretKey && (
+                      {signer && viewerPubkey && (
                         <Reply
                           relay={relay}
                           connected={connected ?? relay.connected}
                           publishPost={publishPost}
-                          secretKey={secretKey}
+                          signer={signer}
+                          pubkey={viewerPubkey}
                           event={event}
                           initial={restored.get(event.id)}
                           save={save}
@@ -1122,12 +1140,12 @@ function PostList({
                     {currentPubkey === event.pubkey && (
                       <RelayStatus event={event} onRetry={onRetry} />
                     )}
-                    {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
-                    {secretKey && profileEvents[event.pubkey] && (
+                    {signer && <Report post={event} relay={relay} signer={signer} />}
+                    {signer && profileEvents[event.pubkey] && (
                       <Report
                         post={profileEvents[event.pubkey]}
                         relay={relay}
-                        secretKey={secretKey}
+                        signer={signer}
                         label="Report profile"
                       />
                     )}
@@ -1168,8 +1186,8 @@ function Reply({
   event: Event;
   initial?: ReplyDraft;
   save: (id: string, draft: ReplyDraft) => void;
-  onOpen: () => void;
-  onClose: () => void;
+  onOpen?: () => void;
+  onClose?: () => void;
 }) {
   const [open, setOpen] = useState(initial !== undefined);
   const [draft, setDraft] = useState(initial);
@@ -1178,7 +1196,7 @@ function Reply({
     const close = () => {
       setOpen(false);
       setDraft(undefined);
-      onClose();
+      onClose?.();
     };
     return (
       <Composer {...props} reply={{ parent: event, close, initial: draft, save: saveDraft }} />
@@ -1189,7 +1207,7 @@ function Reply({
       type="button"
       className="link"
       onClick={() => {
-        onOpen();
+        onOpen?.();
         setOpen(true);
       }}
     >

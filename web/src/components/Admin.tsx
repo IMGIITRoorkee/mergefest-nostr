@@ -4,13 +4,14 @@ import { parseCalendarEvent } from "../lib/events";
 import { shortKey } from "../lib/keys";
 import { parseProfile } from "../lib/posts";
 import { adminRequest, reasons, type Summary } from "../lib/reports";
+import type { Signer } from "../lib/signer";
 import { POLL_KIND } from "../lib/polls";
 import { EventCard } from "./EventCard";
 import { Post } from "./Post";
 
-type Props = { secretKey: Uint8Array; handles: Handles; children: ReactNode };
+type Props = { signer: Signer; handles: Handles; children: ReactNode };
 
-export function Admin({ secretKey, handles, children }: Props) {
+export function Admin({ signer, handles, children }: Props) {
   const [allowed, setAllowed] = useState(false);
   const [open, setOpen] = useState(false);
   const [reports, setReports] = useState<Summary[]>([]);
@@ -25,9 +26,9 @@ export function Admin({ secretKey, handles, children }: Props) {
     setBusy(true);
     setError("");
     try {
-      const response = await adminRequest(secretKey, "bans/" + pubkey, "POST");
+      const response = await adminRequest(signer, "bans/" + pubkey, "POST");
       if (!response.ok) throw new Error("Couldn’t ban this person.");
-      const queue = await adminRequest(secretKey, "reports");
+      const queue = await adminRequest(signer, "reports");
       if (!queue.ok) throw new Error("Couldn’t load reports.");
       setReports(await queue.json());
     } catch (err) {
@@ -39,8 +40,9 @@ export function Admin({ secretKey, handles, children }: Props) {
   }
 
   useEffect(() => {
+    if (signer.kind === "extension") return;
     let active = true;
-    adminRequest(secretKey, "reports")
+    adminRequest(signer, "reports")
       .then((response) => {
         if (active) setAllowed(response.ok);
       })
@@ -50,7 +52,23 @@ export function Admin({ secretKey, handles, children }: Props) {
     return () => {
       active = false;
     };
-  }, [secretKey]);
+  }, [signer]);
+
+  async function openExtensionAdminTools() {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await adminRequest(signer, "reports");
+      if (!response.ok) throw new Error("You don't have admin access.");
+      setReports(await response.json());
+      setOpen(true);
+      setAllowed(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function update(item?: Summary, reason?: string) {
     setBusy(true);
@@ -64,13 +82,13 @@ export function Admin({ secretKey, handles, children }: Props) {
         const path = item.address
           ? `slots/${action}?address=${encodeURIComponent(item.address)}`
           : `posts/${item.post.id}/${action}`;
-        const response = await adminRequest(secretKey, path, "POST", reason);
+        const response = await adminRequest(signer, path, "POST", reason);
         if (!response.ok) {
           failed =
             "This changed since the list loaded. The list is refreshed, so you can try again.";
         }
       }
-      const response = await adminRequest(secretKey, "reports");
+      const response = await adminRequest(signer, "reports");
       if (!response.ok) throw new Error("Couldn’t load reports.");
       setReports(await response.json());
       if (failed) setError(failed);
@@ -81,7 +99,7 @@ export function Admin({ secretKey, handles, children }: Props) {
     }
   }
 
-  // Keep the feed and composer mounted while the admin check finishes.
+  // Keep the feed and composer mounted while the stored-key admin check finishes.
   if (!open)
     return (
       <>
@@ -95,6 +113,16 @@ export function Admin({ secretKey, handles, children }: Props) {
           >
             Review reports
           </button>
+        )}
+        {signer.kind === "extension" && (
+          <button className="link" disabled={busy} onClick={openExtensionAdminTools}>
+            Admin tools
+          </button>
+        )}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
         )}
         {children}
       </>

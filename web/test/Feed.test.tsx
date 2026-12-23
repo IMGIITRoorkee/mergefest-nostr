@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getPublicKey, type Event, type Relay } from "nostr-tools";
 import userEvent from "@testing-library/user-event";
-import type { Event, Relay } from "nostr-tools";
 import { newSecretKey } from "../src/lib/keys";
 import { Feed } from "../src/components/Feed";
 import { FakeRelay } from "./fakeRelay";
+import { storedKeySigner } from "../src/lib/signer";
 
+const viewerKey = newSecretKey();
 const NOW = 1765000000;
 const REACTION_KIND = 7;
 
@@ -378,7 +380,8 @@ it("publishes tagged replies, groups live echoes once and keeps separate drafts"
     <Feed
       relay={relay as unknown as Relay}
       handles={new Map()}
-      secretKey={newSecretKey()}
+      signer={storedKeySigner(viewerKey)}
+      currentPubkey={getPublicKey(viewerKey)}
       connected
     />,
   );
@@ -395,7 +398,8 @@ it("publishes tagged replies, groups live echoes once and keeps separate drafts"
   await act(async () => {
     fireEvent.click(screen.getByText("Send reply"));
   });
-  expect(publish).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(relay.published).toHaveLength(1));
   const reply = relay.published[0];
   expect(reply.tags).toContainEqual(["t", "quiz"]);
   expect(reply.tags).toContainEqual(["e", root.id, "", "root", root.pubkey]);
@@ -417,7 +421,8 @@ it("keeps the reply composer and draft when a missing parent arrives", async () 
     <Feed
       relay={relay as unknown as Relay}
       handles={new Map()}
-      secretKey={newSecretKey()}
+      signer={storedKeySigner(viewerKey)}
+      currentPubkey={getPublicKey(viewerKey)}
       connected
     />,
   );
@@ -440,6 +445,7 @@ it("keeps the reply composer and draft when a missing parent arrives", async () 
   await act(async () => {
     fireEvent.click(screen.getByText("Send reply"));
   });
+  await waitFor(() => expect(relay.published).toHaveLength(1));
   expect(relay.published[0].tags).toContainEqual(["e", child.id, "", "reply", child.pubkey]);
 });
 
@@ -449,7 +455,8 @@ it("keeps calendar cards separate and reporting available on threaded notes", ()
     <Feed
       relay={relay as unknown as Relay}
       handles={new Map()}
-      secretKey={newSecretKey()}
+      signer={storedKeySigner(viewerKey)}
+      currentPubkey={getPublicKey(viewerKey)}
       connected
     />,
   );
@@ -875,7 +882,14 @@ describe("Feed while you're reading", () => {
 
 it("looks up older profiles by feed author and keeps newer live edits", async () => {
   const relay = connectedRelay();
-  render(<Feed relay={relay as unknown as Relay} handles={new Map()} secretKey={newSecretKey()} />);
+  render(
+    <Feed
+      relay={relay as unknown as Relay}
+      handles={new Map()}
+      signer={storedKeySigner(viewerKey)}
+      currentPubkey={getPublicKey(viewerKey)}
+    />,
+  );
   const first = post("Notice", NOW);
   const profile = { ...post('{"name":"Quiz Club"}', NOW - 10000), kind: 0 };
   send(relay, [first, post("Second notice", NOW - 1)]);

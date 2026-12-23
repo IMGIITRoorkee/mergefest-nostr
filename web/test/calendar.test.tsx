@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { waitFor, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
@@ -12,7 +12,8 @@ import {
   upsertFeedItem,
   slugifyDTag,
 } from "../src/lib/events";
-import { newSecretKey } from "../src/lib/keys";
+import { newSecretKey, publicKeyOf } from "../src/lib/keys";
+import { storedKeySigner } from "../src/lib/signer";
 import { FakeRelay } from "./fakeRelay";
 
 function makeEvent(overrides: Partial<Event>): Event {
@@ -181,7 +182,8 @@ describe("NIP-52 calendar events", () => {
     render(
       <Composer
         relay={relay as unknown as Relay}
-        secretKey={secretKey}
+        signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
         connected={true}
         canCreateEvents={true}
         editingEvent={parsed}
@@ -191,7 +193,7 @@ describe("NIP-52 calendar events", () => {
     await user.type(screen.getByLabelText("Title"), "Updated Quiz");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    expect(relay.published).toHaveLength(1);
+    await waitFor(() => expect(relay.published).toHaveLength(1));
     const saved = relay.published[0];
     expect(saved.tags).toContainEqual(["title", "Updated Quiz"]);
     expect(saved.tags).toContainEqual(["d", "seeded-quiz"]);
@@ -219,12 +221,13 @@ describe("NIP-52 calendar events", () => {
     });
     const secretKey = newSecretKey();
 
-    async function edit(event: Event, label: RegExp, value: string) {
+    async function edit(event: Event, label: RegExp, value: string, expectedError?: string) {
       const relay = new FakeRelay();
       const view = render(
         <Composer
           relay={relay as unknown as Relay}
-          secretKey={secretKey}
+          signer={storedKeySigner(secretKey)}
+          pubkey={publicKeyOf(secretKey)}
           connected
           canCreateEvents
           editingEvent={parseCalendarEvent(event)}
@@ -232,6 +235,12 @@ describe("NIP-52 calendar events", () => {
       );
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
       await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      if (expectedError) {
+        await screen.findByText(expectedError);
+        expect(relay.published).toHaveLength(0);
+      } else {
+        await waitFor(() => expect(relay.published).toHaveLength(1));
+      }
       view.unmount();
       return relay.published[0];
     }
@@ -262,7 +271,9 @@ describe("NIP-52 calendar events", () => {
     });
 
     it("rejects a start after an unchanged end instead of moving the end overnight", async () => {
-      expect(await edit(quiz, /Start time/, "15:00")).toBeUndefined();
+      expect(
+        await edit(quiz, /Start time/, "15:00", "End date and time must be after start."),
+      ).toBeUndefined();
     });
 
     it("removes the end zone when clearing the end", async () => {
@@ -306,7 +317,8 @@ describe("NIP-52 calendar events", () => {
     const { rerender } = render(
       <Composer
         relay={relay as unknown as Relay}
-        secretKey={secretKey}
+        signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
         connected={true}
         canCreateEvents={true}
       />,
@@ -318,7 +330,8 @@ describe("NIP-52 calendar events", () => {
     rerender(
       <Composer
         relay={relay as unknown as Relay}
-        secretKey={secretKey}
+        signer={storedKeySigner(secretKey)}
+        pubkey={publicKeyOf(secretKey)}
         connected={false}
         canCreateEvents={true}
       />,
@@ -438,7 +451,8 @@ describe("NIP-52 calendar events", () => {
         const { unmount } = render(
           <Composer
             relay={relay as unknown as Relay}
-            secretKey={secretKey}
+            signer={storedKeySigner(secretKey)}
+            pubkey={publicKeyOf(secretKey)}
             connected={true}
             canCreateEvents={true}
           />,
@@ -515,7 +529,8 @@ describe("NIP-52 calendar events", () => {
       const { unmount } = render(
         <Composer
           relay={relay as unknown as Relay}
-          secretKey={secretKey}
+          signer={storedKeySigner(secretKey)}
+          pubkey={publicKeyOf(secretKey)}
           connected={true}
           canCreateEvents={true}
           editingEvent={parseCalendarEvent(first)!}

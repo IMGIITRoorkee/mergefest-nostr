@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { verifyEvent, type Relay } from "nostr-tools";
+import { getPublicKey, verifyEvent, type Relay } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { Composer } from "../src/components/Composer";
 import { Feed } from "../src/components/Feed";
-import { newSecretKey } from "../src/lib/keys";
+import { storedKeySigner } from "../src/lib/signer";
+import { publicKeyOf, newSecretKey } from "../src/lib/keys";
 import { FakeRelay } from "./fakeRelay";
 
 afterEach(() => {
@@ -12,9 +13,18 @@ afterEach(() => {
 });
 
 it("limits options, validates IST closing time and keeps the draft on rejection", async () => {
+  const key = newSecretKey();
   const relay = new FakeRelay();
   const publish = vi.spyOn(relay, "publish").mockRejectedValueOnce(new Error("Refused"));
-  render(<Composer relay={relay as unknown as Relay} secretKey={newSecretKey()} connected />);
+  render(
+    <Composer
+      relay={relay as unknown as Relay}
+      signer={storedKeySigner(key)}
+      pubkey={publicKeyOf(key)}
+      secretKey={key}
+      connected
+    />,
+  );
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
   const fill = (name: string, value: string) =>
     fireEvent.change(screen.getByLabelText(name), { target: { value } });
@@ -56,6 +66,7 @@ it("limits options, validates IST closing time and keeps the draft on rejection"
 
 it("publishes multiple choices and switches to final results without interaction", async () => {
   vi.useFakeTimers({ now: 1800000000000 });
+  const key = newSecretKey();
   const relay = new FakeRelay();
   relay.connected = true;
   const snapshot = (voters: number) =>
@@ -74,7 +85,9 @@ it("publishes multiple choices and switches to final results without interaction
     <Feed
       relay={relay as unknown as Relay}
       handles={new Map()}
-      secretKey={newSecretKey()}
+      signer={storedKeySigner(key)}
+      currentPubkey={getPublicKey(key)}
+      secretKey={key}
       connected
     />,
   );

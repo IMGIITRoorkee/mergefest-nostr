@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { finalizeEvent, type Event, type Relay } from "nostr-tools";
+import type { Event, Relay } from "nostr-tools";
 import {
   MAX_ABOUT_LENGTH,
   MAX_NAME_LENGTH,
@@ -13,10 +13,11 @@ import {
   validateProfileDraft,
   type ProfileDraft,
 } from "../lib/profile";
+import type { Signer } from "../lib/signer";
 
 type Props = {
   relay: Relay;
-  secretKey: Uint8Array;
+  signer: Signer;
   pubkey: string;
   connected: boolean;
   onClose: () => void;
@@ -25,7 +26,7 @@ type Props = {
 const EMPTY_DRAFT: ProfileDraft = { name: "", about: "", picture: "" };
 const EOSE_TIMEOUT_MS = 60_000;
 
-export function EditProfile({ relay, secretKey, pubkey, connected, onClose }: Props) {
+export function EditProfile({ relay, signer, pubkey, connected, onClose }: Props) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [draft, setDraft] = useState<ProfileDraft>(EMPTY_DRAFT);
   const [conflict, setConflict] = useState(false);
@@ -117,15 +118,12 @@ export function EditProfile({ relay, secretKey, pubkey, connected, onClose }: Pr
     try {
       const createdAt = nextProfileTimestamp(latestEventRef.current?.created_at ?? null);
       const content = buildProfileContent(rawRef.current, draft);
-      const signed = finalizeEvent(
-        {
-          kind: 0,
-          created_at: createdAt,
-          tags: latestEventRef.current?.tags ?? [],
-          content,
-        },
-        secretKey,
-      );
+      const signed = await signer.signEvent({
+        kind: 0,
+        created_at: createdAt,
+        tags: latestEventRef.current?.tags ?? [],
+        content,
+      });
 
       await relay.publish(signed);
 

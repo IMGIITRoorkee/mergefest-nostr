@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { finalizeEvent, type Event, type Relay } from "nostr-tools";
+import type { Event, Relay } from "nostr-tools";
 import {
   addDaysToIsoDate,
   istDateTimeToUnix,
@@ -10,15 +10,17 @@ import {
 } from "../lib/events";
 import { expirationTags, type RemoveAfter } from "../lib/expiry";
 import { hashtagTags } from "../lib/hashtags";
+import type { Signer } from "../lib/signer";
 import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
-import { publicKeyOf } from "../lib/keys";
 
 export type ReplyDraft = { text: string; removeAfter: RemoveAfter; removeAt: string };
 
 type Props = {
   relay: Relay;
-  secretKey: Uint8Array;
+  signer: Signer;
+  pubkey: string;
+  secretKey?: Uint8Array | null;
   /** Whether there's a relay to post to. Without one you can write, but not post. */
   connected: boolean;
   /** Sends a post to all your write relays. Without it, posts go to `relay` only. */
@@ -105,7 +107,9 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 
 export function Composer({
   relay,
+  signer,
   secretKey,
+  pubkey,
   connected,
   publishPost,
   reply,
@@ -116,7 +120,7 @@ export function Composer({
 }: Props) {
   const initial = initialEventFields(editingEvent);
   const [mode, setMode] = useState<"post" | "event" | "poll">(initial.mode);
-  const draftKey = draftStorageKey(publicKeyOf(secretKey));
+  const draftKey = draftStorageKey(pubkey);
   const [text, setText] = useState(() =>
     reply ? (reply.initial?.text ?? "") : readDraft(draftKey),
   );
@@ -200,15 +204,12 @@ export function Composer({
     setSending(true);
     setError("");
     try {
-      const event = finalizeEvent(
-        {
-          kind: 1,
-          created_at: now,
-          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
-          content,
-        },
-        secretKey,
-      );
+      const event = await signer.signEvent({
+        kind: 1,
+        created_at: now,
+        tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
+        content,
+      });
       await (publishPost ? publishPost(event) : relay.publish(event));
       // Only forget the draft once the relay has accepted the post, and only if the box still
       // holds what was posted: text typed while waiting is a newer draft and stays.
@@ -329,15 +330,12 @@ export function Composer({
         }
       }
 
-      const event = finalizeEvent(
-        {
-          kind: activeKind,
-          created_at: Math.floor(Date.now() / 1000),
-          tags,
-          content: description.trim(),
-        },
-        secretKey,
-      );
+      const event = await signer.signEvent({
+        kind: activeKind,
+        created_at: Math.floor(Date.now() / 1000),
+        tags,
+        content: description.trim(),
+      });
       await relay.publish(event);
       resetEventForm();
       if (editingEvent && onCancelEdit) {
@@ -361,7 +359,7 @@ export function Composer({
         <>
           <div className="composer-tabs" role="group" aria-label="Composer mode">
             {(["post", "poll", "event"] as const).map((item) =>
-              item === "event" && !canCreateEvents ? null : (
+              (item === "event" && !canCreateEvents) || (item === "poll" && !secretKey) ? null : (
                 <button
                   type="button"
                   key={item}
@@ -377,16 +375,18 @@ export function Composer({
               ),
             )}
           </div>
-          <PollComposer
-            hidden={mode !== "poll"}
-            relay={relay}
-            secretKey={secretKey}
-            connected={connected}
-          />
+          {secretKey && (
+            <PollComposer
+              hidden={mode !== "poll"}
+              relay={relay}
+              secretKey={secretKey}
+              connected={connected}
+            />
+          )}
         </>
       )}
 
-      {mode === "poll" && !editingEvent ? null : !showEventForm ? (
+      {secretKey && mode === "poll" && !editingEvent ? null : !showEventForm ? (
         <form onSubmit={submitPost}>
           <textarea
             value={text}
