@@ -30,12 +30,12 @@ import {
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
+import { useLikes } from "../lib/likes";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
 import { groupThreads } from "../lib/threads";
+import { subscribeToPosts } from "../lib/relay";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import {
-  buildLikeEvent,
-  countLikes,
   emptyFeed,
   formatFullTime,
   newPostCount,
@@ -47,11 +47,7 @@ import {
   type Profile,
 } from "../lib/posts";
 import { POLL_KIND, parsePoll } from "../lib/polls";
-import {
-  MAX_REACTION_BATCH_IDS,
-  createReactionManager,
-  type ReactionManager,
-} from "../lib/reactions";
+import { MAX_REACTION_BATCH_IDS } from "../lib/reactions";
 import { PollCard } from "./PollCard";
 import { Composer, type ReplyDraft } from "./Composer";
 import { EventCard } from "./EventCard";
@@ -59,20 +55,10 @@ import { Report } from "./Report";
 import { Post } from "./Post";
 import { RelayStatus } from "./RelayStatus";
 
-const POST_KIND = 1;
 const PROFILE_KIND = 0;
-const HIDDEN_LIKES_KEY = "chaupal:hidden-likes";
+const POST_KIND = 1;
 
 type FeedTab = "all" | "bookmarks";
-
-function readHiddenLikes(): Set<string> {
-  try {
-    const raw = localStorage.getItem(HIDDEN_LIKES_KEY);
-    return raw ? new Set(JSON.parse(raw)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
 
 type Props = {
   relay: Relay;
@@ -82,6 +68,7 @@ type Props = {
   onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
   connected?: boolean;
+  reactionsPaused?: boolean;
   /** Sends a post or reply to all your write relays. */
   publishPost?: (event: Event) => Promise<unknown>;
   /** Sends your post again to the relays that didn't take it. */
@@ -100,11 +87,6 @@ const OVERLAP_SECONDS = 60;
 
 // How long posts have to stop arriving before screen readers are told how many are new.
 const ANNOUNCE_DELAY_MS = 1000;
-
-// nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
-// is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
-// the ping in useRelay takes to notice a dead connection.
-const EOSE_TIMEOUT_MS = 60_000;
 
 /** Whether you've scrolled past the top of the feed, so a post added there would push down what you're reading. */
 function scrolledDown(list: HTMLElement | null): boolean {
@@ -135,52 +117,6 @@ function firstVisiblePost(list: HTMLElement): Anchor | null {
 function addFeedItem(items: Event[], event: Event) {
   if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return items;
   return upsertFeedItem(items, event);
-}
-
-function subscribeToPosts(
-  relay: Relay,
-  filters: Filter[],
-  handlers: {
-    onevent: (event: Event) => void;
-    oneose: () => void;
-    ontimeout: () => void;
-    onclose?: () => void;
-    onvisibility?: (version: string) => void;
-  },
-) {
-  let active = true;
-  // Expire the request before nostr-tools synthesizes EOSE for a partial page.
-  const timeout = setTimeout(() => {
-    active = false;
-    if (relay.connected) handlers.ontimeout();
-  }, EOSE_TIMEOUT_MS);
-  const subscription = relay.subscribe(filters, {
-    label: handlers.onvisibility ? "chaupal-feed" : undefined,
-    eoseTimeout: EOSE_TIMEOUT_MS + 1000,
-    onevent(event) {
-      if (active) handlers.onevent(event);
-    },
-    oneose() {
-      if (!active || !relay.connected) return;
-      clearTimeout(timeout);
-      handlers.oneose();
-    },
-    onclose() {
-      clearTimeout(timeout);
-      if (active && relay.connected) handlers.onclose?.();
-      active = false;
-    },
-  });
-  if (handlers.onvisibility) {
-    subscription.oncustom = ([kind, , version]) => {
-      if (active && kind === "VISIBILITY" && version) handlers.onvisibility?.(version);
-    };
-  }
-  return () => {
-    active = false;
-    clearTimeout(timeout);
-    subscription.close();
-  };
 }
 
 function currentTag() {
@@ -376,6 +312,7 @@ function PostList({
   onEditEvent,
   secretKey,
   connected,
+  reactionsPaused,
   publishPost,
   onRetry,
   followingPubkeys,
@@ -406,8 +343,6 @@ function PostList({
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
   const [profileEvents, setProfileEvents] = useState<Record<string, Event>>({});
-  const [likesById, setLikesById] = useState<Record<string, Event>>({});
-  const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [cursor, setCursor] = useState<{ oldest: number; count: number } | null>(null);
@@ -502,8 +437,6 @@ function PostList({
   const syncedTo = useRef(0);
   const visibility = useRef<string | null>(null);
 
-  // Manage reaction (kind 7) subscriptions with a fixed per-connection budget.
-  const reactionManager = useRef<ReactionManager | null>(null);
   const visibleIdsRef = useRef<Set<string>>(new Set());
   const [visiblePostIds, setVisiblePostIds] = useState<string[]>([]);
   const hasIntersectionObserver =
@@ -774,20 +707,12 @@ function PostList({
     return () => observer.disconnect();
   }, [view, loading, bookmarksLoading, activeKind1Ids, hasIntersectionObserver]);
 
-  useEffect(() => {
-    const manager = createReactionManager(relay, (event) => {
-      setLikesById((current) => (current[event.id] ? current : { ...current, [event.id]: event }));
-    });
-    reactionManager.current = manager;
-    return () => {
-      reactionManager.current = null;
-      manager.close();
-    };
-  }, [relay, connected]);
-
-  useEffect(() => {
-    reactionManager.current?.sync(activeKind1Ids, effectiveVisibleIds);
-  }, [relay, connected, activeKind1Ids, effectiveVisibleIds]);
+  const { likesFor, toggleLike } = useLikes(
+    reactionsPaused ? null : relay,
+    activeKind1Ids,
+    secretKey,
+    effectiveVisibleIds,
+  );
 
   // A kind-0 profile is replaceable, so one author takes at most one result.
   // Keep only one history lookup open, even when paging through a large feed.
@@ -833,16 +758,6 @@ function PostList({
     requestProfiles.current([...items, ...bookmarkedExtraItems]);
   }, [relay, pageSize, items, bookmarkedExtraItems]);
 
-  function setHidden(key: string, hide: boolean) {
-    setHiddenLikes((prev) => {
-      const next = new Set(prev);
-      if (hide) next.add(key);
-      else next.delete(key);
-      localStorage.setItem(HIDDEN_LIKES_KEY, JSON.stringify([...next]));
-      return next;
-    });
-  }
-
   function toggleThread(id: string) {
     setCollapsed((current) => {
       const next = new Set(current);
@@ -850,23 +765,6 @@ function PostList({
       else next.add(id);
       return next;
     });
-  }
-
-  async function toggleLike(post: Event) {
-    if (!secretKey || !viewerPubkey) return;
-    const { likedByMe } = countLikes(Object.values(likesById), post.id, viewerPubkey);
-    const key = `${viewerPubkey}:${post.id}`;
-
-    if (likedByMe) {
-      setHidden(key, !hiddenLikes.has(key));
-      return;
-    }
-
-    const likeEvent = buildLikeEvent(post, secretKey);
-    await relay.publish(likeEvent);
-    setLikesById((current) =>
-      current[likeEvent.id] ? current : { ...current, [likeEvent.id]: likeEvent },
-    );
   }
 
   async function updateBookmarks(target: BookmarkRef) {
@@ -916,7 +814,6 @@ function PostList({
         </div>
       );
     }
-    const allLikes = Object.values(likesById);
     return (
       <section className="feed" aria-label="Bookmarks" ref={bookmarksList}>
         {publicNote}
@@ -951,15 +848,13 @@ function PostList({
               </EventCard>
             );
           }
-          const raw = countLikes(allLikes, event.id, viewerPubkey);
-          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-          const likedByMe = raw.likedByMe && !hidden;
-          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+          const { likeCount, likedByMe } = likesFor(event);
           const ref = bookmarkRefForEvent(event);
           return (
             <div key={`${event.id}:${viewerPubkey ?? ""}`}>
               <Post
                 event={event}
+                relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 likeCount={likeCount}
@@ -983,7 +878,6 @@ function PostList({
   }
 
   if (loading) return <p className="muted">Loading posts…</p>;
-  const allLikes = Object.values(likesById);
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
   const groups = hideExpired(
     groupThreads(items.filter((item) => item.kind === 1)),
@@ -1081,10 +975,7 @@ function PostList({
               (profiles[parent.pubkey]?.name ||
                 handles.get(parent.pubkey) ||
                 shortKey(parent.pubkey));
-            const raw = countLikes(allLikes, event.id, viewerPubkey);
-            const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-            const likedByMe = raw.likedByMe && !hidden;
-            const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+            const { likeCount, likedByMe } = likesFor(event);
             const ref = bookmarkRefForEvent(event);
             const expiry = expiresAt(event);
             const showReplies = depth === 0 && count > 0 && (
@@ -1112,6 +1003,7 @@ function PostList({
                 ) : (
                   <Post
                     event={event}
+                    relayUrl={relay.url}
                     expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                     profile={profiles[event.pubkey]}
                     handle={handles.get(event.pubkey)}
