@@ -5,6 +5,9 @@ export const REACTION_PAGE_LIMIT = 500;
 export const MAX_REACTION_BATCH_IDS = 200;
 
 const EOSE_TIMEOUT_MS = 60_000;
+const LIVE_DEBOUNCE_MS = 75;
+const LIVE_RETRY_MIN_MS = 250;
+const LIVE_RETRY_MAX_MS = 5_000;
 
 type HistoryJob = {
   ids: string[];
@@ -56,6 +59,11 @@ export function createReactionManager(
 
   let liveHandle: ActiveSub | null = null;
   let liveIds = new Set<string>();
+  let targetVisibleIds: string[] = [];
+  let allPostIds: readonly string[] = [];
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryDelay = LIVE_RETRY_MIN_MS;
 
   let historyHandle: ActiveSub | null = null;
   const historyQueue: HistoryJob[] = [];
@@ -77,8 +85,9 @@ export function createReactionManager(
   }
 
   function pumpHistory() {
-    if (closed || historyHandle || historyQueue.length === 0 || !relay.connected) return;
-    const job = historyQueue.shift()!;
+    if (closed || historyHandle || debounceTimer !== undefined || !relay.connected) return;
+    const job = historyQueue.shift();
+    if (!job) return;
     const batch: Event[] = [];
     const filter: Filter =
       job.until === undefined
@@ -149,8 +158,8 @@ export function createReactionManager(
     handle.close = () => sub.close();
   }
 
-  function syncLive(targetVisibleIds: string[]) {
-    if (targetVisibleIds.length === 0 || !relay.connected) {
+  function syncLive(ids: string[]) {
+    if (ids.length === 0 || !relay.connected) {
       closeLive();
       return;
     }
@@ -158,44 +167,52 @@ export function createReactionManager(
     const allCovered =
       liveHandle !== null &&
       liveIds.size <= MAX_REACTION_BATCH_IDS &&
-      targetVisibleIds.every((id) => liveIds.has(id));
-    if (allCovered) return;
+      ids.every((id) => liveIds.has(id));
+    if (allCovered || retryTimer !== undefined) return;
 
     closeLive();
 
-    const batch: Event[] = [];
+    let batch: Event[] | null = [];
     const handle: ActiveSub = {
       active: true,
       close: () => {},
     };
     liveHandle = handle;
-    liveIds = new Set(targetVisibleIds);
+    liveIds = new Set(ids);
 
     const sub = relay.subscribe(
-      [{ kinds: [REACTION_KIND], "#e": targetVisibleIds, limit: REACTION_PAGE_LIMIT }],
+      [{ kinds: [REACTION_KIND], "#e": ids, limit: REACTION_PAGE_LIMIT }],
       {
         eoseTimeout: EOSE_TIMEOUT_MS,
         onevent(event) {
           if (!handle.active || event.kind !== REACTION_KIND) return;
-          batch.push(event);
+          batch?.push(event);
           onReaction(event);
         },
         oneose() {
-          if (!handle.active || !relay.connected) return;
-          for (const id of targetVisibleIds) fetchedIds.add(id);
-          if (batch.length < REACTION_PAGE_LIMIT) return;
-          const oldest = batch.reduce((min, e) => Math.min(min, e.created_at), Infinity);
+          if (!handle.active || !relay.connected || !batch) return;
+          retryDelay = LIVE_RETRY_MIN_MS;
+          for (const id of ids) fetchedIds.add(id);
+          const oldest =
+            batch.length >= REACTION_PAGE_LIMIT
+              ? batch.reduce((min, e) => Math.min(min, e.created_at), Infinity)
+              : Infinity;
+          batch = null;
           if (!Number.isFinite(oldest)) return;
-          historyQueue.push({ ids: targetVisibleIds, until: oldest });
+          historyQueue.push({ ids, until: oldest });
           pumpHistory();
         },
         onclose() {
-          if (!handle.active) return;
+          if (!handle.active || liveHandle !== handle) return;
           handle.active = false;
-          if (liveHandle === handle) {
-            liveHandle = null;
-            liveIds = new Set();
-          }
+          liveHandle = null;
+          liveIds = new Set();
+          if (!relay.connected || targetVisibleIds.length === 0) return;
+          retryTimer = setTimeout(() => {
+            retryTimer = undefined;
+            if (debounceTimer === undefined && relay.connected) flush();
+          }, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, LIVE_RETRY_MAX_MS);
         },
       },
     );
@@ -206,26 +223,47 @@ export function createReactionManager(
     handle.close = () => sub.close();
   }
 
+  function flush() {
+    syncLive(targetVisibleIds);
+
+    // The live REQ fetches the first page too. Keep pagination jobs for older reactions.
+    for (let i = historyQueue.length - 1; i >= 0; i--) {
+      const job = historyQueue[i];
+      if (job.until !== undefined) continue;
+      job.ids = job.ids.filter((id) => {
+        if (!liveIds.has(id)) return true;
+        queuedIds.delete(id);
+        return false;
+      });
+      if (job.ids.length === 0) historyQueue.splice(i, 1);
+    }
+
+    const missing = uniqueIds(allPostIds).filter(
+      (id) => !fetchedIds.has(id) && !queuedIds.has(id) && !liveIds.has(id),
+    );
+    for (const chunk of chunkIds(missing, MAX_REACTION_BATCH_IDS)) {
+      for (const id of chunk) queuedIds.add(id);
+      historyQueue.push({ ids: chunk });
+    }
+    pumpHistory();
+  }
+
   return {
     sync(allIds, visibleIds) {
       if (closed) return;
-      const targetVisibleIds = uniqueIds(visibleIds).slice(0, MAX_REACTION_BATCH_IDS);
-      syncLive(targetVisibleIds);
-
-      const missing = uniqueIds(allIds).filter(
-        (id) => !fetchedIds.has(id) && !queuedIds.has(id) && !liveIds.has(id),
-      );
-      if (missing.length > 0) {
-        for (const chunk of chunkIds(missing, MAX_REACTION_BATCH_IDS)) {
-          for (const id of chunk) queuedIds.add(id);
-          historyQueue.push({ ids: chunk });
-        }
-      }
-      pumpHistory();
+      allPostIds = allIds;
+      targetVisibleIds = uniqueIds(visibleIds).slice(0, MAX_REACTION_BATCH_IDS);
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = undefined;
+        flush();
+      }, LIVE_DEBOUNCE_MS);
     },
     close() {
       if (closed) return;
       closed = true;
+      clearTimeout(debounceTimer);
+      clearTimeout(retryTimer);
       closeLive();
       const handle = historyHandle;
       historyHandle = null;

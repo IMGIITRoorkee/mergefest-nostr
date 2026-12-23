@@ -482,12 +482,17 @@ function likes(relay: FakeRelay) {
 }
 
 describe("Feed likes subscriptions", () => {
-  it("keeps a single live reaction subscription when new posts arrive", () => {
+  async function settleVisibility() {
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  }
+
+  it("keeps a single live reaction subscription when new posts arrive", async () => {
     const first = connectedRelay();
     render(feed(first));
     expect(likes(first)).toHaveLength(0);
 
     send(first, [post("quiz", NOW - 100), post("movie", NOW - 200)]);
+    await settleVisibility();
     expect(likes(first)).toHaveLength(1);
     expect(likes(first)[0].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["quiz", "movie"], limit: 500 },
@@ -495,20 +500,24 @@ describe("Feed likes subscriptions", () => {
     expect(likes(first)[0].closed).toBe(false);
 
     send(first, [post("live", NOW - 10)], { eose: false });
+    send(first, [post("newest", NOW - 5)], { eose: false });
+    expect(likes(first)).toHaveLength(1);
+    await settleVisibility();
     expect(likes(first)).toHaveLength(2);
     expect(likes(first)[0].closed).toBe(true);
     expect(likes(first)[1].closed).toBe(false);
     expect(likes(first)[1].filters).toEqual([
-      { kinds: [REACTION_KIND], "#e": ["live", "quiz", "movie"], limit: 500 },
+      { kinds: [REACTION_KIND], "#e": ["newest", "live", "quiz", "movie"], limit: 500 },
     ]);
     expect(likes(first).filter((s) => !s.closed)).toHaveLength(1);
   });
 
-  it("steps until back by 1s when a full page shares the same timestamp", () => {
+  it("steps until back by 1s when a full page shares the same timestamp", async () => {
     const first = connectedRelay();
     render(feed(first));
 
     send(first, [post("popular", NOW - 500), post("other", NOW - 600)]);
+    await settleVisibility();
     const initialLikeSub = likes(first)[0];
 
     const page1: Event[] = Array.from({ length: 500 }, (_, i) => ({
@@ -657,11 +666,15 @@ describe("Feed likes subscriptions", () => {
       }
     }
     notify((id) => id.startsWith("p0-"));
+    await settleVisibility();
+    act(() => likes(relay)[0].oneose());
 
     for (let p = 1; p < pages.length; p++) {
       fireEvent.click(await screen.findByText("Load older posts"));
       send(relay, pages[p]);
       notify((id) => id.startsWith(`p${p}-`));
+      await settleVisibility();
+      expect(likes(relay)).toHaveLength(p + 1);
       for (const s of likes(relay)) {
         if (!s.closed) act(() => s.oneose());
       }
@@ -680,11 +693,13 @@ describe("Feed likes subscriptions", () => {
 
     send(relay, [post("p1-a", NOW - 1), post("p1-b", NOW - 2)]);
     notify((id) => id.startsWith("p1-"));
+    await settleVisibility();
     act(() => likes(relay).at(-1)!.oneose());
 
     fireEvent.click(await screen.findByText("Load older posts"));
     send(relay, [post("p2-a", NOW - 3), post("p2-b", NOW - 4)]);
     notify((id) => id.startsWith("p2-"));
+    await settleVisibility();
     const p2LiveSub = likes(relay)
       .filter((s) => !s.closed)
       .at(-1)!;
@@ -693,11 +708,13 @@ describe("Feed likes subscriptions", () => {
     // Live like arrives for older page post while visible.
     const olderLike = likeEvent("like-p2", "p2-a", "b".repeat(64));
     act(() => p2LiveSub.onevent(olderLike));
+    act(() => p2LiveSub.oneose());
     const p2Article = document.querySelector('[data-id="p2-a"]')!;
     expect(p2Article.querySelector("button.like-button")).toHaveAttribute("aria-label", "Like (1)");
 
     // Scroll back to p1; a like created while p1 was off-screen is replayed on catch-up.
     notify((id) => id.startsWith("p1-"));
+    await settleVisibility();
     expect(p2LiveSub.closed).toBe(true);
     const p1CatchupSub = likes(relay)
       .filter((s) => !s.closed)
@@ -711,10 +728,11 @@ describe("Feed likes subscriptions", () => {
     expect(p1Article.querySelector("button.like-button")).toHaveAttribute("aria-label", "Like (1)");
   });
 
-  it("reconnects reaction subscriptions without double-counting", () => {
+  it("reconnects reaction subscriptions without double-counting", async () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
     send(first, [post("quiz", NOW - 10)]);
+    await settleVisibility();
     const firstLikeSub = likes(first)[0];
     const sharedLike = likeEvent("like-1", "quiz", "b".repeat(64));
     act(() => {
@@ -727,6 +745,7 @@ describe("Feed likes subscriptions", () => {
     const second = connectedRelay();
     rerender(feed(second));
     expect(firstLikeSub.closed).toBe(true);
+    await settleVisibility();
 
     const secondLikeSub = likes(second)[0];
     expect(secondLikeSub.closed).toBe(false);
@@ -738,7 +757,7 @@ describe("Feed likes subscriptions", () => {
     expect(screen.getByRole("button", { name: "Like (2)" })).toBeInTheDocument();
   });
 
-  it("closes previous feed reaction subscriptions when changing hashtag or tab", () => {
+  it("closes previous feed reaction subscriptions when changing hashtag or tab", async () => {
     try {
       const relay = connectedRelay();
       render(
@@ -749,15 +768,18 @@ describe("Feed likes subscriptions", () => {
         />,
       );
       send(relay, [post("quiz", NOW - 10)]);
+      await settleVisibility();
       const initialSub = likes(relay)[0];
       expect(initialSub.closed).toBe(false);
 
       // Switching to empty Bookmarks tab closes the active live reaction subscription.
       fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+      await settleVisibility();
       expect(initialSub.closed).toBe(true);
 
       // Switch back, reopen, then switch hashtag feed and confirm cleanup.
       fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
+      await settleVisibility();
       const restoredSub = likes(relay).at(-1)!;
       expect(restoredSub.closed).toBe(false);
 
@@ -765,6 +787,7 @@ describe("Feed likes subscriptions", () => {
         window.history.pushState(null, "", "/?tag=quiz");
         window.dispatchEvent(new PopStateEvent("popstate"));
       });
+      await settleVisibility();
       expect(restoredSub.closed).toBe(true);
     } finally {
       window.history.replaceState(null, "", "/");
