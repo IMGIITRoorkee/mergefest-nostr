@@ -1,3 +1,4 @@
+import { useFollowList } from "./lib/followList";
 import { useEffect, useRef, useState } from "react";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
@@ -60,6 +61,16 @@ export default function App() {
     pendingRef.current = pending;
   }, [pending]);
   const { resend } = myRelays;
+  const {
+    event: followListEvent,
+    loaded: followListLoaded,
+    follows,
+    setFollow,
+  } = useFollowList(pool, OUR_URL, myReadRelays, myWriteRelays, pubkey);
+  async function handleToggleFollow(targetPubkey: string) {
+    if (!secretKey) return;
+    await setFollow(targetPubkey, !follows.includes(targetPubkey), secretKey);
+  }
   useEffect(() => {
     if (status !== "connected" || !relay) return;
     for (const event of pendingRef.current) {
@@ -226,6 +237,9 @@ export default function App() {
                           onAllow={allow}
                           handles={handles}
                           onRetry={retry}
+                          followListEvent={followListEvent}
+                          followListLoaded={followListLoaded}
+                          onToggleFollow={handleToggleFollow}
                         />
                       ) : (
                         <Feed
@@ -236,6 +250,8 @@ export default function App() {
                           publishPost={publishPost}
                           onRetry={retry}
                           currentPubkey={pubkey}
+                          followingPubkeys={follows}
+                          onToggleFollow={handleToggleFollow}
                           canCreateEvents={allowEvents}
                           onEditEvent={(ev) => {
                             setEditingEvent(ev);

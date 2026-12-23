@@ -239,6 +239,7 @@ describe("The Following feed", () => {
     relay.succeed();
     const pool = new RelayPool({ makeRelay: (u) => new FakeRelay(u) as unknown as Relay });
     pool.setMain(url, relay as unknown as Relay);
+    const follows = { ...post(9), pubkey: me, kind: 3, tags: [["p", "a".repeat(64)]] };
     render(
       <FollowingFeed
         pool={pool}
@@ -248,6 +249,7 @@ describe("The Following feed", () => {
         trusted={[url]}
         onAllow={() => {}}
         handles={new Map()}
+        followListEvent={follows}
       />,
     );
     const pass = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
@@ -260,8 +262,6 @@ describe("The Following feed", () => {
       await pass(0);
     };
     await pass(0);
-    const follows = { ...post(9), pubkey: me, kind: 3, tags: [["p", "a".repeat(64)]] };
-    await send(3, [follows]);
     await send(10002, []);
     await send(1, [post(1), post(2, { expires: NOW + 120 }), post(3, { expires: NOW - 5 })]);
 

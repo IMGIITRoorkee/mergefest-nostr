@@ -1005,3 +1005,15 @@ label.poll-choice {
   font-variant-numeric: tabular-nums;
   font-weight: normal;
 }
+
+.follow-button {
+  margin-left: auto;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.6rem;
+}
+
+.follow-button.following {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
