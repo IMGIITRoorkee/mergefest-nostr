@@ -216,8 +216,13 @@ describe("Loading older posts", () => {
       class {
         observe = observe;
         disconnect = disconnect;
-        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-          intersect = () => callback([{ isIntersecting: true }]);
+        constructor(
+          callback: (entries: { isIntersecting: boolean }[]) => void,
+          options?: IntersectionObserverInit,
+        ) {
+          if (options?.rootMargin === "0px 0px 300px") {
+            intersect = () => callback([{ isIntersecting: true }]);
+          }
         }
       },
     );
@@ -477,7 +482,7 @@ function likes(relay: FakeRelay) {
 }
 
 describe("Feed likes subscriptions", () => {
-  it("subscribes only for new posts without reopening existing subscriptions", () => {
+  it("keeps a single live reaction subscription when new posts arrive", () => {
     const first = connectedRelay();
     render(feed(first));
     expect(likes(first)).toHaveLength(0);
@@ -491,10 +496,12 @@ describe("Feed likes subscriptions", () => {
 
     send(first, [post("live", NOW - 10)], { eose: false });
     expect(likes(first)).toHaveLength(2);
-    expect(likes(first)[0].closed).toBe(false);
+    expect(likes(first)[0].closed).toBe(true);
+    expect(likes(first)[1].closed).toBe(false);
     expect(likes(first)[1].filters).toEqual([
-      { kinds: [REACTION_KIND], "#e": ["live"], limit: 500 },
+      { kinds: [REACTION_KIND], "#e": ["live", "quiz", "movie"], limit: 500 },
     ]);
+    expect(likes(first).filter((s) => !s.closed)).toHaveLength(1);
   });
 
   it("steps until back by 1s when a full page shares the same timestamp", () => {
@@ -559,6 +566,209 @@ describe("Feed likes subscriptions", () => {
 
     expect(screen.getByRole("button", { name: "Like (1000)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Like (3)" })).toBeInTheDocument();
+  });
+
+  function mockObservers() {
+    type Rec = {
+      cb: (entries: IntersectionObserverEntry[]) => void;
+      targets: Set<Element>;
+    };
+    let recs: Rec[] = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        private rec: Rec;
+        constructor(cb: (entries: IntersectionObserverEntry[]) => void) {
+          this.rec = { cb, targets: new Set() };
+          recs.push(this.rec);
+        }
+        observe(el: Element) {
+          this.rec.targets.add(el);
+        }
+        unobserve(el: Element) {
+          this.rec.targets.delete(el);
+        }
+        disconnect() {
+          this.rec.targets.clear();
+          recs = recs.filter((r) => r !== this.rec);
+        }
+      },
+    );
+    return (predicate: (id: string) => boolean) => {
+      act(() => {
+        for (const rec of recs) {
+          const entries: IntersectionObserverEntry[] = [];
+          for (const target of rec.targets) {
+            const id = (target as HTMLElement).dataset?.id;
+            if (!id) continue;
+            entries.push({ target, isIntersecting: predicate(id) } as IntersectionObserverEntry);
+          }
+          if (entries.length > 0) rec.cb(entries);
+        }
+      });
+    };
+  }
+
+  function likeEvent(id: string, targetId: string, pubkey: string, createdAt = NOW): Event {
+    return {
+      id,
+      pubkey,
+      created_at: createdAt,
+      kind: REACTION_KIND,
+      tags: [["e", targetId]],
+      content: "+",
+      sig: "",
+    };
+  }
+
+  it("stays within a small subscription cap across repeated pagination", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 2 } }));
+    const notify = mockObservers();
+    const relay = connectedRelay();
+    const cap = 5;
+    let peakOpen = 0;
+    let peakReactionOpen = 0;
+
+    const origSubscribe = relay.subscribe.bind(relay);
+    relay.subscribe = (filters, handlers) => {
+      const openNow = relay.subscriptions.filter((s) => !s.closed).length;
+      expect(openNow).toBeLessThan(cap);
+      const res = origSubscribe(filters, handlers);
+      const totalOpen = relay.subscriptions.filter((s) => !s.closed).length;
+      const reactionOpen = relay.subscriptions.filter(
+        (s) => !s.closed && s.filters.some((f) => f.kinds?.includes(REACTION_KIND)),
+      ).length;
+      peakOpen = Math.max(peakOpen, totalOpen);
+      peakReactionOpen = Math.max(peakReactionOpen, reactionOpen);
+      expect(reactionOpen).toBeLessThanOrEqual(2);
+      return res;
+    };
+
+    render(feed(relay));
+    const pages = Array.from({ length: 5 }, (_, p) => [
+      post(`p${p}-a`, NOW - p * 2),
+      post(`p${p}-b`, NOW - p * 2 - 1),
+    ]);
+
+    send(relay, pages[0]);
+    for (const s of relay.subscriptions) {
+      if (!s.closed && s.filters.some((f) => f.kinds?.includes(0) && f.authors)) {
+        act(() => s.oneose());
+      }
+    }
+    notify((id) => id.startsWith("p0-"));
+
+    for (let p = 1; p < pages.length; p++) {
+      fireEvent.click(await screen.findByText("Load older posts"));
+      send(relay, pages[p]);
+      notify((id) => id.startsWith(`p${p}-`));
+      for (const s of likes(relay)) {
+        if (!s.closed) act(() => s.oneose());
+      }
+    }
+
+    expect(shownPosts()).toHaveLength(10);
+    expect(peakReactionOpen).toBeLessThanOrEqual(2);
+    expect(peakOpen).toBeLessThanOrEqual(cap);
+  });
+
+  it("updates live likes on older pages and catches up when scrolling back", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 2 } }));
+    const notify = mockObservers();
+    const relay = connectedRelay();
+    render(feed(relay));
+
+    send(relay, [post("p1-a", NOW - 1), post("p1-b", NOW - 2)]);
+    notify((id) => id.startsWith("p1-"));
+    act(() => likes(relay).at(-1)!.oneose());
+
+    fireEvent.click(await screen.findByText("Load older posts"));
+    send(relay, [post("p2-a", NOW - 3), post("p2-b", NOW - 4)]);
+    notify((id) => id.startsWith("p2-"));
+    const p2LiveSub = likes(relay)
+      .filter((s) => !s.closed)
+      .at(-1)!;
+    expect(p2LiveSub.filters[0]["#e"]).toEqual(["p2-a", "p2-b"]);
+
+    // Live like arrives for older page post while visible.
+    const olderLike = likeEvent("like-p2", "p2-a", "b".repeat(64));
+    act(() => p2LiveSub.onevent(olderLike));
+    const p2Article = document.querySelector('[data-id="p2-a"]')!;
+    expect(p2Article.querySelector("button.like-button")).toHaveAttribute("aria-label", "Like (1)");
+
+    // Scroll back to p1; a like created while p1 was off-screen is replayed on catch-up.
+    notify((id) => id.startsWith("p1-"));
+    expect(p2LiveSub.closed).toBe(true);
+    const p1CatchupSub = likes(relay)
+      .filter((s) => !s.closed)
+      .at(-1)!;
+    expect(p1CatchupSub.filters[0]["#e"]).toEqual(["p1-a", "p1-b"]);
+    act(() => {
+      p1CatchupSub.onevent(likeEvent("like-p1-missed", "p1-a", "c".repeat(64)));
+      p1CatchupSub.oneose();
+    });
+    const p1Article = document.querySelector('[data-id="p1-a"]')!;
+    expect(p1Article.querySelector("button.like-button")).toHaveAttribute("aria-label", "Like (1)");
+  });
+
+  it("reconnects reaction subscriptions without double-counting", () => {
+    const first = connectedRelay();
+    const { rerender } = render(feed(first));
+    send(first, [post("quiz", NOW - 10)]);
+    const firstLikeSub = likes(first)[0];
+    const sharedLike = likeEvent("like-1", "quiz", "b".repeat(64));
+    act(() => {
+      firstLikeSub.onevent(sharedLike);
+      firstLikeSub.oneose();
+    });
+    expect(screen.getByRole("button", { name: "Like (1)" })).toBeInTheDocument();
+
+    first.drop();
+    const second = connectedRelay();
+    rerender(feed(second));
+    expect(firstLikeSub.closed).toBe(true);
+
+    const secondLikeSub = likes(second)[0];
+    expect(secondLikeSub.closed).toBe(false);
+    act(() => {
+      secondLikeSub.onevent(sharedLike);
+      secondLikeSub.onevent(likeEvent("like-2", "quiz", "c".repeat(64)));
+      secondLikeSub.oneose();
+    });
+    expect(screen.getByRole("button", { name: "Like (2)" })).toBeInTheDocument();
+  });
+
+  it("closes previous feed reaction subscriptions when changing hashtag or tab", () => {
+    try {
+      const relay = connectedRelay();
+      render(
+        <Feed
+          relay={relay as unknown as Relay}
+          handles={new Map()}
+          currentPubkey={"a".repeat(64)}
+        />,
+      );
+      send(relay, [post("quiz", NOW - 10)]);
+      const initialSub = likes(relay)[0];
+      expect(initialSub.closed).toBe(false);
+
+      // Switching to empty Bookmarks tab closes the active live reaction subscription.
+      fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+      expect(initialSub.closed).toBe(true);
+
+      // Switch back, reopen, then switch hashtag feed and confirm cleanup.
+      fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
+      const restoredSub = likes(relay).at(-1)!;
+      expect(restoredSub.closed).toBe(false);
+
+      act(() => {
+        window.history.pushState(null, "", "/?tag=quiz");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(restoredSub.closed).toBe(true);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("shows trending hashtags as links and hides the bar when none exist", async () => {
