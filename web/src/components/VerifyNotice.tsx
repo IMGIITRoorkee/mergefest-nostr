@@ -4,7 +4,7 @@ import { checkNotice, type NoticeCheck } from "../lib/checkNotice";
 import { fetchHandles, fetchRoles } from "../lib/handles";
 import { readHash, shortCode, type ScannedCode } from "../lib/noticeCode";
 import { fetchNotice, noticeStatus, type NoticeStatus, type Subscriber } from "../lib/noticeLookup";
-import { formatTime } from "../lib/posts";
+import { formatFullTime } from "../lib/posts";
 import { roleLabel } from "../lib/roleLabel";
 import { loadSavedHandles, loadSavedRoles } from "../lib/savedMembers";
 
@@ -136,7 +136,7 @@ export function VerifyNotice({ hash, relay, onDone }: Props) {
           </p>
           <blockquote className="verify-text">{event.content}</blockquote>
           <p className="verify-meta">
-            Posted {formatTime(event.created_at)} · Code{" "}
+            Posted {formatFullTime(event.created_at)} · Code{" "}
             <span className="verify-code">{shortCode(event.id)}</span>
           </p>
         </div>
@@ -194,7 +194,7 @@ function Result({
             <span aria-hidden="true">! </span>Real, but deleted
           </h2>
           <p>
-            Signed by {signer}, who deleted this notice on {formatTime(status.at)}.
+            Signed by {signer}, who deleted this notice on {formatFullTime(status.at)}.
           </p>
         </div>
       );
@@ -218,7 +218,7 @@ function Result({
           <span aria-hidden="true">✓ </span>Real
         </h2>
         <p>
-          Signed by {signer} on {formatTime(check.event.created_at)}.
+          Signed by {signer} on {formatFullTime(check.event.created_at)}.
         </p>
       </div>
     );

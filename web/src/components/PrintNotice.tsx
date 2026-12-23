@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Event } from "nostr-tools";
 import { noticeLink, shortCode, type NoticeLink } from "../lib/noticeCode";
-import { formatTime } from "../lib/posts";
+import { formatFullTime } from "../lib/posts";
 import { loadSavedRoles } from "../lib/savedMembers";
 import { shortKey } from "../lib/keys";
 import { roleLabel } from "../lib/roleLabel";
@@ -85,7 +85,7 @@ export function PrintNotice({ event, handle, name, onClose }: Props) {
             </span>
           </div>
           <time dateTime={new Date(event.created_at * 1000).toISOString()}>
-            {formatTime(event.created_at)}
+            {formatFullTime(event.created_at)}
           </time>
         </header>
         <p className="print-content">{event.content}</p>
