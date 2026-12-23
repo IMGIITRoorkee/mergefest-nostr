@@ -1,6 +1,6 @@
 import type { Event, Filter } from "nostr-tools";
 
-type Handlers = { onevent: (event: Event) => void; oneose: () => void };
+type Handlers = { onevent: (event: Event) => void; oneose: () => void; onclose?: () => void };
 
 export type FakeSubscription = Handlers & { filters: Filter[]; closed: boolean };
 
