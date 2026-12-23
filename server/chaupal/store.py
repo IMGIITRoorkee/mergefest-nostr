@@ -1227,6 +1227,46 @@ class Store:
             if cursor.rowcount == 0:
                 raise ValueError("no member has that handle")
 
+    def rename_member(self, old_handle: str, new_handle: str) -> None:
+        check_handle(old_handle)
+        check_handle(new_handle)
+        if old_handle == new_handle:
+            raise ValueError("new handle must be different from the current handle")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT pubkey FROM members WHERE handle = ?", (old_handle,)
+            ).fetchone()
+            if row is None:
+                banned = self.db.execute(
+                    "SELECT 1 FROM banned_keys WHERE handle = ?", (old_handle,)
+                ).fetchone()
+                if banned is not None:
+                    raise ValueError("cannot rename a banned member")
+                raise ValueError("no member has that handle")
+            if self.is_banned(row["pubkey"]):
+                raise ValueError("cannot rename a banned member")
+            if self.member_by_handle(new_handle):
+                raise ValueError("that handle is taken")
+            protected = self.db.execute(
+                "SELECT handle FROM reserved_handles UNION "
+                "SELECT handle FROM members WHERE role IN ('club', 'bhawan', 'department') "
+                "AND pubkey != ?",
+                (row["pubkey"],),
+            )
+            if any(lookalike(new_handle, r["handle"]) for r in protected):
+                raise ValueError(
+                    "that handle is reserved or looks too similar to a protected handle"
+                )
+            self.db.execute(
+                "UPDATE members SET handle = ? WHERE pubkey = ?",
+                (new_handle, row["pubkey"]),
+            )
+            self.db.execute(
+                "INSERT INTO reserved_handles (handle) VALUES (?) ON CONFLICT (handle) DO NOTHING",
+                (old_handle,),
+            )
+
     def reserve_handle(self, handle: str) -> None:
         check_handle(handle)
         with self.db:
@@ -1250,3 +1290,10 @@ class Store:
     def members(self) -> list[dict]:
         rows = self.db.execute("SELECT * FROM members ORDER BY handle")
         return [dict(row) for row in rows]
+
+    def unreserve_handle(self, handle: str) -> None:
+        check_handle(handle)
+        with self.db:
+            cursor = self.db.execute("DELETE FROM reserved_handles WHERE handle = ?", (handle,))
+            if cursor.rowcount == 0:
+                raise ValueError("that handle is not reserved")

@@ -46,9 +46,10 @@ describe("FollowingFeed", () => {
   it("reads people from their own write relays and shows each post once", async () => {
     const pool = new RelayPool({ makeRelay: (url) => new FakeRelay(url) as unknown as Relay });
     const our = new FakeRelay(OUR);
+    FakeRelay.all = [our];
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
-    render(
+    const { unmount } = render(
       <FollowingFeed
         pool={pool}
         ourUrl={OUR}
@@ -57,19 +58,32 @@ describe("FollowingFeed", () => {
         trusted={[OUR, B, C]}
         onAllow={() => {}}
         handles={new Map()}
+        followListEvent={null}
+        followListLoaded={false}
       />,
     );
     await flush();
     expect(screen.getByText("Loading who you follow…")).toBeInTheDocument();
 
-    // My follow list is on our relay.
-    send(our, 3, [
-      event(ME, 3, [
-        ["p", RIYA],
-        ["p", KABIR],
-        ["p", "not a key"],
-      ]),
-    ]);
+    unmount();
+    const { rerender } = render(
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR, B, C]}
+        onAllow={() => {}}
+        handles={new Map()}
+        followListEvent={event(ME, 3, [
+          ["p", RIYA],
+          ["p", KABIR],
+          ["p", "not a key"],
+        ])}
+        followListLoaded={true}
+      />,
+    );
+    void rerender;
     await flush();
     expect(sub(our, 10002).filters[0].authors).toEqual([RIYA, KABIR]);
 
@@ -124,15 +138,12 @@ describe("FollowingFeed", () => {
         trusted={[OUR, B, C]}
         onAllow={() => {}}
         handles={new Map()}
+        followListEvent={event(ME, 3, [
+          ["p", RIYA],
+          ["p", KABIR],
+        ])}
       />,
     );
-    await flush();
-    send(our, 3, [
-      event(ME, 3, [
-        ["p", RIYA],
-        ["p", KABIR],
-      ]),
-    ]);
     await flush();
     send(our, 10002, [event(RIYA, 10002, [["r", B]]), event(KABIR, 10002, [["r", C]])]);
     await flush();
@@ -157,11 +168,11 @@ describe("FollowingFeed", () => {
         trusted={[OUR, B, C]}
         onAllow={() => {}}
         handles={new Map()}
+        followListEvent={null}
       />,
     );
-    await flush();
-    send(our, 3, []);
     expect(screen.getByText(/You don't follow anyone yet/)).toBeInTheDocument();
+    vi.useRealTimers();
   });
 
   it("asks before reading from a relay you didn't add", async () => {
@@ -170,6 +181,7 @@ describe("FollowingFeed", () => {
     our.succeed();
     pool.setMain(OUR, our as unknown as Relay);
     const allowed: string[] = [];
+    const followEvent = event(ME, 3, [["p", RIYA]]);
     const feed = () => (
       <FollowingFeed
         pool={pool}
@@ -179,11 +191,10 @@ describe("FollowingFeed", () => {
         trusted={[OUR, ...allowed]}
         onAllow={(url) => allowed.push(url)}
         handles={new Map()}
+        followListEvent={followEvent}
       />
     );
     const { rerender } = render(feed());
-    await flush();
-    send(our, 3, [event(ME, 3, [["p", RIYA]])]);
     await flush();
     send(our, 10002, [
       event(RIYA, 10002, [
@@ -207,5 +218,53 @@ describe("FollowingFeed", () => {
     await flush();
     expect(at("wss://tracker.example/")).toHaveLength(1);
     expect(screen.queryByRole("group")).not.toBeInTheDocument();
+  });
+
+  it("hides posts immediately when unfollowed via followListEvent update", async () => {
+    const pool = new RelayPool({ makeRelay: (url) => new FakeRelay(url) as unknown as Relay });
+    const our = new FakeRelay(OUR);
+    FakeRelay.all = [our];
+    our.succeed();
+    pool.setMain(OUR, our as unknown as Relay);
+
+    const initialList = event(ME, 3, [["p", KABIR]], "", 100);
+    const onToggleFollow = vi.fn();
+    const { rerender } = render(
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR]}
+        onAllow={() => {}}
+        handles={new Map()}
+        followListEvent={initialList}
+        onToggleFollow={onToggleFollow}
+      />,
+    );
+    await flush();
+    send(our, 10002, []);
+    await flush();
+    send(our, 1, [event(KABIR, 1, [], "Kabir update")]);
+    expect(screen.getByText("Kabir update")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Unfollow/ }));
+    expect(onToggleFollow).toHaveBeenCalledWith(KABIR);
+
+    const updatedList = event(ME, 3, [], "", 101);
+    rerender(
+      <FollowingFeed
+        pool={pool}
+        ourUrl={OUR}
+        pubkey={ME}
+        readRelays={[OUR]}
+        trusted={[OUR]}
+        onAllow={() => {}}
+        handles={new Map()}
+        followListEvent={updatedList}
+        onToggleFollow={onToggleFollow}
+      />,
+    );
+    expect(screen.queryByText("Kabir update")).not.toBeInTheDocument();
+    expect(screen.getByText(/You don't follow anyone yet/)).toBeInTheDocument();
   });
 });

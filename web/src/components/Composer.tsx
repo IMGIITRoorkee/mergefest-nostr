@@ -14,6 +14,8 @@ import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
 
+export type ReplyDraft = { text: string; removeAfter: RemoveAfter; removeAt: string };
+
 type Props = {
   relay: Relay;
   secretKey: Uint8Array;
@@ -21,7 +23,12 @@ type Props = {
   connected: boolean;
   /** Sends a post to all your write relays. Without it, posts go to `relay` only. */
   publishPost?: (event: Event) => Promise<unknown>;
-  reply?: { parent: Event; close: () => void };
+  reply?: {
+    parent: Event;
+    close: () => void;
+    initial?: ReplyDraft;
+    save?: (draft: ReplyDraft) => void;
+  };
   canCreateEvents?: boolean;
   isClub?: boolean;
   editingEvent?: CalendarEvent | null;
@@ -110,9 +117,18 @@ export function Composer({
   const initial = initialEventFields(editingEvent);
   const [mode, setMode] = useState<"post" | "event" | "poll">(initial.mode);
   const draftKey = draftStorageKey(publicKeyOf(secretKey));
-  const [text, setText] = useState(() => (reply ? "" : readDraft(draftKey)));
-  const [removeAfter, setRemoveAfter] = useState<RemoveAfter>("never");
-  const [removeAt, setRemoveAt] = useState("");
+  const [text, setText] = useState(() =>
+    reply ? (reply.initial?.text ?? "") : readDraft(draftKey),
+  );
+  const [removeAfter, setRemoveAfter] = useState<RemoveAfter>(
+    reply?.initial?.removeAfter ?? "never",
+  );
+  const [removeAt, setRemoveAt] = useState(reply?.initial?.removeAt ?? "");
+
+  const saveReply = reply?.save;
+  useEffect(() => {
+    saveReply?.({ text, removeAfter, removeAt });
+  }, [text, removeAfter, removeAt, saveReply]);
   const removeAfterId = useId();
   const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
   if (loadedDraftKey !== draftKey) {
