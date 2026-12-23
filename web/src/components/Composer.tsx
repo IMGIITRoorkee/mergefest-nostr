@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Event, Relay } from "nostr-tools";
 import {
   addDaysToIsoDate,
@@ -8,6 +8,7 @@ import {
   type CalendarEvent,
   type CalendarKind,
 } from "../lib/events";
+import { expirationTags, type RemoveAfter } from "../lib/expiry";
 import { hashtagTags } from "../lib/hashtags";
 import type { Signer } from "../lib/signer";
 import { PollComposer } from "./PollComposer";
@@ -24,6 +25,7 @@ type Props = {
   publishPost?: (event: Event) => Promise<unknown>;
   reply?: { parent: Event; close: () => void };
   canCreateEvents?: boolean;
+  isClub?: boolean;
   editingEvent?: CalendarEvent | null;
   onCancelEdit?: () => void;
 };
@@ -105,6 +107,7 @@ export function Composer({
   publishPost,
   reply,
   canCreateEvents = false,
+  isClub = false,
   editingEvent = null,
   onCancelEdit,
 }: Props) {
@@ -112,11 +115,16 @@ export function Composer({
   const [mode, setMode] = useState<"post" | "event" | "poll">(initial.mode);
   const draftKey = draftStorageKey(pubkey);
   const [text, setText] = useState(() => (reply ? "" : readDraft(draftKey)));
+  const [removeAfter, setRemoveAfter] = useState<RemoveAfter>("never");
+  const [removeAt, setRemoveAt] = useState("");
+  const removeAfterId = useId();
   const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
   if (loadedDraftKey !== draftKey) {
     // Switched accounts: show that account's draft, not the previous one's.
     setLoadedDraftKey(draftKey);
     if (!reply) setText(readDraft(draftKey));
+    setRemoveAfter("never");
+    setRemoveAt("");
   }
 
   // What this tab last saved or loaded. Another tab may have saved something newer since.
@@ -142,6 +150,9 @@ export function Composer({
   const [endDate, setEndDate] = useState(initial.endDate);
   const [startTime, setStartTime] = useState(initial.startTime);
   const [endTime, setEndTime] = useState(initial.endTime);
+  const [capacity, setCapacity] = useState(
+    editingEvent?.rawTags.find((t) => t[0] === "capacity")?.[1] ?? "",
+  );
   const [location, setLocation] = useState(initial.location);
   const [description, setDescription] = useState(initial.description);
 
@@ -157,6 +168,7 @@ export function Composer({
     setStartTime("18:00");
     setEndTime("");
     setLocation("");
+    setCapacity("");
     setDescription("");
   }
 
@@ -165,6 +177,12 @@ export function Composer({
     const submitted = text;
     const content = submitted.trim();
     if (!content || !connected || sendingRef.current) return;
+    const now = Math.floor(Date.now() / 1000);
+    const expiration = expirationTags(removeAfter, removeAt, now);
+    if (!expiration) {
+      setError("Pick a time in the future for the post to be removed.");
+      return;
+    }
 
     sendingRef.current = true;
     setSending(true);
@@ -172,14 +190,17 @@ export function Composer({
     try {
       const event = await signer.signEvent({
         kind: 1,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content)],
+        created_at: now,
+        tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
         content,
       });
       await (publishPost ? publishPost(event) : relay.publish(event));
       // Only forget the draft once the relay has accepted the post, and only if the box still
       // holds what was posted: text typed while waiting is a newer draft and stays.
       setText((current) => (current === submitted ? "" : current));
+      // The next post stays unless you ask again, so nothing disappears by surprise.
+      setRemoveAfter("never");
+      setRemoveAt("");
       reply?.close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -238,6 +259,7 @@ export function Composer({
           ? Number(editingEvent.start)
           : istDateTimeToUnix(startDate, startTime);
         tags.push(["start", String(startTs)]);
+        if (!editingEvent && isClub && capacity) tags.push(["capacity", capacity]);
         if (!editingEvent) tags.push(["start_tzid", "Asia/Kolkata"]);
         if (endTime || endDate) {
           const effectiveEndDate = endDate || startDate;
@@ -364,6 +386,31 @@ export function Composer({
               You're offline. You can post again once you're reconnected.
             </p>
           )}
+          <div className="remove-after">
+            <label htmlFor={removeAfterId}>Remove after</label>
+            <select
+              id={removeAfterId}
+              value={removeAfter}
+              onChange={(e) => (setRemoveAfter(e.target.value as RemoveAfter), setError(""))}
+              disabled={sending}
+            >
+              <option value="never">Never</option>
+              <option value="1d">1 day</option>
+              <option value="7d">7 days</option>
+              <option value="custom">A date and time</option>
+            </select>
+            {removeAfter === "custom" && (
+              <input
+                type="datetime-local"
+                aria-label="Remove at (IST)"
+                value={removeAt}
+                max="9999-12-31T23:59"
+                onChange={(e) => (setRemoveAt(e.target.value), setError(""))}
+                disabled={sending}
+              />
+            )}
+            {removeAfter === "custom" && <span>IST</span>}
+          </div>
           <div className="composer-footer">
             {error && <p className="error">{error}</p>}
             {reply && (
@@ -470,6 +517,25 @@ export function Composer({
               </>
             )}
 
+            {!isWholeDay && isClub && (!editingEvent || capacity) && (
+              <label>
+                Places (optional, fixed at publication)
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={capacity}
+                  disabled={!!editingEvent || !connected}
+                  onChange={(e) => setCapacity(e.target.value)}
+                  placeholder="Leave blank for no sign-ups"
+                />
+                {editingEvent && (
+                  <small>
+                    Create a new event to change capacity. Existing seats are protected.
+                  </small>
+                )}
+              </label>
+            )}
             <label>
               Place
               <input

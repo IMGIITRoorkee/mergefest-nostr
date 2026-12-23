@@ -232,6 +232,27 @@ button.tab.active {
   color: var(--muted);
 }
 
+.remove-after {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.remove-after select,
+.remove-after input {
+  font: inherit;
+  width: auto;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+}
+
 .composer-footer {
   display: flex;
   align-items: center;
@@ -317,9 +338,25 @@ button.tab.active {
 }
 
 .post-handle,
-.post-time {
+.post-time,
+.post-expiry {
   color: var(--muted);
   font-size: 0.9rem;
+}
+
+.post-expiry::before {
+  content: "· ";
+}
+
+.expired-post {
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.expired-post p {
+  margin: 0;
+  font-style: italic;
 }
 
 .tick {
@@ -346,7 +383,7 @@ button.like-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 12px;
+  padding: 4px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--card);
@@ -611,6 +648,17 @@ button.event-btn.secondary {
   font-size: 0.9rem;
 }
 
+.report-actions label {
+  flex-basis: 100%;
+}
+
+.report-actions input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.report-actions input,
 .report-actions select {
   font: inherit;
   padding: 8px;
@@ -628,6 +676,50 @@ button.link.report {
   color: var(--muted);
   font-size: 0.85rem;
   padding: 6px 0;
+}
+
+.trending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 0.92rem;
+}
+
+.trending-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.feedback :is(fieldset, details, section) {
+  padding: 16px;
+  margin: 16px 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.feedback :is(input, textarea, button, code) {
+  display: block;
+  margin: 8px 0;
+  max-width: 100%;
+}
+.feedback :is(input, textarea) {
+  width: 100%;
+  padding: 8px;
+}
+.feedback [role="status"] {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  padding: 10px;
+  border-left: 3px solid var(--accent);
+}
+
+.feed-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 
 .relay-status {
@@ -709,6 +801,35 @@ button.link.report {
   display: flex;
   gap: 6px;
   margin-bottom: 12px;
+}
+
+button.bookmark-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+button.bookmark-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.bookmark-button.bookmarked {
+  border-color: var(--accent);
+  background: rgba(181, 83, 42, 0.12);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.bookmark-icon {
+  font-size: 1rem;
+  line-height: 1;
 }
 
 .post-via {

@@ -5,30 +5,59 @@ Run it with:
     uvicorn chaupal.app:create_app --factory --reload
 """
 
+import hmac
 import json
+import secrets
+from urllib.parse import urlencode
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, registrations
 from .auth import pubkey_from_header
 from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .events import HEX_64
+from .feedback import router as feedback_router
 from .peer import router as peer_router
 from .relay import Relay
+from .signin import (
+    COOKIE_NAME,
+    LOGIN_COOKIE_NAME,
+    LOGIN_COOKIE_PATH,
+    SIGN_IN_SECONDS,
+    account_id,
+    challenge_for,
+    new_state,
+    new_verifier,
+    token_hash,
+)
 from .store import Store
 
+TRENDING_CACHE_SECONDS = 60
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+
+class HidePost(BaseModel):
+    reason: str = Field(default="", max_length=280)
+
+
+def create_app(
+    settings: Settings | None = None, *, oauth_transport: httpx.AsyncBaseTransport | None = None
+) -> FastAPI:
+    """`oauth_transport` lets tests answer the provider's requests in-process."""
     settings = settings or Settings.from_env()
+    settings.check()
     store = Store(settings.db_path)
     relay = Relay(store, settings)
 
     app = FastAPI(title="Chaupal", version=__version__)
+    app.include_router(feedback_router(store, settings))
     app.state.settings = settings
     app.state.store = store
+    registrations.install(app, store)
     app.state.relay = relay
 
     # Nostr apps on other sites need to read nostr.json and the relay info (NIP-05, NIP-11).
@@ -37,6 +66,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.websocket("/")
     async def websocket(websocket: WebSocket):
         await relay.serve(websocket)
+
+    if relay.metrics is not None:
+        expected = settings.metrics_token.encode()
+
+        @app.get("/metrics", include_in_schema=False)
+        async def metrics(request: Request):
+            scheme, _, token = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() != "bearer" or not secrets.compare_digest(token.encode(), expected):
+                raise HTTPException(
+                    401, "Metrics token required", headers={"WWW-Authenticate": "Bearer"}
+                )
+            clients = relay.clients
+            return Response(
+                relay.metrics.render(len(clients), sum(len(c.subscriptions) for c in clients)),
+                media_type="text/plain; version=0.0.4; charset=utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
 
     @app.get("/")
     async def home(request: Request):
@@ -74,6 +120,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ]
         }
 
+    trending_cache: dict[str, object] = {"at": None, "tags": []}
+
+    @app.get("/api/trending")
+    async def trending():
+        now = store.now()
+        cached_at = trending_cache["at"]
+        if cached_at is None or abs(now - cached_at) >= TRENDING_CACHE_SECONDS:
+            trending_cache["tags"] = store.trending_tags()
+            trending_cache["at"] = now
+        return {"tags": trending_cache["tags"]}
+
     @app.get("/calendar/{handle}.ics")
     async def calendar_feed(handle: str):
         member = store.member_by_handle(handle.strip().lower())
@@ -101,9 +158,116 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Content-Disposition": f'inline; filename="{member["handle"]}.ics"'},
         )
 
+    @app.get("/api/auth/status")
+    async def auth_status(request: Request):
+        # The web app uses these to show the sign-in link, or say that this browser is signed in.
+        # It can't read the cookie itself, because the cookie is HttpOnly.
+        cookie = request.cookies.get(COOKIE_NAME)
+        return {
+            "sign_in_required": not settings.open_join and settings.oauth_enabled,
+            "signed_in": bool(cookie) and store.sign_in_waiting(token_hash(cookie)),
+        }
+
+    @app.get("/api/auth/login")
+    async def sign_in_start(request: Request):
+        if not settings.oauth_enabled:
+            raise HTTPException(404, "sign-in is not set up on this server")
+        state, verifier = new_state(), new_verifier()
+        login_cookie = secrets.token_urlsafe(32)
+        store.save_pending_sign_in(state, verifier, token_hash(login_cookie))
+        query = urlencode(
+            {
+                "response_type": "code",
+                "client_id": settings.oauth_client_id,
+                "redirect_uri": settings.oauth_redirect_uri,
+                "scope": "openid",
+                "state": state,
+                "code_challenge": challenge_for(verifier),
+                "code_challenge_method": "S256",
+            }
+        )
+        separator = "&" if "?" in settings.oauth_authorize_url else "?"
+        response = RedirectResponse(f"{settings.oauth_authorize_url}{separator}{query}", 303)
+        response.set_cookie(
+            LOGIN_COOKIE_NAME,
+            login_cookie,
+            max_age=SIGN_IN_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+            path=LOGIN_COOKIE_PATH,
+        )
+        return response
+
+    @app.get("/api/auth/callback")
+    async def sign_in_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+        if not settings.oauth_enabled:
+            raise HTTPException(404, "sign-in is not set up on this server")
+        if error or not code or not state:
+            return PlainTextResponse("Sign-in was cancelled. Try again.\n", status_code=400)
+        pending = store.peek_pending_sign_in(state)
+        if pending is None:
+            return PlainTextResponse(
+                "This sign-in has expired or was already used. Try again.\n", status_code=400
+            )
+        verifier, binding = pending
+        started_here = request.cookies.get(LOGIN_COOKIE_NAME, "")
+        if not started_here or not hmac.compare_digest(binding, token_hash(started_here)):
+            return PlainTextResponse(
+                "Open the sign-in in the same browser where you started it.\n", status_code=400
+            )
+        store.forget_pending_sign_in(state)
+
+        try:
+            async with httpx.AsyncClient(
+                transport=oauth_transport, timeout=10, headers={"User-Agent": "chaupal"}
+            ) as client:
+                token = await client.post(
+                    settings.oauth_token_url,
+                    data={
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "redirect_uri": settings.oauth_redirect_uri,
+                        "client_id": settings.oauth_client_id,
+                        "client_secret": settings.oauth_client_secret,
+                        "code_verifier": verifier,
+                    },
+                    headers={"Accept": "application/json"},
+                )
+                token.raise_for_status()
+                info = await client.get(
+                    settings.oauth_userinfo_url,
+                    headers={"Authorization": f"Bearer {token.json()['access_token']}"},
+                )
+                info.raise_for_status()
+                subject = info.json()["sub"]
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
+            return PlainTextResponse(
+                "Could not finish signing in with the institute's login. Try again later.\n",
+                status_code=502,
+            )
+        if not isinstance(subject, str) or not subject:
+            return PlainTextResponse("The login did not say who you are.\n", status_code=502)
+
+        # Only the keyed form of the id is kept, and the cookie only carries a random value.
+        cookie_value = secrets.token_urlsafe(32)
+        store.save_sign_in(token_hash(cookie_value), account_id(settings.secret, subject))
+        response = RedirectResponse(settings.web_url, status_code=303)
+        response.delete_cookie(LOGIN_COOKIE_NAME, path=LOGIN_COOKIE_PATH)
+        response.set_cookie(
+            COOKIE_NAME,
+            cookie_value,
+            max_age=SIGN_IN_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+            path="/api",
+        )
+        return response
+
     @app.post("/api/join")
     async def join(request: Request):
-        if not settings.open_join:
+        if not settings.open_join and not settings.oauth_enabled:
             return JSONResponse({"error": "joining is turned off on this server"}, 403)
 
         pubkey, problem = pubkey_from_header(
@@ -120,11 +284,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not isinstance(handle, str):
             return JSONResponse({"error": 'send a JSON body like {"handle": "meera"}'}, 400)
 
+        if settings.open_join:
+            try:
+                store.add_member(pubkey, handle.strip().lower(), check_protected=True)
+            except ValueError as error:
+                return JSONResponse({"error": str(error)}, 409)
+            return JSONResponse(store.member(pubkey), 201)
+
+        # Joining needs a sign-in. The cookie proves it, and is used up by the join.
+        cookie = request.cookies.get(COOKIE_NAME)
+        if not cookie:
+            return JSONResponse({"error": "sign in with your institute account first"}, 401)
         try:
-            store.add_member(pubkey, handle.strip().lower(), check_protected=True)
+            store.join_with_sign_in(token_hash(cookie), pubkey, handle.strip().lower())
+        except PermissionError as error:
+            return JSONResponse({"error": str(error)}, 401)
         except ValueError as error:
             return JSONResponse({"error": str(error)}, 409)
-        return JSONResponse(store.member(pubkey), 201)
+        response = JSONResponse(store.member(pubkey), 201)
+        response.delete_cookie(COOKIE_NAME, path="/api")
+        return response
+
+    @app.get("/api/me/hidden-posts")
+    async def hidden_posts(request: Request):
+        pubkey, _ = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), "GET", exact_url=True
+        )
+        if not pubkey:
+            raise HTTPException(401, "signed request required")
+        return JSONResponse(store.hidden_notices(pubkey), headers={"Cache-Control": "no-store"})
 
     async def require_admin(request: Request):
         pubkey, _ = pubkey_from_header(
@@ -160,8 +348,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, str(error)) from None
         return JSONResponse({"unbanned": pubkey})
 
-    async def change_visibility(post_id: str, hidden: bool):
-        if not store.set_hidden(post_id, hidden):
+    async def change_visibility(post_id: str, hidden: bool, reason: str = ""):
+        if not store.set_hidden(post_id, hidden, reason):
             raise HTTPException(404, "post not found")
         relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
@@ -180,8 +368,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await change_slot_visibility(address, False)
 
     @admin.post("/posts/{post_id}/hide")
-    async def hide(post_id: str):
-        return await change_visibility(post_id, True)
+    async def hide(post_id: str, body: HidePost | None = None):
+        return await change_visibility(post_id, True, body.reason if body else "")
 
     @admin.post("/posts/{post_id}/unhide")
     async def unhide(post_id: str):
@@ -198,7 +386,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 40, 52, 77, 88, 98],
+        "supported_nips": [1, 5, 11, 40, 45, 52, 77, 88, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,

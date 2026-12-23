@@ -12,7 +12,7 @@ import { RelaySettings } from "./components/RelaySettings";
 import { YourKey } from "./components/YourKey";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
-import { forgetSecretKey, loadSecretKey, saveSecretKey, shortKey } from "./lib/keys";
+import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
 import {
   extensionSigner,
@@ -35,7 +35,9 @@ export default function App() {
   const [signer, setSigner] = useState<Signer | null>(() => {
     return secretKey ? storedKeySigner(secretKey) : null;
   });
-  const [pubkey, setPubkey] = useState<string | null>(null);
+  const [pubkey, setPubkey] = useState<string | null>(() =>
+    secretKey ? publicKeyOf(secretKey) : null,
+  );
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
@@ -87,7 +89,8 @@ export default function App() {
     });
   }
   const myHandle = pubkey ? handles.get(pubkey) : undefined;
-  const allowEvents = canHostEvents(pubkey ? roles.get(pubkey) : undefined);
+  const myRole = pubkey ? roles.get(pubkey) : undefined;
+  const allowEvents = canHostEvents(myRole);
 
   useEffect(() => {
     let cancelled = false;
@@ -165,6 +168,9 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <h1>Chaupal</h1>
+          <a href="/feedback" rel="noreferrer">
+            Feedback
+          </a>
           <ConnectionStatus status={status} />
         </div>
         {pubkey && (
@@ -255,6 +261,7 @@ export default function App() {
                         connected={canPost}
                         publishPost={publishPost}
                         canCreateEvents={allowEvents}
+                        isClub={myRole === "club"}
                         editingEvent={editingEvent}
                         onCancelEdit={() => setEditingEvent(null)}
                       />

@@ -13,12 +13,16 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
+from pathlib import Path
 
+from . import registrations
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
+from .signin import SIGN_IN_SECONDS
 
+COUNT_TIMEOUT_SECONDS = 0.25
 ID_MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
@@ -47,6 +51,8 @@ CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
 
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
+-- Reasons stay on this server, outside public events and peer snapshots.
+CREATE TABLE IF NOT EXISTS hide_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
 
 -- Hidden profiles and calendar events, by the author's slot, so a new version stays hidden.
 CREATE TABLE IF NOT EXISTS hidden_slots (
@@ -89,6 +95,30 @@ CREATE INDEX IF NOT EXISTS recent_posts_posted_at ON recent_posts (posted_at);
 CREATE TABLE IF NOT EXISTS relay_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- Institute sign-in. An institute account id is stored as an HMAC (see signin.py), never as it
+-- came from the provider, and each account links to one key, and each key to one account.
+CREATE TABLE IF NOT EXISTS linked_accounts (
+    account TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL UNIQUE,
+    linked_at INTEGER NOT NULL
+);
+
+-- A sign-in that has started: its state, and the PKCE verifier that goes with it.
+CREATE TABLE IF NOT EXISTS pending_sign_ins (
+    state TEXT PRIMARY KEY,
+    verifier TEXT NOT NULL,
+    -- Hash of the login cookie set in the same browser that started the sign-in.
+    binding TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+-- A finished sign-in waiting for its join. Only the hash of the cookie value is kept.
+CREATE TABLE IF NOT EXISTS sign_ins (
+    token_hash TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    created_at REAL NOT NULL
 );
 
 -- Banned keys: they can't join or post. Their old posts stay until someone hides them.
@@ -165,17 +195,23 @@ class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
         self.now = now or time.time
-        # Each process runs the relay in one thread, so one connection is enough. Other
+        # The feed and writes share one connection per relay process. Other
         # processes may be writing too, so wait for them instead of failing.
+        # File-backed counts can use independent read-only connections off the relay loop.
+        self.count_uri = (
+            Path(path).resolve().as_uri() + "?mode=ro" if path and path != ":memory:" else None
+        )
         self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            registrations.initialize(self.db)
             self._index_replacements()
             self._index_tags()
             self._backfill_expirations()
+            self._index_trending_tags()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -261,6 +297,17 @@ class Store:
                 )
             self.db.execute("PRAGMA user_version = 3")
 
+    def _index_trending_tags(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+                return
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS tags_recent"
+                " ON event_tags (letter, tagged_at DESC, value, event_id)"
+            )
+            self.db.execute("PRAGMA user_version = 4")
+
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
             "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
@@ -306,6 +353,7 @@ class Store:
                 self._add_to_feed(event=event)
                 return True
             key = _replacement_key(event)
+            registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
                 """
                 INSERT OR IGNORE INTO events
@@ -431,6 +479,17 @@ class Store:
     def _query_rows(
         self, db: sqlite3.Connection, filter_: dict, max_limit: int, *, ids_only: bool = False
     ) -> Iterable[sqlite3.Row]:
+        sql, params = self._filter_sql(filter_, max_limit, ids_only=ids_only)
+        return db.execute(sql, params)
+
+    def _filter_sql(
+        self, filter_: dict, max_limit: int | None = None, *, ids_only: bool = False
+    ) -> tuple[str, list]:
+        """Build a SELECT for REQ, negentropy or COUNT. Only REQ needs the event JSON."""
+        limit = filter_.get("limit")
+        if max_limit is not None:
+            limit = min(filter_.get("limit", max_limit), max_limit)
+        raw = "" if ids_only else ", raw"
         where = [
             "kind != ?",
             "id NOT IN (SELECT id FROM hidden_posts)",
@@ -444,14 +503,13 @@ class Store:
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
-                    return []
+                    return f"SELECT created_at, id{raw} FROM events WHERE 0", []
                 where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
                 params.extend(filter_[field])
         tags = [(k[1:], v) for k, v in filter_.items() if k.startswith("#")]
         tags.sort(key=lambda pair: len(pair[1]))
-        limit = min(filter_.get("limit", max_limit), max_limit)
-        if not limit or any(not values for _, values in tags):
-            return []
+        if limit == 0 or any(not values for _, values in tags):
+            return f"SELECT created_at, id{raw} FROM events WHERE 0", []
 
         # For an author or ID lookup, probe the tag primary key for each candidate.
         # Otherwise merge the shortest list of ordered tag ranges, deduplicating
@@ -484,20 +542,57 @@ class Store:
         predicate = " AND ".join(where)
         if lead:
             letter, values = lead
-            fields = "tagged_at, event_id" if ids_only else "tagged_at, event_id, raw"
             select = (
-                f"SELECT {fields} FROM event_tags JOIN events ON id = event_id "
+                f"SELECT tagged_at AS created_at, event_id AS id{raw} "
+                "FROM event_tags JOIN events ON events.id = event_id "
                 f"WHERE letter = ? AND value = ? AND {predicate}"
             )
             sql = " UNION ".join(select for _ in values)
-            sql += " ORDER BY tagged_at DESC, event_id LIMIT ?"
             params = [arg for value in values for arg in (letter, value, *params)]
         else:
-            fields = "created_at, id" if ids_only else "raw"
-            # Negentropy sorts the full set itself. Only a limited filter needs the newest first.
-            order = "" if ids_only and "limit" not in filter_ else " ORDER BY created_at DESC, id"
-            sql = f"SELECT {fields} FROM events WHERE {predicate}{order} LIMIT ?"
-        return db.execute(sql, [*params, limit])
+            sql = f"SELECT created_at, id{raw} FROM events WHERE {predicate}"
+        if limit is not None:
+            # Negentropy sorts the full set itself. Its scan cap only detects overflow.
+            if not ids_only or "limit" in filter_:
+                sql += " ORDER BY created_at DESC, id"
+            sql += " LIMIT ?"
+            params.append(limit)
+        return sql, params
+
+    def count(self, filters: list[dict]) -> int:
+        """Count distinct visible events without the relay's delivery cap."""
+        if not filters:
+            return 0
+        deadline = time.monotonic() + COUNT_TIMEOUT_SECONDS
+        queries = []
+        params = []
+        for filter_ in filters:
+            query, args = self._filter_sql(filter_, ids_only=True)
+            # Each explicit limit applies before combining overlapping filters.
+            queries.append(f"SELECT id FROM ({query})")
+            params.extend(args)
+        sql = "SELECT count(*) FROM (" + " UNION ".join(queries) + ")"
+
+        if self.count_uri is None:
+            # A private in-memory database cannot be opened from a second connection.
+            return self._run_count(self.db, sql, params, deadline)
+        with closing(sqlite3.connect(self.count_uri, uri=True, timeout=0)) as reader:
+            return self._run_count(reader, sql, params, deadline)
+
+    @staticmethod
+    def _run_count(db: sqlite3.Connection, sql: str, params: list, deadline: float) -> int:
+        try:
+            db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            result = db.execute(sql, params).fetchone()[0]
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            return result
+        except sqlite3.OperationalError as exc:
+            if time.monotonic() >= deadline:
+                raise TimeoutError from exc
+            raise
+        finally:
+            db.set_progress_handler(None, 0)
 
     def negentropy_items(self, filter_: dict, max_scan: int) -> list[tuple[int, bytes]]:
         items = []
@@ -611,6 +706,7 @@ class Store:
             self.db.executemany(
                 "INSERT INTO members VALUES (:pubkey, :handle, :role, :joined_at)", members
             )
+            registrations.release_departed(self.db)
             self.db.execute("DELETE FROM banned_keys")
             self.db.executemany(
                 "INSERT INTO banned_keys (pubkey, handle, role, banned_at)"
@@ -626,6 +722,9 @@ class Store:
             if posts_changed:
                 self.db.execute("DELETE FROM hidden_posts")
                 self.db.executemany("INSERT INTO hidden_posts VALUES (?)", [(h,) for h in hidden])
+                self.db.execute(
+                    "DELETE FROM hide_reasons WHERE id NOT IN (SELECT id FROM hidden_posts)"
+                )
             if slots_changed:
                 self.db.execute("DELETE FROM hidden_slots")
                 self.db.executemany(
@@ -648,6 +747,33 @@ class Store:
                 (json.dumps(times + [now] * count),),
             )
             return True
+
+    def trending_tags(self, *, days: int = 7, limit: int = 10) -> list[dict]:
+        """Most-used #t tags in the last `days` days, ranked by distinct authors."""
+        now = self.now()
+        cutoff = int(now) - days * 24 * 60 * 60
+        rows = self.db.execute(
+            """
+            SELECT LOWER(et.value) AS tag, COUNT(DISTINCT e.pubkey) AS count
+            FROM event_tags et INDEXED BY tags_recent
+            CROSS JOIN events e ON e.id = et.event_id
+            WHERE et.letter = 't'
+              AND et.tagged_at >= ?
+              AND e.kind IN (1, 1068, 31922, 31923)
+              AND e.id NOT IN (SELECT id FROM hidden_posts)
+              AND NOT EXISTS (
+                  SELECT 1 FROM hidden_slots h
+                  WHERE h.pubkey = e.pubkey AND h.kind = e.kind AND h.key = e.replacement_key
+              )
+              AND e.pubkey NOT IN (SELECT pubkey FROM banned_keys)
+              AND (e.expires_at IS NULL OR e.expires_at > ?)
+            GROUP BY LOWER(et.value)
+            ORDER BY count DESC, tag ASC
+            LIMIT ?
+            """,
+            (cutoff, now, limit),
+        ).fetchall()
+        return [{"tag": row["tag"], "count": row["count"]} for row in rows]
 
     # --------------------------------------------------------------- moderation
 
@@ -678,7 +804,19 @@ class Store:
             0
         ]
 
-    def set_hidden(self, post_id: str, hidden: bool) -> bool:
+    def hidden_notices(self, pubkey: str) -> list[dict]:
+        """Only the signed-in author's currently hidden posts, without their contents."""
+        rows = self.db.execute(
+            """SELECT e.id, e.created_at, r.reason
+               FROM events e JOIN hidden_posts h ON h.id = e.id
+               LEFT JOIN hide_reasons r ON r.id = e.id
+               WHERE e.pubkey = ? AND (e.expires_at IS NULL OR e.expires_at > ?)
+               ORDER BY e.created_at DESC, e.id""",
+            (pubkey, self.now()),
+        )
+        return [dict(row) for row in rows]
+
+    def set_hidden(self, post_id: str, hidden: bool, reason: str = "") -> bool:
         """Hide or restore a post, or the profile or calendar slot an event belongs to.
 
         Return False for unknown IDs and kinds that can't be hidden. Otherwise the visibility
@@ -692,9 +830,16 @@ class Store:
                 return False
             if row["kind"] in ID_MODERATED_KINDS:
                 if hidden:
-                    self.db.execute("INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,))
+                    inserted = self.db.execute(
+                        "INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,)
+                    )
+                    if inserted.rowcount and reason.strip():
+                        self.db.execute(
+                            "INSERT INTO hide_reasons VALUES (?, ?)", (post_id, reason.strip())
+                        )
                 else:
                     self.db.execute("DELETE FROM hidden_posts WHERE id = ?", (post_id,))
+                    self.db.execute("DELETE FROM hide_reasons WHERE id = ?", (post_id,))
             elif row["kind"] in SLOT_KINDS:
                 slot = (row["pubkey"], row["kind"], row["replacement_key"] or "")
                 if hidden:
@@ -861,6 +1006,111 @@ class Store:
             (pubkey, handle, role, int(time.time())),
         )
 
+    # ----------------------------------------------------------------- sign-in
+
+    def save_pending_sign_in(self, state: str, verifier: str, binding: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._forget_older_than("pending_sign_ins", SIGN_IN_SECONDS)
+            self.db.execute(
+                "INSERT INTO pending_sign_ins (state, verifier, binding, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (state, verifier, binding, time.time()),
+            )
+
+    def peek_pending_sign_in(self, state: str) -> tuple[str, str] | None:
+        """The PKCE verifier and browser binding for this state, if it's still pending.
+
+        Nothing is used up here, so a callback from the wrong browser doesn't spend the
+        sign-in of the person who started it. Call forget_pending_sign_in() once it's used.
+        """
+        row = self.db.execute(
+            "SELECT verifier, binding, created_at FROM pending_sign_ins WHERE state = ?", (state,)
+        ).fetchone()
+        if row is None or time.time() - row["created_at"] > SIGN_IN_SECONDS:
+            return None
+        return row["verifier"], row["binding"]
+
+    def forget_pending_sign_in(self, state: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM pending_sign_ins WHERE state = ?", (state,))
+
+    def sign_in_waiting(self, token_hash: str) -> bool:
+        """Whether a finished sign-in is waiting to be used by this browser's cookie."""
+        row = self.db.execute(
+            "SELECT created_at FROM sign_ins WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+        return row is not None and time.time() - row["created_at"] <= SIGN_IN_SECONDS
+
+    def save_sign_in(self, token_hash: str, account: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._forget_older_than("sign_ins", SIGN_IN_SECONDS)
+            self.db.execute(
+                "INSERT INTO sign_ins (token_hash, account, created_at) VALUES (?, ?, ?)",
+                (token_hash, account, time.time()),
+            )
+
+    def _forget_older_than(self, table: str, seconds: float) -> None:
+        # Only the fixed table names above reach this, never user input.
+        self.db.execute(f"DELETE FROM {table} WHERE created_at < ?", (time.time() - seconds,))
+
+    def join_with_sign_in(
+        self, token_hash: str, pubkey: str, handle: str, *, check_protected: bool = True
+    ) -> None:
+        """Join as a student, linking the institute account the cookie proves to this key.
+
+        The cookie is used up in the same transaction, so it can't be used twice, and if the
+        join fails the cookie is left as it was. Only a student's key can be linked: the key
+        of a club, bhawan or department is refused. Raises ValueError with a message for the
+        person, and PermissionError if the sign-in isn't valid.
+        """
+        check_handle(handle)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT account, created_at FROM sign_ins WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+            if row is None or time.time() - row["created_at"] > SIGN_IN_SECONDS:
+                raise PermissionError("sign in with your institute account first")
+            account = row["account"]
+
+            member = self.member(pubkey)
+            if member is not None and member["role"] != "student":
+                # A club's key is shared and handed on, so it must never be tied to one
+                # person's account. Raising here leaves the sign-in for their own key.
+                raise ValueError(f"sign in from your own account, not the {member['role']}'s")
+
+            linked = self.db.execute(
+                "SELECT pubkey FROM linked_accounts WHERE account = ?", (account,)
+            ).fetchone()
+            if linked is not None and linked["pubkey"] != pubkey:
+                raise ValueError("this institute account already has a key")
+            key_owner = self.db.execute(
+                "SELECT account FROM linked_accounts WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if key_owner is not None and key_owner["account"] != account:
+                raise ValueError("this key is already linked to another institute account")
+
+            if linked is None and key_owner is None and member is not None:
+                # A member who joined before sign-in was required. Link their account to the key
+                # they already hold, rather than making a second member with a new key.
+                self.db.execute(
+                    "INSERT INTO linked_accounts (account, pubkey, linked_at) VALUES (?, ?, ?)",
+                    (account, pubkey, int(time.time())),
+                )
+                self.db.execute("DELETE FROM sign_ins WHERE token_hash = ?", (token_hash,))
+                return
+
+            self._insert_member(pubkey, handle, "student", check_protected=check_protected)
+            if linked is None:
+                self.db.execute(
+                    "INSERT INTO linked_accounts (account, pubkey, linked_at) VALUES (?, ?, ?)",
+                    (account, pubkey, int(time.time())),
+                )
+            self.db.execute("DELETE FROM sign_ins WHERE token_hash = ?", (token_hash,))
+
     def _check_protected_handle(self, handle: str) -> None:
         rows = self.db.execute(
             "SELECT handle FROM reserved_handles UNION "
@@ -912,6 +1162,7 @@ class Store:
             (pubkey, handle, role, int(time.time())),
         )
         self.db.execute("DELETE FROM members WHERE pubkey = ?", (pubkey,))
+        registrations.release_departed(self.db)
 
     def unban_handle(self, handle: str) -> str:
         """Lift a ban. Returns the role the key had, which isn't given back automatically."""
@@ -935,12 +1186,86 @@ class Store:
             self.db.execute("DELETE FROM banned_keys WHERE pubkey = ?", (pubkey,))
             return row["role"]
 
+    # ------------------------------------------------------------ unlinking
+
+    def unlink_handle(self, handle: str) -> None:
+        """Free the institute account linked to a member's key, by the member's handle."""
+        check_handle(handle)
+        banned = self.db.execute(
+            "SELECT pubkey FROM banned_keys WHERE handle = ?", (handle,)
+        ).fetchone()
+        if banned is not None:
+            self.unlink_key(banned["pubkey"])  # raises: a banned key stays linked
+        member = self.member_by_handle(handle)
+        if member is None:
+            raise ValueError("no member has that handle")
+        self.unlink_key(member["pubkey"])
+
+    def unlink_key(self, pubkey: str) -> None:
+        """Free the institute account linked to this key, so its owner can join with a new one.
+
+        For someone who lost their key: an admin checks who's asking, then runs this. The old
+        member and handle stay as they are. A banned key stays linked: unlinking it would let
+        the banned person join again with a new key through the same institute account.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.is_banned(pubkey):
+                raise ValueError(
+                    "that key is banned, so its institute account stays linked. "
+                    "Unban it first if this person should be able to join again."
+                )
+            cursor = self.db.execute("DELETE FROM linked_accounts WHERE pubkey = ?", (pubkey,))
+            if cursor.rowcount == 0:
+                raise ValueError("no institute account is linked to that key")
+
     def remove_member(self, handle: str) -> None:
         check_handle(handle)
         with self.db:
             cursor = self.db.execute("DELETE FROM members WHERE handle = ?", (handle,))
+            registrations.release_departed(self.db)
             if cursor.rowcount == 0:
                 raise ValueError("no member has that handle")
+
+    def rename_member(self, old_handle: str, new_handle: str) -> None:
+        check_handle(old_handle)
+        check_handle(new_handle)
+        if old_handle == new_handle:
+            raise ValueError("new handle must be different from the current handle")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT pubkey FROM members WHERE handle = ?", (old_handle,)
+            ).fetchone()
+            if row is None:
+                banned = self.db.execute(
+                    "SELECT 1 FROM banned_keys WHERE handle = ?", (old_handle,)
+                ).fetchone()
+                if banned is not None:
+                    raise ValueError("cannot rename a banned member")
+                raise ValueError("no member has that handle")
+            if self.is_banned(row["pubkey"]):
+                raise ValueError("cannot rename a banned member")
+            if self.member_by_handle(new_handle):
+                raise ValueError("that handle is taken")
+            protected = self.db.execute(
+                "SELECT handle FROM reserved_handles UNION "
+                "SELECT handle FROM members WHERE role IN ('club', 'bhawan', 'department') "
+                "AND pubkey != ?",
+                (row["pubkey"],),
+            )
+            if any(lookalike(new_handle, r["handle"]) for r in protected):
+                raise ValueError(
+                    "that handle is reserved or looks too similar to a protected handle"
+                )
+            self.db.execute(
+                "UPDATE members SET handle = ? WHERE pubkey = ?",
+                (new_handle, row["pubkey"]),
+            )
+            self.db.execute(
+                "INSERT INTO reserved_handles (handle) VALUES (?) ON CONFLICT (handle) DO NOTHING",
+                (old_handle,),
+            )
 
     def reserve_handle(self, handle: str) -> None:
         check_handle(handle)
@@ -965,3 +1290,10 @@ class Store:
     def members(self) -> list[dict]:
         rows = self.db.execute("SELECT * FROM members ORDER BY handle")
         return [dict(row) for row in rows]
+
+    def unreserve_handle(self, handle: str) -> None:
+        check_handle(handle)
+        with self.db:
+            cursor = self.db.execute("DELETE FROM reserved_handles WHERE handle = ?", (handle,))
+            if cursor.rowcount == 0:
+                raise ValueError("that handle is not reserved")
