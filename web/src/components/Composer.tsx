@@ -449,7 +449,7 @@ export function Composer({
                   type="button"
                   className={eventKind === 31923 ? "tab active" : "tab"}
                   onClick={() => setEventKind(31923)}
-                  disabled={!connected}
+                  disabled={sending || !connected}
                 >
                   Set time
                 </button>
@@ -457,7 +457,7 @@ export function Composer({
                   type="button"
                   className={eventKind === 31922 ? "tab active" : "tab"}
                   onClick={() => setEventKind(31922)}
-                  disabled={!connected}
+                  disabled={sending || !connected}
                 >
                   Whole day
                 </button>
@@ -471,6 +471,7 @@ export function Composer({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="General Quiz"
+              readOnly={sending}
               disabled={!connected}
               required
             />
@@ -483,6 +484,7 @@ export function Composer({
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
+                readOnly={sending}
                 disabled={!connected}
                 required
               />
@@ -496,6 +498,7 @@ export function Composer({
                   value={endDate}
                   min={startDate || undefined}
                   onChange={(e) => setEndDate(e.target.value)}
+                  readOnly={sending}
                   disabled={!connected}
                 />
               </label>
@@ -507,6 +510,7 @@ export function Composer({
                     type="time"
                     value={startTime}
                     onChange={(e) => setStartTime(e.target.value)}
+                    readOnly={sending}
                     disabled={!connected}
                     required
                   />
@@ -518,6 +522,7 @@ export function Composer({
                     value={endDate}
                     min={startDate || undefined}
                     onChange={(e) => setEndDate(e.target.value)}
+                    readOnly={sending}
                     disabled={!connected}
                   />
                 </label>
@@ -527,6 +532,7 @@ export function Composer({
                     type="time"
                     value={endTime}
                     onChange={(e) => setEndTime(e.target.value)}
+                    readOnly={sending}
                     disabled={!connected}
                   />
                 </label>
@@ -541,6 +547,7 @@ export function Composer({
                   min="1"
                   step="1"
                   value={capacity}
+                  readOnly={sending}
                   disabled={!!editingEvent || !connected}
                   onChange={(e) => setCapacity(e.target.value)}
                   placeholder="Leave blank for no sign-ups"
@@ -558,6 +565,7 @@ export function Composer({
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 placeholder="LHC"
+                readOnly={sending}
                 disabled={!connected}
               />
             </label>
@@ -570,6 +578,7 @@ export function Composer({
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Teams of two, no registration."
               rows={2}
+              readOnly={sending}
               disabled={!connected}
             />
           </label>
@@ -586,6 +595,7 @@ export function Composer({
               <button
                 type="button"
                 className="link"
+                disabled={sending}
                 onClick={() => {
                   resetEventForm();
                   onCancelEdit();
