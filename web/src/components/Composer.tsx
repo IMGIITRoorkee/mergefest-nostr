@@ -10,6 +10,7 @@ import {
 } from "../lib/events";
 import { expirationTags, type RemoveAfter } from "../lib/expiry";
 import { hashtagTags } from "../lib/hashtags";
+import { NoticeForm } from "./LongNotice";
 import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
@@ -115,7 +116,7 @@ export function Composer({
   onCancelEdit,
 }: Props) {
   const initial = initialEventFields(editingEvent);
-  const [mode, setMode] = useState<"post" | "event" | "poll">(initial.mode);
+  const [mode, setMode] = useState<"post" | "event" | "poll" | "notice">(initial.mode);
   const draftKey = draftStorageKey(publicKeyOf(secretKey));
   const [text, setText] = useState(() =>
     reply ? (reply.initial?.text ?? "") : readDraft(draftKey),
@@ -360,7 +361,7 @@ export function Composer({
       {!reply && !editingEvent && (
         <>
           <div className="composer-tabs" role="group" aria-label="Composer mode">
-            {(["post", "poll", "event"] as const).map((item) =>
+            {(["post", "poll", "event", "notice"] as const).map((item) =>
               item === "event" && !canCreateEvents ? null : (
                 <button
                   type="button"
@@ -372,11 +373,18 @@ export function Composer({
                     setError("");
                   }}
                 >
-                  {item === "post" ? "Note" : item === "poll" ? "Poll" : "Event"}
+                  {{ post: "Note", poll: "Poll", event: "Event", notice: "Long notice" }[item]}
                 </button>
               ),
             )}
           </div>
+          <NoticeForm
+            hidden={mode !== "notice"}
+            secretKey={secretKey}
+            connected={connected}
+            publish={publishPost ?? ((notice) => relay.publish(notice))}
+            onDone={() => setMode("post")}
+          />
           <PollComposer
             hidden={mode !== "poll"}
             relay={relay}
@@ -386,7 +394,7 @@ export function Composer({
         </>
       )}
 
-      {mode === "poll" && !editingEvent ? null : !showEventForm ? (
+      {(mode === "poll" || mode === "notice") && !editingEvent ? null : !showEventForm ? (
         <form onSubmit={submitPost}>
           <textarea
             value={text}

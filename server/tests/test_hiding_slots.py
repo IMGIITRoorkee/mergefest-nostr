@@ -38,6 +38,32 @@ def query_kind(store, kind, author):
     return store.query([{"kinds": [kind], "authors": [author]}], 10)
 
 
+def test_long_notice_reports_hiding_and_trending_follow_edits(store, new_key, member_key):
+    now = int(store.now())
+    author = public_key(member_key)
+    address = f"30023:{author}:docs:2026"
+    tags = [["d", "docs:2026"]]
+    first = sign_event(member_key, 30023, "Docs", tags + [["t", "hostel"]], created_at=now - 1)
+    store.add_event(first)
+    assert store.trending_tags() == [{"tag": "hostel", "count": 1}]
+    store.add_event(report(new_key(), first))
+    store.add_event(sign_event(new_key(), 1984, "", [["e", first["id"], "spam"], ["p", author]]))
+    [item] = store.reported_posts()
+    assert item["address"] == address
+    assert item["reporter_count"] == 2
+    assert store.set_hidden_address(address, True)
+
+    edited = sign_event(member_key, 30023, "New docs", tags + [["t", "forms"]], created_at=now)
+    store.add_event(edited)
+    assert query_kind(store, 30023, author) == []
+    assert store.trending_tags() == []
+    [item] = store.reported_posts()
+    assert item["hidden"] and item["post"] == edited
+    assert store.set_hidden_address(address, False)
+    assert query_kind(store, 30023, author) == [edited]
+    assert store.trending_tags() == [{"tag": "forms", "count": 1}]
+
+
 def test_admins_see_reports_on_a_profile_and_an_event(store, new_key, member_key):
     author = new_key()
     store.add_member(public_key(author), "quizclub", "club")
