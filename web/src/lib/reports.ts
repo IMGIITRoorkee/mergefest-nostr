@@ -1,4 +1,5 @@
 import { finalizeEvent, nip98, type Event } from "nostr-tools";
+import { NOTICE_KIND, CALENDAR_KINDS } from "./events";
 
 export const reasons = {
   spam: "Spam",
@@ -7,9 +8,9 @@ export const reasons = {
   other: "Other",
 };
 
-// Profiles and calendar events can be replaced by a new version, so a report on one also names
+// Profiles, notices and calendar events can be replaced by a new version, so a report on one also names
 // its slot (NIP-01 "a" address: kind:pubkey:d). Then it still counts after the author edits it.
-const SLOT_KINDS = [0, 31922, 31923];
+const SLOT_KINDS = [0, NOTICE_KIND, ...CALENDAR_KINDS];
 
 export function signReport(post: Event, reason: keyof typeof reasons, key: Uint8Array) {
   const target = ["e", post.id];
@@ -38,7 +39,7 @@ export type Summary = {
   reporter_count: number;
   reasons: string[];
   hidden: boolean;
-  /** For a profile or calendar event: its slot (kind:pubkey:d). Hiding by it survives edits. */
+  /** For a profile, notice or calendar event: its slot (kind:pubkey:d). Hiding by it survives edits. */
   address?: string;
 };
 

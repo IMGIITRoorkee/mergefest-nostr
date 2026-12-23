@@ -23,6 +23,8 @@ import {
 } from "../lib/bookmarks";
 import {
   CALENDAR_KINDS,
+  NOTICE_KIND,
+  replacementAddress,
   isCalendarKind,
   parseCalendarEvent,
   upsertFeedItem,
@@ -30,12 +32,12 @@ import {
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
+import { useLikes } from "../lib/likes";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
 import { groupThreads } from "../lib/threads";
+import { subscribeToPosts } from "../lib/relay";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import {
-  buildLikeEvent,
-  countLikes,
   emptyFeed,
   formatFullTime,
   newPostCount,
@@ -48,28 +50,16 @@ import {
 } from "../lib/posts";
 import { POLL_KIND, parsePoll } from "../lib/polls";
 import { PollCard } from "./PollCard";
-import { Composer } from "./Composer";
+import { Composer, type ReplyDraft } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
 import { RelayStatus } from "./RelayStatus";
 
-const POST_KIND = 1;
 const PROFILE_KIND = 0;
-const REACTION_KIND = 7;
-const RELAY_PAGE_LIMIT = 500;
-const HIDDEN_LIKES_KEY = "chaupal:hidden-likes";
+const POST_KIND = 1;
 
 type FeedTab = "all" | "bookmarks";
-
-function readHiddenLikes(): Set<string> {
-  try {
-    const raw = localStorage.getItem(HIDDEN_LIKES_KEY);
-    return raw ? new Set(JSON.parse(raw)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
 
 type Props = {
   relay: Relay;
@@ -83,10 +73,12 @@ type Props = {
   publishPost?: (event: Event) => Promise<unknown>;
   /** Sends your post again to the relays that didn't take it. */
   onRetry?: (event: Event, urls: string[]) => void;
+  followingPubkeys?: readonly string[];
+  onToggleFollow?: (pubkey: string) => Promise<void> | void;
 };
 
 const PAGE_SIZE = 200;
-const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS];
+const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
@@ -95,11 +87,6 @@ const OVERLAP_SECONDS = 60;
 
 // How long posts have to stop arriving before screen readers are told how many are new.
 const ANNOUNCE_DELAY_MS = 1000;
-
-// nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
-// is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
-// the ping in useRelay takes to notice a dead connection.
-const EOSE_TIMEOUT_MS = 60_000;
 
 /** Whether you've scrolled past the top of the feed, so a post added there would push down what you're reading. */
 function scrolledDown(list: HTMLElement | null): boolean {
@@ -130,52 +117,6 @@ function firstVisiblePost(list: HTMLElement): Anchor | null {
 function addFeedItem(items: Event[], event: Event) {
   if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return items;
   return upsertFeedItem(items, event);
-}
-
-function subscribeToPosts(
-  relay: Relay,
-  filters: Filter[],
-  handlers: {
-    onevent: (event: Event) => void;
-    oneose: () => void;
-    ontimeout: () => void;
-    onclose?: () => void;
-    onvisibility?: (version: string) => void;
-  },
-) {
-  let active = true;
-  // Expire the request before nostr-tools synthesizes EOSE for a partial page.
-  const timeout = setTimeout(() => {
-    active = false;
-    if (relay.connected) handlers.ontimeout();
-  }, EOSE_TIMEOUT_MS);
-  const subscription = relay.subscribe(filters, {
-    label: handlers.onvisibility ? "chaupal-feed" : undefined,
-    eoseTimeout: EOSE_TIMEOUT_MS + 1000,
-    onevent(event) {
-      if (active) handlers.onevent(event);
-    },
-    oneose() {
-      if (!active || !relay.connected) return;
-      clearTimeout(timeout);
-      handlers.oneose();
-    },
-    onclose() {
-      clearTimeout(timeout);
-      if (active && relay.connected) handlers.onclose?.();
-      active = false;
-    },
-  });
-  if (handlers.onvisibility) {
-    subscription.oncustom = ([kind, , version]) => {
-      if (active && kind === "VISIBILITY" && version) handlers.onvisibility?.(version);
-    };
-  }
-  return () => {
-    active = false;
-    clearTimeout(timeout);
-    subscription.close();
-  };
 }
 
 function currentTag() {
@@ -321,8 +262,12 @@ export function Feed(props: Props) {
           secretKey={props.secretKey}
         />
       )}
-      <PostList
-        key={revision + ":" + tag}
+      <FeedSession
+        key={JSON.stringify([
+          tag,
+          props.secretKey ? publicKeyOf(props.secretKey) : props.currentPubkey,
+        ])}
+        revision={revision}
         {...props}
         tag={view === "bookmarks" ? "" : tag}
         view={view}
@@ -331,6 +276,27 @@ export function Feed(props: Props) {
       />
     </div>
   );
+}
+
+type ListProps = Props & {
+  tag: string;
+  view: FeedTab;
+  pageSize: number | null;
+  refresh: () => void;
+};
+
+// The relay invalidates all cached posts on moderation. Keep only the user's
+// unsent text and expiry choices across that remount, never the posts themselves.
+function FeedSession({ revision, ...props }: ListProps & { revision: number }) {
+  const drafts = useRef(new Map<string, ReplyDraft>());
+  const save = useCallback((id: string, draft: ReplyDraft) => {
+    drafts.current.set(id, draft);
+  }, []);
+  const discard = useCallback((id: string) => {
+    drafts.current.delete(id);
+  }, []);
+  const restore = useCallback(() => new Map(drafts.current), []);
+  return <PostList key={revision} {...props} save={save} discard={discard} restore={restore} />;
 }
 
 /**
@@ -348,11 +314,20 @@ function PostList({
   connected,
   publishPost,
   onRetry,
+  followingPubkeys,
+  onToggleFollow,
   tag,
   view,
   pageSize,
   refresh,
-}: Props & { tag: string; view: FeedTab; pageSize: number | null; refresh: () => void }) {
+  save,
+  discard,
+  restore,
+}: ListProps & {
+  save: (id: string, draft: ReplyDraft) => void;
+  discard: (id: string) => void;
+  restore: () => Map<string, ReplyDraft>;
+}) {
   const [bookmarkedExtraItems, setBookmarkedExtraItems] = useState<Event[]>([]);
   const [bookmarkEvents, setBookmarkEvents] = useState<Event[]>([]);
   const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
@@ -360,13 +335,12 @@ function PostList({
   const items = feed.shown;
   const list = useRef<HTMLElement>(null);
   // Posts you're writing a reply to. They stay on the page if they expire, or the text would go too.
-  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(new Set());
+  const [restored] = useState(restore);
+  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(() => new Set(restored.keys()));
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
   const [profileEvents, setProfileEvents] = useState<Record<string, Event>>({});
-  const [likesById, setLikesById] = useState<Record<string, Event>>({});
-  const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [cursor, setCursor] = useState<{ oldest: number; count: number } | null>(null);
@@ -377,6 +351,7 @@ function PostList({
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : (currentPubkey ?? null);
   const canBookmark = Boolean(secretKey);
+  const followSet = new Set(followingPubkeys ?? []);
 
   // Posts in the first load are never held back: there's nothing to read yet.
   const loaded = useRef(false);
@@ -460,11 +435,21 @@ function PostList({
   const syncedTo = useRef(0);
   const visibility = useRef<string | null>(null);
 
-  // Track which post IDs already have an active reaction subscription on this relay so
-  // arriving posts only subscribe for new IDs without reopening existing subscriptions.
-  const subscribedLikeIds = useRef<Set<string>>(new Set());
-  const likeSubs = useRef<Array<{ close: () => void }>>([]);
-  const likesClosed = useRef(false);
+  const receiveProfile = useCallback((event: Event) => {
+    if (event.kind !== PROFILE_KIND) return;
+    const profile = parseProfile(event);
+    if (!profile) return;
+    setProfiles((current) => {
+      const old = current[event.pubkey];
+      if (old && old.createdAt >= profile.createdAt) return current;
+      return { ...current, [event.pubkey]: profile };
+    });
+    setProfileEvents((current) => {
+      const old = current[event.pubkey];
+      if (old && old.created_at >= event.created_at) return current;
+      return { ...current, [event.pubkey]: event };
+    });
+  }, []);
 
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
@@ -473,16 +458,16 @@ function PostList({
     let oldest = Infinity;
     let count = 0;
 
-    // Kind 1 is a post, 1068 is a poll, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
-    // Profiles are asked for separately so lots of posts can't push them out of the limit.
+    // Kind 1 is a post, 1068 is a poll, 31922/31923 are NIP-52 calendar events,
+    // 30023 is a NIP-23 long notice, and kind 0 is a profile.
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
-    const profileFilter: Filter = { kinds: [PROFILE_KIND] };
+    // Live edits only. The saved profiles are fetched by author below.
+    const profileFilter: Filter = { kinds: [PROFILE_KIND], limit: 0 };
     if (tag) filter["#t"] = [tag];
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
       const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
       filter.since = since;
-      profileFilter.since = since;
       delete filter.limit;
     }
 
@@ -496,37 +481,26 @@ function PostList({
         visibility.current = version;
       },
       onevent(event) {
+        if (event.kind === PROFILE_KIND) {
+          receiveProfile(event);
+          return;
+        }
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
         // would skip everything posted between now and then, so never go past the present.
         const now = Math.floor(Date.now() / 1000);
         newest = Math.max(newest, Math.min(event.created_at, now));
         if (caughtUp) syncedTo.current = newest;
 
-        if (event.kind === PROFILE_KIND) {
-          const profile = parseProfile(event);
-          if (!profile) return;
-          setProfiles((current) => {
-            const old = current[event.pubkey];
-            if (old && old.createdAt >= profile.createdAt) return current;
-            return { ...current, [event.pubkey]: profile };
-          });
-          setProfileEvents((current) => {
-            const old = current[event.pubkey];
-            if (old && old.created_at >= event.created_at) return current;
-            return { ...current, [event.pubkey]: event };
-          });
-        } else {
-          if (!caughtUp) {
-            count++;
-            oldest = Math.min(oldest, event.created_at);
-          }
-          // Skip calendar events whose start/end tags are missing, broken, or out of range.
-          if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
-          const hold = loaded.current && scrolledDown(list.current);
-          // Several posts can arrive before the page changes: keep the first place we saw.
-          if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
-          setFeed((current) => receivePost(current, event, { hold, me: myKey.current }));
+        if (!caughtUp) {
+          count++;
+          oldest = Math.min(oldest, event.created_at);
         }
+        // Skip calendar events whose start/end tags are missing, broken, or out of range.
+        if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
+        const hold = loaded.current && scrolledDown(list.current);
+        // Several posts can arrive before the page changes: keep the first place we saw.
+        if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
+        setFeed((current) => receivePost(current, event, { hold, me: myKey.current }));
       },
       oneose() {
         // EOSE means all the saved posts have been sent. They come newest first, so if we
@@ -539,7 +513,7 @@ function PostList({
         setLoading(false);
       },
     });
-  }, [relay, tag, attempt, refresh]);
+  }, [relay, tag, attempt, refresh, receiveProfile]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -649,71 +623,56 @@ function PostList({
     };
   }, [relay, view, viewerPubkey, bookmarkRefsSignature]);
 
+  const likeItems = useMemo(() => {
+    const combined = new Map(items.map((item) => [item.id, item]));
+    for (const item of bookmarkedExtraItems) combined.set(item.id, item);
+    return [...combined.values()];
+  }, [items, bookmarkedExtraItems]);
+  const { likesFor, toggleLike } = useLikes(relay, likeItems, secretKey);
+
+  // A kind-0 profile is replaceable, so one author takes at most one result.
+  // Keep only one history lookup open, even when paging through a large feed.
+  const requestProfiles = useRef<(events: Event[]) => void>(() => {});
   useEffect(() => {
-    likesClosed.current = false;
-    subscribedLikeIds.current = new Set();
-    likeSubs.current = [];
-    return () => {
-      likesClosed.current = true;
-      for (const sub of likeSubs.current) sub.close();
-      likeSubs.current = [];
-      subscribedLikeIds.current = new Set();
-    };
-  }, [relay]);
+    const requested = new Set<string>();
+    const pending: string[] = [];
+    let close: (() => void) | undefined;
 
-  useEffect(() => {
-    const allItems = [...items];
-    for (const extra of bookmarkedExtraItems) {
-      if (!allItems.some((item) => item.id === extra.id)) allItems.push(extra);
-    }
-    const newIds = allItems
-      .filter((item) => item.kind === POST_KIND)
-      .map((p) => p.id)
-      .filter((id) => !subscribedLikeIds.current.has(id));
-    if (newIds.length === 0) return;
-    for (const id of newIds) subscribedLikeIds.current.add(id);
-
-    function subscribeLikesBatch(ids: string[], until?: number) {
-      if (likesClosed.current) return;
-      const batch: Event[] = [];
-      const filter: Filter =
-        until === undefined
-          ? { kinds: [REACTION_KIND], "#e": ids, limit: RELAY_PAGE_LIMIT }
-          : { kinds: [REACTION_KIND], "#e": ids, until, limit: RELAY_PAGE_LIMIT };
-
-      const sub = relay.subscribe([filter], {
-        eoseTimeout: EOSE_TIMEOUT_MS,
-        onevent(event) {
-          if (event.kind !== REACTION_KIND) return;
-          batch.push(event);
-          setLikesById((current) =>
-            current[event.id] ? current : { ...current, [event.id]: event },
-          );
-        },
-        oneose() {
-          if (likesClosed.current || batch.length < RELAY_PAGE_LIMIT) return;
-          const oldest = batch.reduce((min, e) => Math.min(min, e.created_at), Infinity);
-          if (until !== undefined) sub.close();
-          if (!Number.isFinite(oldest)) return;
-          const nextUntil = until !== undefined && oldest >= until ? oldest - 1 : oldest;
-          subscribeLikesBatch(ids, nextUntil);
-        },
+    function next() {
+      if (close || !pending.length || !relay.connected) return;
+      const authors = pending.splice(0, pageSize ?? 1);
+      function finish() {
+        close?.();
+        close = undefined;
+        next();
+      }
+      function failed() {
+        // Let the next feed change retry this batch without immediately looping.
+        for (const author of authors) requested.delete(author);
+        finish();
+      }
+      close = subscribeToPosts(relay, [{ kinds: [PROFILE_KIND], authors }], {
+        onevent: receiveProfile,
+        oneose: finish,
+        ontimeout: failed,
+        onclose: failed,
       });
-      likeSubs.current.push(sub);
     }
 
-    subscribeLikesBatch(newIds);
-  }, [relay, items, bookmarkedExtraItems]);
+    requestProfiles.current = (events) => {
+      for (const { pubkey } of events) {
+        if (requested.has(pubkey)) continue;
+        requested.add(pubkey);
+        pending.push(pubkey);
+      }
+      next();
+    };
+    return () => close?.();
+  }, [relay, pageSize, receiveProfile]);
 
-  function setHidden(key: string, hide: boolean) {
-    setHiddenLikes((prev) => {
-      const next = new Set(prev);
-      if (hide) next.add(key);
-      else next.delete(key);
-      localStorage.setItem(HIDDEN_LIKES_KEY, JSON.stringify([...next]));
-      return next;
-    });
-  }
+  useEffect(() => {
+    requestProfiles.current([...items, ...bookmarkedExtraItems]);
+  }, [relay, pageSize, items, bookmarkedExtraItems]);
 
   function toggleThread(id: string) {
     setCollapsed((current) => {
@@ -722,23 +681,6 @@ function PostList({
       else next.add(id);
       return next;
     });
-  }
-
-  async function toggleLike(post: Event) {
-    if (!secretKey || !viewerPubkey) return;
-    const { likedByMe } = countLikes(Object.values(likesById), post.id, viewerPubkey);
-    const key = `${viewerPubkey}:${post.id}`;
-
-    if (likedByMe) {
-      setHidden(key, !hiddenLikes.has(key));
-      return;
-    }
-
-    const likeEvent = buildLikeEvent(post, secretKey);
-    await relay.publish(likeEvent);
-    setLikesById((current) =>
-      current[likeEvent.id] ? current : { ...current, [likeEvent.id]: likeEvent },
-    );
   }
 
   async function updateBookmarks(target: BookmarkRef) {
@@ -788,7 +730,6 @@ function PostList({
         </div>
       );
     }
-    const allLikes = Object.values(likesById);
     return (
       <section className="feed" aria-label="Bookmarks">
         {publicNote}
@@ -823,15 +764,13 @@ function PostList({
               </EventCard>
             );
           }
-          const raw = countLikes(allLikes, event.id, viewerPubkey);
-          const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-          const likedByMe = raw.likedByMe && !hidden;
-          const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+          const { likeCount, likedByMe } = likesFor(event);
           const ref = bookmarkRefForEvent(event);
           return (
             <div key={`${event.id}:${viewerPubkey ?? ""}`}>
               <Post
                 event={event}
+                relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 likeCount={likeCount}
@@ -841,6 +780,9 @@ function PostList({
                 canBookmark={canBookmark}
                 bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
                 onBookmark={togglePostBookmark}
+                canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
+                isFollowing={followSet.has(event.pubkey)}
+                onToggleFollow={onToggleFollow}
               >
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
               </Post>
@@ -852,7 +794,6 @@ function PostList({
   }
 
   if (loading) return <p className="muted">Loading posts…</p>;
-  const allLikes = Object.values(likesById);
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
   const groups = hideExpired(
     groupThreads(items.filter((item) => item.kind === 1)),
@@ -882,6 +823,30 @@ function PostList({
       <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
         {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
         {items.flatMap((event) => {
+          if (event.kind === NOTICE_KIND) {
+            if (isExpired(event, now)) return [];
+            const expiry = expiresAt(event);
+            return (
+              <Post
+                key={replacementAddress(event)}
+                event={event}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
+                noticeEditor={
+                  secretKey && viewerPubkey === event.pubkey
+                    ? {
+                        secretKey,
+                        connected: connected ?? relay.connected,
+                        publish: publishPost ?? ((notice) => relay.publish(notice)),
+                      }
+                    : undefined
+                }
+              >
+                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+              </Post>
+            );
+          }
           if (event.kind === POLL_KIND) {
             const poll = parsePoll(event);
             if (!poll || isExpired(event, now)) return [];
@@ -950,10 +915,7 @@ function PostList({
               (profiles[parent.pubkey]?.name ||
                 handles.get(parent.pubkey) ||
                 shortKey(parent.pubkey));
-            const raw = countLikes(allLikes, event.id, viewerPubkey);
-            const hidden = Boolean(viewerPubkey && hiddenLikes.has(`${viewerPubkey}:${event.id}`));
-            const likedByMe = raw.likedByMe && !hidden;
-            const likeCount = hidden && raw.likedByMe ? Math.max(0, raw.count - 1) : raw.count;
+            const { likeCount, likedByMe } = likesFor(event);
             const ref = bookmarkRefForEvent(event);
             const expiry = expiresAt(event);
             const showReplies = depth === 0 && count > 0 && (
@@ -981,6 +943,7 @@ function PostList({
                 ) : (
                   <Post
                     event={event}
+                    relayUrl={relay.url}
                     expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                     profile={profiles[event.pubkey]}
                     handle={handles.get(event.pubkey)}
@@ -991,6 +954,11 @@ function PostList({
                     canBookmark={canBookmark}
                     bookmarkedByMe={bookmarkedKeys.has(bookmarkKey(ref))}
                     onBookmark={togglePostBookmark}
+                    canFollow={Boolean(
+                      secretKey && onToggleFollow && viewerPubkey !== event.pubkey,
+                    )}
+                    isFollowing={followSet.has(event.pubkey)}
+                    onToggleFollow={onToggleFollow}
                     context={
                       missing
                         ? "In reply to a post outside this feed"
@@ -1009,15 +977,18 @@ function PostList({
                           publishPost={publishPost}
                           secretKey={secretKey}
                           event={event}
+                          initial={restored.get(event.id)}
+                          save={save}
                           onOpen={() => {
                             if (!expanded) toggleThread(rootId);
                             setReplyingTo((ids) => new Set(ids).add(event.id));
                           }}
-                          onClose={() =>
+                          onClose={() => {
+                            discard(event.id);
                             setReplyingTo(
                               (ids) => new Set([...ids].filter((id) => id !== event.id)),
-                            )
-                          }
+                            );
+                          }}
                         />
                       )}
                       {showReplies}
@@ -1062,21 +1033,30 @@ function PostList({
 
 function Reply({
   event,
+  initial,
+  save,
   onOpen,
   onClose,
   ...props
 }: React.ComponentProps<typeof Composer> & {
   event: Event;
+  initial?: ReplyDraft;
+  save: (id: string, draft: ReplyDraft) => void;
   onOpen: () => void;
   onClose: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initial !== undefined);
+  const [draft, setDraft] = useState(initial);
+  const saveDraft = useCallback((value: ReplyDraft) => save(event.id, value), [save, event.id]);
   if (open) {
     const close = () => {
       setOpen(false);
+      setDraft(undefined);
       onClose();
     };
-    return <Composer {...props} reply={{ parent: event, close }} />;
+    return (
+      <Composer {...props} reply={{ parent: event, close, initial: draft, save: saveDraft }} />
+    );
   }
   return (
     <button
