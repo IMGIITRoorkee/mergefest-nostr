@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Relay } from "nostr-tools";
+import { Relay, type Event, type Filter } from "nostr-tools";
 
 // The relay is the Python server in server/. On your own computer it runs on port 8000.
 // Using the page's own host name means it also works when you open the app from your
@@ -89,4 +89,55 @@ export function useRelay(url: string): { relay: Relay | null; status: Status; er
   }, [url]);
 
   return { relay, status, error };
+}
+
+// nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
+// is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
+// the ping in useRelay takes to notice a dead connection.
+export const EOSE_TIMEOUT_MS = 60_000;
+
+export function subscribeToPosts(
+  relay: Relay,
+  filters: Filter[],
+  handlers: {
+    onevent: (event: Event) => void;
+    oneose: () => void;
+    ontimeout: () => void;
+    onclose?: () => void;
+    onvisibility?: (version: string) => void;
+  },
+) {
+  let active = true;
+  // Expire the request before nostr-tools synthesizes EOSE for a partial page.
+  const timeout = setTimeout(() => {
+    active = false;
+    if (relay.connected) handlers.ontimeout();
+  }, EOSE_TIMEOUT_MS);
+  const subscription = relay.subscribe(filters, {
+    label: handlers.onvisibility ? "chaupal-feed" : undefined,
+    eoseTimeout: EOSE_TIMEOUT_MS + 1000,
+    onevent(event) {
+      if (active) handlers.onevent(event);
+    },
+    oneose() {
+      if (!active || !relay.connected) return;
+      clearTimeout(timeout);
+      handlers.oneose();
+    },
+    onclose() {
+      clearTimeout(timeout);
+      if (active && relay.connected) handlers.onclose?.();
+      active = false;
+    },
+  });
+  if (handlers.onvisibility) {
+    subscription.oncustom = ([kind, , version]) => {
+      if (active && kind === "VISIBILITY" && version) handlers.onvisibility?.(version);
+    };
+  }
+  return () => {
+    active = false;
+    clearTimeout(timeout);
+    subscription.close();
+  };
 }
