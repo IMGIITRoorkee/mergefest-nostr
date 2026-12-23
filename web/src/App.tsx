@@ -1,5 +1,5 @@
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useFollowList } from "./lib/followList";
-import { useEffect, useRef, useState } from "react";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
@@ -8,6 +8,7 @@ import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { FollowingFeed } from "./components/FollowingFeed";
 import { Join } from "./components/Join";
+import { SharedPost } from "./components/SharedPost";
 import { PendingPosts } from "./components/PendingPosts";
 import { RelaySettings } from "./components/RelaySettings";
 import { YourKey } from "./components/YourKey";
@@ -23,7 +24,65 @@ import { normalizeRelayUrl, readRelays, writeRelays } from "./lib/relayList";
 
 const OUR_URL = normalizeRelayUrl(RELAY_URL) ?? RELAY_URL;
 
+function currentPostCode() {
+  return new URLSearchParams(window.location.search).get("post");
+}
+
 export default function App() {
+  const [postCode, setPostCode] = useState(currentPostCode);
+  const [visitedFeed, setVisitedFeed] = useState(postCode === null);
+  const scrollToRestore = useRef<number | null>(null);
+  const feedScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (postCode === null && scrollToRestore.current !== null) {
+      window.scrollTo(0, scrollToRestore.current);
+      scrollToRestore.current = null;
+    }
+  }, [postCode]);
+  useEffect(() => {
+    const update = () => {
+      const code = currentPostCode();
+      if (code === null) {
+        setVisitedFeed(true);
+        scrollToRestore.current = feedScroll.current;
+      }
+      setPostCode(code);
+    };
+    window.addEventListener("popstate", update);
+    return () => window.removeEventListener("popstate", update);
+  }, []);
+
+  function navigatePost(event: MouseEvent) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+      return;
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLAnchorElement>("a[data-post-route]");
+    if (!link) return;
+    event.preventDefault();
+    if (link.href === window.location.href) return;
+    if (postCode !== null && !new URL(link.href).searchParams.has("post")) {
+      if (window.history.state?.chaupalFeed) {
+        window.history.back();
+        return;
+      }
+      window.history.replaceState(null, "", link.href);
+      setVisitedFeed(true);
+      setPostCode(null);
+      return;
+    }
+    const url = new URL(link.href);
+    const tag = new URLSearchParams(window.location.search).get("tag");
+    if (tag) url.searchParams.set("tag", tag);
+    if (postCode === null) {
+      feedScroll.current = window.scrollY;
+      window.history.pushState({ chaupalFeed: window.location.href }, "", url);
+    } else {
+      window.history.replaceState(window.history.state, "", url);
+    }
+    setPostCode(currentPostCode());
+    window.scrollTo(0, 0);
+  }
+
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
@@ -109,6 +168,10 @@ export default function App() {
     setEditingProfile(false);
   }
 
+  const backUrl = new URL(window.location.href);
+  backUrl.searchParams.delete("post");
+  const backHref = window.history.state?.chaupalFeed ?? backUrl.href;
+
   return (
     <div className="app">
       <header className="topbar">
@@ -122,37 +185,41 @@ export default function App() {
         {pubkey && (
           <div className="me">
             <span>{myHandle ? `@${myHandle}` : shortKey(pubkey)}</span>
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                setEditingProfile((open) => !open);
-                setShowKey(false);
-              }}
-            >
-              {editingProfile ? "Close profile" : "Edit profile"}
-            </button>
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                setView((v) => (v === "relays" ? "campus" : "relays"));
-                setShowKey(false);
-              }}
-            >
-              Relays
-            </button>
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                setShowKey((open) => !open);
-                setEditingProfile(false);
-              }}
-              aria-expanded={showKey}
-            >
-              Your key
-            </button>
+            {postCode === null && (
+              <>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    setEditingProfile((open) => !open);
+                    setShowKey(false);
+                  }}
+                >
+                  {editingProfile ? "Close profile" : "Edit profile"}
+                </button>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    setView((v) => (v === "relays" ? "campus" : "relays"));
+                    setShowKey(false);
+                  }}
+                >
+                  Relays
+                </button>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    setShowKey((open) => !open);
+                    setEditingProfile(false);
+                  }}
+                  aria-expanded={showKey}
+                >
+                  Your key
+                </button>
+              </>
+            )}
             <button type="button" className="link" onClick={logOut}>
               Log out
             </button>
@@ -160,116 +227,131 @@ export default function App() {
         )}
       </header>
 
-      <main>
+      <main onClick={navigatePost}>
         {error && <p className="error">{error}</p>}
-        {secretKey && pubkey ? (
-          showKey ? (
-            <YourKey
-              key={pubkey}
-              secretKey={secretKey}
-              pubkey={pubkey}
-              onClose={() => setShowKey(false)}
-            />
-          ) : (
-            <Admin key={pubkey} secretKey={secretKey} handles={handles}>
-              {relay && (
-                <>
-                  {editingProfile && (
-                    <EditProfile
-                      key={pubkey}
-                      relay={relay}
-                      secretKey={secretKey}
-                      pubkey={pubkey}
-                      connected={status === "connected"}
-                      onClose={() => setEditingProfile(false)}
-                    />
-                  )}
-                  {view === "relays" ? (
-                    <RelaySettings
-                      relays={myRelays.relays}
-                      ourUrl={OUR_URL}
-                      allowed={allowed}
-                      onForget={forget}
-                      onSave={(entries) => myRelays.save(entries, secretKey)}
-                      onClose={() => setView("campus")}
-                    />
-                  ) : (
+        {postCode !== null && (
+          <SharedPost
+            key={postCode}
+            code={postCode}
+            relay={relay}
+            connected={status === "connected"}
+            handles={handles}
+            secretKey={secretKey}
+            backHref={backHref}
+          />
+        )}
+        {visitedFeed && (
+          <div hidden={postCode !== null}>
+            {secretKey && pubkey ? (
+              showKey ? (
+                <YourKey
+                  key={pubkey}
+                  secretKey={secretKey}
+                  pubkey={pubkey}
+                  onClose={() => setShowKey(false)}
+                />
+              ) : (
+                <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+                  {relay && (
                     <>
-                      <Composer
-                        key={editingEvent ? editingEvent.id : "new"}
-                        relay={relay}
-                        secretKey={secretKey}
-                        connected={canPost}
-                        publishPost={publishPost}
-                        canCreateEvents={allowEvents}
-                        isClub={myRole === "club"}
-                        editingEvent={editingEvent}
-                        onCancelEdit={() => setEditingEvent(null)}
-                      />
-                      <nav className="feed-tabs" aria-label="Feeds">
-                        <button
-                          type="button"
-                          className={view === "campus" ? "tab active" : "tab"}
-                          aria-pressed={view === "campus"}
-                          onClick={() => setView("campus")}
-                        >
-                          Campus
-                        </button>
-                        <button
-                          type="button"
-                          className={view === "following" ? "tab active" : "tab"}
-                          aria-pressed={view === "following"}
-                          onClick={() => setView("following")}
-                        >
-                          Following
-                        </button>
-                      </nav>
-                      {view === "campus" && (
-                        <PendingPosts posts={pending} handles={handles} onRetry={retry} />
-                      )}
-                      {view === "following" ? (
-                        <FollowingFeed
-                          pool={pool}
-                          ourUrl={OUR_URL}
+                      {editingProfile && (
+                        <EditProfile
+                          key={pubkey}
+                          relay={relay}
+                          secretKey={secretKey}
                           pubkey={pubkey}
-                          readRelays={myReadRelays}
-                          trusted={trusted}
-                          onAllow={allow}
-                          handles={handles}
-                          onRetry={retry}
-                          followListEvent={followListEvent}
-                          followListLoaded={followListLoaded}
-                          onToggleFollow={handleToggleFollow}
+                          connected={status === "connected"}
+                          onClose={() => setEditingProfile(false)}
+                        />
+                      )}
+                      {view === "relays" ? (
+                        <RelaySettings
+                          relays={myRelays.relays}
+                          ourUrl={OUR_URL}
+                          allowed={allowed}
+                          onForget={forget}
+                          onSave={(entries) => myRelays.save(entries, secretKey)}
+                          onClose={() => setView("campus")}
                         />
                       ) : (
-                        <Feed
-                          relay={relay}
-                          handles={handles}
-                          secretKey={secretKey}
-                          connected={canPost}
-                          publishPost={publishPost}
-                          onRetry={retry}
-                          currentPubkey={pubkey}
-                          followingPubkeys={follows}
-                          onToggleFollow={handleToggleFollow}
-                          canCreateEvents={allowEvents}
-                          onEditEvent={(ev) => {
-                            setEditingEvent(ev);
-                            window.scrollTo({ top: 0, behavior: "smooth" });
-                          }}
-                        />
+                        <>
+                          <Composer
+                            key={editingEvent ? editingEvent.id : "new"}
+                            relay={relay}
+                            secretKey={secretKey}
+                            connected={canPost}
+                            publishPost={publishPost}
+                            canCreateEvents={allowEvents}
+                            isClub={myRole === "club"}
+                            editingEvent={editingEvent}
+                            onCancelEdit={() => setEditingEvent(null)}
+                          />
+                          <nav className="feed-tabs" aria-label="Feeds">
+                            <button
+                              type="button"
+                              className={view === "campus" ? "tab active" : "tab"}
+                              aria-pressed={view === "campus"}
+                              onClick={() => setView("campus")}
+                            >
+                              Campus
+                            </button>
+                            <button
+                              type="button"
+                              className={view === "following" ? "tab active" : "tab"}
+                              aria-pressed={view === "following"}
+                              onClick={() => setView("following")}
+                            >
+                              Following
+                            </button>
+                          </nav>
+                          {view === "campus" && (
+                            <PendingPosts posts={pending} handles={handles} onRetry={retry} />
+                          )}
+                          {view === "following" ? (
+                            <FollowingFeed
+                              pool={pool}
+                              ourUrl={OUR_URL}
+                              pubkey={pubkey}
+                              readRelays={myReadRelays}
+                              trusted={trusted}
+                              onAllow={allow}
+                              handles={handles}
+                              onRetry={retry}
+                              followListEvent={followListEvent}
+                              followListLoaded={followListLoaded}
+                              onToggleFollow={handleToggleFollow}
+                            />
+                          ) : (
+                            <Feed
+                              relay={relay}
+                              handles={handles}
+                              secretKey={secretKey}
+                              connected={canPost}
+                              publishPost={publishPost}
+                              onRetry={retry}
+                              currentPubkey={pubkey}
+                              followingPubkeys={follows}
+                              onToggleFollow={handleToggleFollow}
+                              canCreateEvents={allowEvents}
+                              onEditEvent={(ev) => {
+                                setEditingEvent(ev);
+                                window.scrollTo({ top: 0, behavior: "smooth" });
+                              }}
+                            />
+                          )}
+                        </>
                       )}
                     </>
                   )}
-                </>
-              )}
-            </Admin>
-          )
-        ) : (
-          <>
-            <Join relay={relay} onReady={rememberKey} />
-            {relay && <Feed relay={relay} handles={handles} />}
-          </>
+                </Admin>
+              )
+            ) : (
+              <>
+                <Join relay={relay} onReady={rememberKey} />
+                {relay && <Feed relay={relay} handles={handles} />}
+              </>
+            )}
+          </div>
         )}
       </main>
     </div>

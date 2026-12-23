@@ -1,15 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
 import { NOTICE_KIND } from "../lib/events";
 import { LongNotice, type NoticeEditor } from "./LongNotice";
 import { publishedAt } from "../lib/notices";
 import { formatFullTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { postLink } from "../lib/post-links";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 
 type Props = {
   event: Event;
+  relayUrl?: string;
   children?: React.ReactNode;
   noticeEditor?: NoticeEditor;
   pollContent?: React.ReactNode;
@@ -45,6 +47,7 @@ function validHttpsUrl(raw?: string): string | undefined {
 
 export function Post({
   event,
+  relayUrl,
   profile,
   handle,
   children,
@@ -69,6 +72,25 @@ export function Post({
   const [likeError, setLikeError] = useState("");
   const [bookmarking, setBookmarking] = useState(false);
   const [bookmarkError, setBookmarkError] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
+  const link = event.kind === 1 && relayUrl ? postLink(event, relayUrl) : null;
+
+  useEffect(() => {
+    if (copyStatus !== "copied") return;
+    const timer = setTimeout(() => setCopyStatus("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [copyStatus]);
+
+  async function copyLink() {
+    if (!link || copyStatus === "copying") return;
+    setCopyStatus("copying");
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("manual");
+    }
+  }
 
   const name = profile?.name || handle || shortKey(event.pubkey);
   const notice = event.kind === NOTICE_KIND;
@@ -181,6 +203,11 @@ export function Post({
               <span>{likeCount}</span>
             </button>
           )}
+          {link && (
+            <button type="button" className="link" aria-live="polite" onClick={copyLink}>
+              {copyStatus === "copied" ? "Copied" : "Copy link"}
+            </button>
+          )}
           {canBookmark && (
             <button
               type="button"
@@ -201,6 +228,12 @@ export function Post({
           {followError && <span className="error">{followError}</span>}
           {bookmarkError && <span className="error">{bookmarkError}</span>}
         </footer>
+        {copyStatus === "manual" && link && (
+          <label className="copy-link-fallback">
+            Copy this link by hand
+            <input readOnly value={link} onFocus={(event) => event.currentTarget.select()} />
+          </label>
+        )}
       </div>
     </article>
   );
