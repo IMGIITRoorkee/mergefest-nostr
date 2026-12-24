@@ -1,5 +1,7 @@
 """NIP-72 moderated club communities: definitions (34550), posts (1111), and approvals (4550)."""
 
+import json
+
 from .events import HEX_64
 
 COMMUNITY_KIND = 34550
@@ -67,9 +69,10 @@ def validate_post(event: dict) -> None:
 def validate_approval(event: dict, store, *, check_state: bool) -> None:
     """Validate a kind 4550 approval event.
 
-    Stateless tag checks always run. Stateful cross-event checks (verifying the signer is
-    currently a moderator on the latest 34550 and that the target 1111 post belongs to the
-    same club) run only for live client submissions so out-of-order backup uploads succeed.
+    Stateless tag and content checks always run. Stateful cross-event checks (verifying the
+    signer is currently a moderator on the latest 34550 and that the target 1111 post exists,
+    belongs to the same club, and matches the embedded JSON) run only for live client writes
+    so out-of-order backup uploads succeed.
     """
     a_val = first_tag(event, "a")
     parsed = parse_community_address(a_val)
@@ -84,6 +87,23 @@ def validate_approval(event: dict, store, *, check_state: bool) -> None:
     post_author = first_tag(event, "p")
     if not post_author or not HEX_64.fullmatch(post_author):
         raise ValueError("approval must have a valid p tag pointing to the post author")
+
+    if first_tag(event, "k") != str(COMMUNITY_POST_KIND):
+        raise ValueError("approval must have a k tag of 1111")
+
+    try:
+        embedded = json.loads(event.get("content", ""))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("approval content must be valid JSON of the approved post") from exc
+
+    if (
+        not isinstance(embedded, dict)
+        or embedded.get("id") != post_id
+        or embedded.get("pubkey") != post_author
+        or embedded.get("kind") != COMMUNITY_POST_KIND
+        or first_tag(embedded, "A") != a_val
+    ):
+        raise ValueError("approval content must match the post referenced in the e tag")
 
     if not check_state:
         return
@@ -104,3 +124,6 @@ def validate_approval(event: dict, store, *, check_state: bool) -> None:
 
     if target["pubkey"] != post_author:
         raise ValueError("approval p tag does not match the post author")
+
+    if embedded != target:
+        raise ValueError("approval content does not match the stored post")

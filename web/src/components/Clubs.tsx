@@ -5,6 +5,7 @@ import {
   buildApprovalEvent,
   buildCommunityEvent,
   buildCommunityPostEvent,
+  communityAddress,
   COMMUNITY_KIND,
   COMMUNITY_POST_KIND,
   nextEventTimestamp,
@@ -15,11 +16,13 @@ import {
 import type { Handles } from "../lib/handles";
 import { shortKey } from "../lib/keys";
 import { parseProfile, type Profile } from "../lib/posts";
+import { subscribeToPosts } from "../lib/relay";
 import { Post } from "./Post";
 import { Report } from "./Report";
 
 const HEX_64 = /^[0-9a-f]{64}$/;
 const SLUG = /^[a-z0-9][a-z0-9-_]{1,39}$/;
+const PROFILE_KIND = 0;
 
 type Props = {
   relay: Relay;
@@ -57,6 +60,7 @@ export function Clubs({
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [visibilityVersion, setVisibilityVersion] = useState(0);
   const visibility = useRef<string | null>(null);
+  const requestedProfiles = useRef<Set<string>>(new Set());
 
   const [creating, setCreating] = useState(false);
   const [slug, setSlug] = useState("");
@@ -71,17 +75,13 @@ export function Clubs({
   const [modError, setModError] = useState<string | null>(null);
 
   useEffect(() => {
+    requestedProfiles.current = new Set();
     let active = true;
-    const sub = relay.subscribe([{ kinds: [COMMUNITY_KIND] }, { kinds: [0] }], {
+    const sub = relay.subscribe([{ kinds: [COMMUNITY_KIND] }], {
       onevent(event) {
         if (!active) return;
         if (event.kind === COMMUNITY_KIND) {
           setCommunities((prev) => upsertCommunity(prev, event));
-        } else if (event.kind === 0) {
-          const parsed = parseProfile(event);
-          if (parsed) {
-            setProfiles((prev) => ({ ...prev, [event.pubkey]: parsed }));
-          }
         }
       },
       oneose() {
@@ -98,17 +98,14 @@ export function Clubs({
 
   useEffect(() => {
     if (!selectedAddress) return;
-    let active = true;
-
-    const sub = relay.subscribe(
+    return subscribeToPosts(
+      relay,
       [
         { kinds: [COMMUNITY_POST_KIND], "#a": [selectedAddress] },
         { kinds: [APPROVAL_KIND], "#a": [selectedAddress] },
       ],
       {
-        label: "chaupal-feed",
         onevent(event) {
-          if (!active) return;
           if (event.kind === COMMUNITY_POST_KIND) {
             setPostsById((prev) => {
               if (prev.has(event.id)) return prev;
@@ -126,25 +123,58 @@ export function Clubs({
           }
         },
         oneose() {},
-      } as Parameters<Relay["subscribe"]>[1],
+        ontimeout() {},
+        onvisibility(version) {
+          if (visibility.current !== null && visibility.current !== version) {
+            setPostsById(new Map());
+            setApprovalsById(new Map());
+            setVisibilityVersion((v) => v + 1);
+          }
+          visibility.current = version;
+        },
+      },
     );
-    const customSub = sub as unknown as {
-      oncustom?: (msg: [string, string, string]) => void;
-    };
-    customSub.oncustom = ([kind, , version]) => {
-      if (!active || kind !== "VISIBILITY" || !version) return;
-      if (visibility.current !== null && visibility.current !== version) {
-        setPostsById(new Map());
-        setApprovalsById(new Map());
-        setVisibilityVersion((v) => v + 1);
-      }
-      visibility.current = version;
-    };
-    return () => {
-      active = false;
-      sub.close();
-    };
   }, [relay, selectedAddress, visibilityVersion]);
+
+  // Fetch profiles only for authors of posts shown on the opened club page.
+  const authorKeys = useMemo(() => {
+    const authors = new Set<string>();
+    for (const post of postsById.values()) authors.add(post.pubkey);
+    return [...authors].sort().join(",");
+  }, [postsById]);
+
+  useEffect(() => {
+    if (!authorKeys) return;
+    const missing = authorKeys.split(",").filter((pk) => !requestedProfiles.current.has(pk));
+    if (missing.length === 0) return;
+    for (const pk of missing) requestedProfiles.current.add(pk);
+
+    let close: (() => void) | null = null;
+    const done = () => {
+      close?.();
+      close = null;
+    };
+    const failed = () => {
+      for (const pk of missing) requestedProfiles.current.delete(pk);
+      done();
+    };
+    close = subscribeToPosts(relay, [{ kinds: [PROFILE_KIND], authors: missing }], {
+      onevent(event) {
+        if (event.kind !== PROFILE_KIND) return;
+        const parsed = parseProfile(event);
+        if (!parsed) return;
+        setProfiles((current) => {
+          const old = current[event.pubkey];
+          if (old && old.createdAt >= parsed.createdAt) return current;
+          return { ...current, [event.pubkey]: parsed };
+        });
+      },
+      oneose: done,
+      ontimeout: failed,
+      onclose: failed,
+    });
+    return done;
+  }, [relay, authorKeys]);
 
   const communityList = useMemo(
     () => [...communities.values()].sort((a, b) => a.name.localeCompare(b.name)),
@@ -182,6 +212,11 @@ export function Clubs({
       setCreateError("Enter a name for the club page.");
       return;
     }
+    const address = communityAddress(pubkey, cleanSlug);
+    if (communities.has(address)) {
+      setCreateError("You already have a club page with that ID.");
+      return;
+    }
     setBusy(true);
     setCreateError(null);
     try {
@@ -197,7 +232,7 @@ export function Clubs({
       setSlug("");
       setClubName("");
       setClubDesc("");
-      selectClub(`${COMMUNITY_KIND}:${pubkey}:${cleanSlug}`);
+      selectClub(address);
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : "Could not create club page.");
     } finally {

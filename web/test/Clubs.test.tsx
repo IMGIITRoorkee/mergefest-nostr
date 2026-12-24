@@ -5,10 +5,12 @@ import { generateSecretKey, getPublicKey, type Relay } from "nostr-tools";
 import { Clubs } from "../src/components/Clubs";
 import {
   APPROVAL_KIND,
+  buildApprovalEvent,
   buildCommunityEvent,
   buildCommunityPostEvent,
   COMMUNITY_KIND,
   COMMUNITY_POST_KIND,
+  parseCommunity,
 } from "../src/lib/communities";
 import { FakeRelay } from "./fakeRelay";
 
@@ -94,7 +96,7 @@ describe("Clubs component", () => {
     expect(screen.getByText("New rover prototype!")).toBeInTheDocument();
   });
 
-  it("lets the club owner remove a moderator via an updated 34550", async () => {
+  it("moves an approved post back to pending when its moderator is removed", async () => {
     const user = userEvent.setup();
     const relay = new FakeRelay();
     const clubEvent = buildCommunityEvent(
@@ -102,20 +104,9 @@ describe("Clubs component", () => {
       { d: "robotics", name: "Robotics Club", description: "", moderators: [clubPub, modPub] },
       1000,
     );
-    const post = buildCommunityPostEvent(
-      studentKey,
-      {
-        address: `34550:${clubPub}:robotics`,
-        pubkey: clubPub,
-        d: "robotics",
-        name: "Robotics Club",
-        description: "",
-        moderators: [clubPub, modPub],
-        event: clubEvent,
-      },
-      "Hello",
-      1001,
-    );
+    const community = parseCommunity(clubEvent)!;
+    const post = buildCommunityPostEvent(studentKey, community, "Approved by mod1", 1001);
+    const approval = buildApprovalEvent(modKey, community, post, 1002);
 
     render(
       <Clubs
@@ -136,8 +127,12 @@ describe("Clubs component", () => {
     await user.click(screen.getByRole("button", { name: "Open page" }));
     act(() => {
       relay.subscriptions[1].onevent(post);
+      relay.subscriptions[1].onevent(approval);
       relay.subscriptions[1].oneose();
     });
+
+    expect(screen.queryByText("Pending approval (1)")).not.toBeInTheDocument();
+    expect(screen.getByText("Approved by mod1")).toBeInTheDocument();
 
     const removeButtons = screen.getAllByRole("button", { name: "Remove" });
     await user.click(removeButtons[1]);
@@ -148,5 +143,93 @@ describe("Clubs component", () => {
       .filter((t) => t[0] === "p" && t[3] === "moderator")
       .map((t) => t[1]);
     expect(remainingMods).toEqual([clubPub]);
+    expect(screen.getByText("Pending approval (1)")).toBeInTheDocument();
+    expect(screen.getByText("No approved posts yet.")).toBeInTheDocument();
+  });
+
+  it("reloads the club page when the relay sends a new VISIBILITY version", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    const clubEvent = buildCommunityEvent(
+      clubKey,
+      { d: "robotics", name: "Robotics Club", description: "", moderators: [modPub] },
+      1000,
+    );
+    const community = parseCommunity(clubEvent)!;
+    const post = buildCommunityPostEvent(studentKey, community, "Soon to be hidden", 1001);
+    const approval = buildApprovalEvent(modKey, community, post, 1002);
+
+    render(
+      <Clubs
+        relay={relay as unknown as Relay}
+        handles={handles}
+        secretKey={studentKey}
+        pubkey={studentPub}
+        connected
+      />,
+    );
+
+    act(() => {
+      relay.subscriptions[0].onevent(clubEvent);
+      relay.subscriptions[0].oneose();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Open page" }));
+    const clubSub = relay.subscriptions[1] as unknown as {
+      onevent: (e: unknown) => void;
+      oneose: () => void;
+      oncustom?: (msg: [string, string, string]) => void;
+    };
+
+    act(() => {
+      clubSub.oncustom?.(["VISIBILITY", "chaupal-feed:1", "v1"]);
+      clubSub.onevent(post);
+      clubSub.onevent(approval);
+      clubSub.oneose();
+    });
+    expect(screen.getByText("Soon to be hidden")).toBeInTheDocument();
+
+    const subsBefore = relay.subscriptions.length;
+    act(() => {
+      clubSub.oncustom?.(["VISIBILITY", "chaupal-feed:1", "v2"]);
+    });
+
+    expect(relay.subscriptions.length).toBeGreaterThan(subsBefore);
+    expect(screen.queryByText("Soon to be hidden")).not.toBeInTheDocument();
+    expect(screen.getByText("No approved posts yet.")).toBeInTheDocument();
+  });
+
+  it("refuses creating a club page with a slug that already exists", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    const clubEvent = buildCommunityEvent(
+      clubKey,
+      { d: "robotics", name: "Robotics Club", description: "", moderators: [clubPub, modPub] },
+      1000,
+    );
+
+    render(
+      <Clubs
+        relay={relay as unknown as Relay}
+        handles={handles}
+        secretKey={clubKey}
+        pubkey={clubPub}
+        connected
+        canCreateCommunity
+      />,
+    );
+
+    act(() => {
+      relay.subscriptions[0].onevent(clubEvent);
+      relay.subscriptions[0].oneose();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Create club page" }));
+    await user.type(screen.getByLabelText("Page ID (slug)"), "robotics");
+    await user.type(screen.getByLabelText("Club name"), "Duplicate Robotics");
+    await user.click(screen.getByRole("button", { name: "Create page" }));
+
+    expect(relay.published).toHaveLength(0);
+    expect(screen.getByText("You already have a club page with that ID.")).toBeInTheDocument();
   });
 });
