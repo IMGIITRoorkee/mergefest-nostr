@@ -32,6 +32,8 @@ type Props = {
   canFollow?: boolean;
   isFollowing?: boolean;
   onToggleFollow?: (pubkey: string) => Promise<void> | void;
+  /** Hides this person's posts. Leave it out on your own posts. */
+  onMute?: (pubkey: string, name: string) => Promise<void>;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -66,9 +68,12 @@ export function Post({
   canFollow = false,
   isFollowing = false,
   onToggleFollow,
+  onMute,
 }: Props) {
   const [followingBusy, setFollowingBusy] = useState(false);
   const [followError, setFollowError] = useState("");
+  const [muting, setMuting] = useState(false);
+  const [muteError, setMuteError] = useState("");
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
   const [printing, setPrinting] = useState(false);
@@ -124,6 +129,19 @@ export function Post({
       setFollowError(err instanceof Error ? err.message : "Could not update follow");
     } finally {
       setFollowingBusy(false);
+    }
+  }
+
+  async function handleMute() {
+    if (!onMute || muting) return;
+    setMuting(true);
+    setMuteError("");
+    try {
+      await onMute(event.pubkey, name);
+    } catch (err) {
+      setMuteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMuting(false);
     }
   }
 
@@ -237,6 +255,12 @@ export function Post({
             </button>
           )}
           {children}
+          {onMute && (
+            <button type="button" className="link report" disabled={muting} onClick={handleMute}>
+              Mute {name}
+            </button>
+          )}
+          {muteError && <span className="error">{muteError}</span>}
           {likeError && <span className="error">{likeError}</span>}
           {followError && <span className="error">{followError}</span>}
           {bookmarkError && <span className="error">{bookmarkError}</span>}
