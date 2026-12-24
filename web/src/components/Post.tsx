@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
-import type { Profile } from "../lib/posts";
+import { NOTICE_KIND } from "../lib/events";
+import { LongNotice, type NoticeEditor } from "./LongNotice";
+import { publishedAt } from "../lib/notices";
+import { formatFullTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
 import { postLink } from "../lib/post-links";
+import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 
@@ -10,6 +14,7 @@ type Props = {
   event: Event;
   relayUrl?: string;
   children?: React.ReactNode;
+  noticeEditor?: NoticeEditor;
   pollContent?: React.ReactNode;
   context?: string;
   /** Like "Expires in 2 days", for a post that goes away. */
@@ -47,6 +52,7 @@ export function Post({
   profile,
   handle,
   children,
+  noticeEditor,
   pollContent,
   context,
   expiry,
@@ -65,6 +71,7 @@ export function Post({
   const [followError, setFollowError] = useState("");
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
+  const [printing, setPrinting] = useState(false);
   const [bookmarking, setBookmarking] = useState(false);
   const [bookmarkError, setBookmarkError] = useState("");
   const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
@@ -88,6 +95,8 @@ export function Post({
   }
 
   const name = profile?.name || handle || shortKey(event.pubkey);
+  const notice = event.kind === NOTICE_KIND;
+  const original = notice ? publishedAt(event) : event.created_at;
   const picture = validHttpsUrl(profile?.picture);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showPicture = picture !== undefined && picture !== failedUrl;
@@ -155,10 +164,15 @@ export function Post({
           )}
           {link ? (
             <a className="post-permalink" data-post-route href={link}>
-              <RelativeTime createdAt={event.created_at} />
+              <RelativeTime createdAt={original} />
             </a>
           ) : (
-            <RelativeTime createdAt={event.created_at} />
+            <RelativeTime createdAt={original} />
+          )}
+          {original < event.created_at && (
+            <span className="muted" title={formatFullTime(event.created_at)}>
+              Edited
+            </span>
           )}
           {expiry && <span className="post-expiry">{expiry}</span>}
           {canFollow && (
@@ -175,7 +189,11 @@ export function Post({
           )}
         </header>
         {context && <div className="reply-context">{context}</div>}
-        <TextContent content={event.content} />
+        {notice ? (
+          <LongNotice event={event} editor={noticeEditor} />
+        ) : (
+          <TextContent content={event.content} />
+        )}
         {pollContent}
         <footer className="post-actions">
           {event.kind === 1 && (
@@ -191,6 +209,11 @@ export function Post({
                 {likedByMe ? "♥" : "♡"}
               </span>
               <span>{likeCount}</span>
+            </button>
+          )}
+          {event.kind === 1 && (
+            <button type="button" className="link" onClick={() => setPrinting(true)}>
+              Print
             </button>
           )}
           {link && (
@@ -225,6 +248,14 @@ export function Post({
           </label>
         )}
       </div>
+      {printing && (
+        <PrintNotice
+          event={event}
+          handle={handle}
+          name={profile?.name}
+          onClose={() => setPrinting(false)}
+        />
+      )}
     </article>
   );
 }

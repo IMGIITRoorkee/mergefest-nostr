@@ -23,6 +23,8 @@ import {
 } from "../lib/bookmarks";
 import {
   CALENDAR_KINDS,
+  NOTICE_KIND,
+  replacementAddress,
   isCalendarKind,
   parseCalendarEvent,
   upsertFeedItem,
@@ -76,7 +78,7 @@ type Props = {
 };
 
 const PAGE_SIZE = 200;
-const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS];
+const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
@@ -456,9 +458,10 @@ function PostList({
     let oldest = Infinity;
     let count = 0;
 
-    // Kind 1 is a post, 1068 is a poll, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
-    // Live edits only. The saved profiles are fetched by author below.
+    // Kind 1 is a post, 1068 is a poll, 31922/31923 are NIP-52 calendar events,
+    // 30023 is a NIP-23 long notice, and kind 0 is a profile.
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
+    // Live edits only. The saved profiles are fetched by author below.
     const profileFilter: Filter = { kinds: [PROFILE_KIND], limit: 0 };
     if (tag) filter["#t"] = [tag];
     if (syncedTo.current > 0) {
@@ -820,6 +823,30 @@ function PostList({
       <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
         {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
         {items.flatMap((event) => {
+          if (event.kind === NOTICE_KIND) {
+            if (isExpired(event, now)) return [];
+            const expiry = expiresAt(event);
+            return (
+              <Post
+                key={replacementAddress(event)}
+                event={event}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
+                noticeEditor={
+                  secretKey && viewerPubkey === event.pubkey
+                    ? {
+                        secretKey,
+                        connected: connected ?? relay.connected,
+                        publish: publishPost ?? ((notice) => relay.publish(notice)),
+                      }
+                    : undefined
+                }
+              >
+                {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+              </Post>
+            );
+          }
           if (event.kind === POLL_KIND) {
             const poll = parsePoll(event);
             if (!poll || isExpired(event, now)) return [];
