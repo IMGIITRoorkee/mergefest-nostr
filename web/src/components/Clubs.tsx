@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Event, Relay } from "nostr-tools";
 import {
   APPROVAL_KIND,
@@ -56,6 +56,7 @@ export function Clubs({
   const [approvalsById, setApprovalsById] = useState((): Map<string, Event> => new Map());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [visibilityVersion, setVisibilityVersion] = useState(0);
+  const visibility = useRef<string | null>(null);
 
   const [creating, setCreating] = useState(false);
   const [slug, setSlug] = useState("");
@@ -98,8 +99,6 @@ export function Clubs({
   useEffect(() => {
     if (!selectedAddress) return;
     let active = true;
-    setPostsById(new Map());
-    setApprovalsById(new Map());
 
     const sub = relay.subscribe(
       [
@@ -133,9 +132,13 @@ export function Clubs({
       oncustom?: (msg: [string, string, string]) => void;
     };
     customSub.oncustom = ([kind, , version]) => {
-      if (active && kind === "VISIBILITY" && version) {
+      if (!active || kind !== "VISIBILITY" || !version) return;
+      if (visibility.current !== null && visibility.current !== version) {
+        setPostsById(new Map());
+        setApprovalsById(new Map());
         setVisibilityVersion((v) => v + 1);
       }
+      visibility.current = version;
     };
     return () => {
       active = false;
@@ -157,6 +160,14 @@ export function Clubs({
       pubkey,
     );
   }, [selected, postsById, approvalsById, pubkey]);
+
+  function selectClub(address: string | null) {
+    setSelectedAddress(address);
+    setPostsById(new Map());
+    setApprovalsById(new Map());
+    setPostError(null);
+    setModError(null);
+  }
 
   async function handleCreateClub(event: FormEvent) {
     event.preventDefault();
@@ -186,7 +197,7 @@ export function Clubs({
       setSlug("");
       setClubName("");
       setClubDesc("");
-      setSelectedAddress(`${COMMUNITY_KIND}:${pubkey}:${cleanSlug}`);
+      selectClub(`${COMMUNITY_KIND}:${pubkey}:${cleanSlug}`);
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : "Could not create club page.");
     } finally {
@@ -283,15 +294,7 @@ export function Clubs({
     return (
       <section className="club-page" aria-label={selected.name}>
         <header className="club-header">
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              setSelectedAddress(null);
-              setPostError(null);
-              setModError(null);
-            }}
-          >
+          <button type="button" className="link" onClick={() => selectClub(null)}>
             Back to all clubs
           </button>
           <h2>{selected.name}</h2>
@@ -501,7 +504,7 @@ export function Clubs({
                   </span>
                   {club.description && <p className="muted">{club.description}</p>}
                 </div>
-                <button type="button" onClick={() => setSelectedAddress(club.address)}>
+                <button type="button" onClick={() => selectClub(club.address)}>
                   Open page
                 </button>
               </li>
