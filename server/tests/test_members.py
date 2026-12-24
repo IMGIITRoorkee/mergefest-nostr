@@ -57,7 +57,7 @@ def test_commands_update_a_running_relay(client, store, run_members, new_key):
 
         removed = run_members("remove", handle)
         assert removed.returncode == 0, removed.stderr
-        assert removed.stdout.strip() == f"Removed {handle}."
+        assert removed.stdout.startswith(f"Removed {handle}.\n{handle} is now reserved")
         assert handle not in client.get("/.well-known/nostr.json").json()["names"]
         assert store.reserved_handles() == [handle]
 

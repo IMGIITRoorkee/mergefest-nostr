@@ -7,7 +7,7 @@ from contextlib import closing
 
 from .config import Settings
 from .events import HEX_64
-from .store import ROLES, Store
+from .store import OFFICIAL_ROLES, ROLES, Store
 
 _BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _BECH32_GENERATORS = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
@@ -53,6 +53,14 @@ def _public_key(value: str) -> str:
     return (payload >> 4).to_bytes(32, "big").hex()
 
 
+def _print_if_reserved(handle: str, role: str) -> None:
+    if role in OFFICIAL_ROLES:
+        print(
+            f"{handle} is now reserved, because it was a {role}. An admin can still add it "
+            f"with a new key, or release it with `members unreserve {handle}`."
+        )
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         self.print_usage(sys.stderr)
@@ -90,14 +98,16 @@ def main() -> int:
                 store.add_member(_public_key(args.pubkey), args.handle, args.role)
                 print(f"Added {args.handle} ({args.role}).")
             elif args.command == "remove":
-                store.remove_member(args.handle)
+                role = store.remove_member(args.handle)
                 print(f"Removed {args.handle}.")
+                _print_if_reserved(args.handle, role)
             elif args.command == "rename":
                 store.rename_member(args.old, args.new)
                 print(f"Renamed {args.old} to {args.new} ({args.old} is now reserved).")
             elif args.command == "ban":
-                store.ban_member(args.handle)
+                role = store.ban_member(args.handle)
                 print(f"Banned {args.handle}. Their old posts stay until they're hidden.")
+                _print_if_reserved(args.handle, role)
             elif args.command == "unban":
                 role = store.unban_handle(args.handle)
                 print(f"Unbanned {args.handle}. They can join again as a student.")

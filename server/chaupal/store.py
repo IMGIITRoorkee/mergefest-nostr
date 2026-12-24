@@ -34,7 +34,8 @@ _HIDDEN_SLOT = (
     " AND h.kind = events.kind AND h.key = events.replacement_key)"
 )
 
-ROLES = ("student", "club", "bhawan", "department")
+OFFICIAL_ROLES = ("club", "bhawan", "department")
+ROLES = ("student", *OFFICIAL_ROLES)
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
 HANDLE = re.compile(r"^[a-z0-9._-]{3,30}$")
 
@@ -1131,8 +1132,11 @@ class Store:
         )
         return [dict(row) for row in rows]
 
-    def ban_member(self, handle: str) -> None:
-        """Ban a member's key: it's removed from the members, and can't join or post again."""
+    def ban_member(self, handle: str) -> str:
+        """Ban a member's key: it's removed from the members, and can't join or post again.
+
+        Returns the role it had. The handle of an official account is reserved.
+        """
         check_handle(handle)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -1142,6 +1146,7 @@ class Store:
             if row is None:
                 raise ValueError("no member has that handle")
             self._ban(row["pubkey"], handle, row["role"])
+            return row["role"]
 
     def ban_key(self, pubkey: str) -> None:
         """Ban a key by its public key, e.g. the author of a reported post."""
@@ -1162,6 +1167,7 @@ class Store:
             (pubkey, handle, role, int(time.time())),
         )
         self.db.execute("DELETE FROM members WHERE pubkey = ?", (pubkey,))
+        self._reserve_official(handle, role)
         registrations.release_departed(self.db)
 
     def unban_handle(self, handle: str) -> str:
@@ -1219,13 +1225,18 @@ class Store:
             if cursor.rowcount == 0:
                 raise ValueError("no institute account is linked to that key")
 
-    def remove_member(self, handle: str) -> None:
+    def remove_member(self, handle: str) -> str:
+        """Returns the role the member had. The handle of an official account is reserved."""
         check_handle(handle)
         with self.db:
-            cursor = self.db.execute("DELETE FROM members WHERE handle = ?", (handle,))
-            registrations.release_departed(self.db)
-            if cursor.rowcount == 0:
+            self.db.execute("BEGIN IMMEDIATE")
+            member = self.member_by_handle(handle)
+            if member is None:
                 raise ValueError("no member has that handle")
+            self.db.execute("DELETE FROM members WHERE handle = ?", (handle,))
+            self._reserve_official(handle, member["role"])
+            registrations.release_departed(self.db)
+            return member["role"]
 
     def rename_member(self, old_handle: str, new_handle: str) -> None:
         check_handle(old_handle)
@@ -1262,18 +1273,23 @@ class Store:
                 "UPDATE members SET handle = ? WHERE pubkey = ?",
                 (new_handle, row["pubkey"]),
             )
-            self.db.execute(
-                "INSERT INTO reserved_handles (handle) VALUES (?) ON CONFLICT (handle) DO NOTHING",
-                (old_handle,),
-            )
+            self._reserve(old_handle)
 
     def reserve_handle(self, handle: str) -> None:
         check_handle(handle)
         with self.db:
-            self.db.execute(
-                "INSERT INTO reserved_handles (handle) VALUES (?) ON CONFLICT (handle) DO NOTHING",
-                (handle,),
-            )
+            self._reserve(handle)
+
+    def _reserve(self, handle: str) -> None:
+        self.db.execute(
+            "INSERT INTO reserved_handles (handle) VALUES (?) ON CONFLICT (handle) DO NOTHING",
+            (handle,),
+        )
+
+    def _reserve_official(self, handle: str, role: str) -> None:
+        # People know a club, bhawan or department by its handle, so nobody else may join with it.
+        if role in OFFICIAL_ROLES:
+            self._reserve(handle)
 
     def reserved_handles(self) -> list[str]:
         rows = self.db.execute("SELECT handle FROM reserved_handles ORDER BY handle")

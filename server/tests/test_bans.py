@@ -171,3 +171,49 @@ def test_unbanning_a_club_says_its_role_has_to_be_added_again(store, run_members
     assert "join again as a student" in result.stdout
     assert "--role club" in result.stdout
     assert store.member(club) is None
+
+
+@pytest.mark.parametrize("command", ["ban", "remove"])
+def test_an_official_handle_stays_reserved_after_a_ban_or_removal(
+    client, store, run_members, new_key, command
+):
+    store.add_member(public_key(new_key()), "quizclub", "club")
+    result = run_members(command, "quizclub")
+    assert result.returncode == 0, result.stderr
+    assert "quizclub is now reserved" in result.stdout
+    assert store.reserved_handles() == ["quizclub"]
+
+    for handle in ("quizclub", "quizc1ub"):
+        refused = join(client, new_key(), handle)
+        assert refused.status_code == 409
+        assert "reserved" in refused.json()["error"]
+    assert client.get("/.well-known/nostr.json?name=quizclub").json() == {"names": {}}
+
+    # An admin can give the handle to the club's new key.
+    key = public_key(new_key())
+    added = run_members("add", "quizclub", "--role", "club", "--pubkey", key)
+    assert added.returncode == 0, added.stderr
+    assert client.get("/.well-known/nostr.json?name=quizclub").json() == {
+        "names": {"quizclub": key}
+    }
+
+
+@pytest.mark.parametrize("command", ["ban", "remove"])
+def test_a_student_handle_is_free_after_a_ban_or_removal(
+    client, store, run_members, member_key, new_key, command
+):
+    result = run_members(command, "meera")
+    assert result.returncode == 0, result.stderr
+    assert "reserved" not in result.stdout
+    assert store.reserved_handles() == []
+    assert join(client, new_key(), "meera").status_code == 201
+
+
+def test_banning_a_key_reserves_an_official_handle(store, new_key):
+    # The admin page bans by key.
+    bhawan, student, stranger = (public_key(new_key()) for _ in range(3))
+    store.add_member(bhawan, "cautley", "bhawan")
+    store.add_member(student, "sam")
+    for key in (bhawan, student, stranger):
+        store.ban_key(key)
+    assert store.reserved_handles() == ["cautley"]
