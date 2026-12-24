@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
 from pathlib import Path
 
+from . import registrations
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
@@ -26,9 +27,9 @@ ID_MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 DELETION_KIND = 5
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
-# Profiles (0) and calendar events (31922, 31923) can be replaced by a newer version, so a hide
+# Profiles, long notices and calendar events can be replaced by a newer version, so a hide
 # covers the author's slot for them, not one event id.
-SLOT_KINDS = (0, 31922, 31923)
+SLOT_KINDS = (0, 30023, 31922, 31923)
 _HIDDEN_SLOT = (
     "EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
     " AND h.kind = events.kind AND h.key = events.replacement_key)"
@@ -54,7 +55,7 @@ CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
 -- Reasons stay on this server, outside public events and peer snapshots.
 CREATE TABLE IF NOT EXISTS hide_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
 
--- Hidden profiles and calendar events, by the author's slot, so a new version stays hidden.
+-- Hidden replaceable events, by the author's slot, so a new version stays hidden.
 CREATE TABLE IF NOT EXISTS hidden_slots (
     pubkey TEXT NOT NULL,
     kind INTEGER NOT NULL,
@@ -164,7 +165,7 @@ _HEX_KEY = re.compile(r"[0-9a-f]{64}")
 
 
 def parse_address(address: str) -> tuple[int, str, str] | None:
-    """Split a NIP-01 address "kind:pubkey:d" for a profile or calendar event.
+    """Split a NIP-01 address "kind:pubkey:d" for a profile, notice or calendar event.
 
     Returns None for anything else. Profiles (kind 0) have no d, so their d is ignored and
     always "". Only ASCII digits count as a kind, since int() rejects some characters that
@@ -221,9 +222,11 @@ class Store:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            registrations.initialize(self.db)
             self._index_replacements()
             self._index_tags()
             self._backfill_expirations()
+            self._index_trending_tags()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -309,6 +312,17 @@ class Store:
                 )
             self.db.execute("PRAGMA user_version = 3")
 
+    def _index_trending_tags(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+                return
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS tags_recent"
+                " ON event_tags (letter, tagged_at DESC, value, event_id)"
+            )
+            self.db.execute("PRAGMA user_version = 4")
+
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
             "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
@@ -358,6 +372,7 @@ class Store:
                 self._delete_slot(event, event["created_at"])
                 return False
             key = _replacement_key(event)
+            registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
                 """
                 INSERT OR IGNORE INTO events
@@ -555,7 +570,7 @@ class Store:
         where = [
             "kind != ?",
             "id NOT IN (SELECT id FROM hidden_posts)",
-            # Hidden profiles and calendar events, by slot. Every query path uses this clause,
+            # Hidden replaceable events, by slot. Every query path uses this clause,
             # including the one that starts from the tag index.
             f"NOT {_HIDDEN_SLOT}",
         ]
@@ -768,6 +783,7 @@ class Store:
             self.db.executemany(
                 "INSERT INTO members VALUES (:pubkey, :handle, :role, :joined_at)", members
             )
+            registrations.release_departed(self.db)
             self.db.execute("DELETE FROM banned_keys")
             self.db.executemany(
                 "INSERT INTO banned_keys (pubkey, handle, role, banned_at)"
@@ -809,6 +825,33 @@ class Store:
             )
             return True
 
+    def trending_tags(self, *, days: int = 7, limit: int = 10) -> list[dict]:
+        """Most-used #t tags in the last `days` days, ranked by distinct authors."""
+        now = self.now()
+        cutoff = int(now) - days * 24 * 60 * 60
+        rows = self.db.execute(
+            """
+            SELECT LOWER(et.value) AS tag, COUNT(DISTINCT e.pubkey) AS count
+            FROM event_tags et INDEXED BY tags_recent
+            CROSS JOIN events e ON e.id = et.event_id
+            WHERE et.letter = 't'
+              AND et.tagged_at >= ?
+              AND e.kind IN (1, 1068, 30023, 31922, 31923)
+              AND e.id NOT IN (SELECT id FROM hidden_posts)
+              AND NOT EXISTS (
+                  SELECT 1 FROM hidden_slots h
+                  WHERE h.pubkey = e.pubkey AND h.kind = e.kind AND h.key = e.replacement_key
+              )
+              AND e.pubkey NOT IN (SELECT pubkey FROM banned_keys)
+              AND (e.expires_at IS NULL OR e.expires_at > ?)
+            GROUP BY LOWER(et.value)
+            ORDER BY count DESC, tag ASC
+            LIMIT ?
+            """,
+            (cutoff, now, limit),
+        ).fetchall()
+        return [{"tag": row["tag"], "count": row["count"]} for row in rows]
+
     # --------------------------------------------------------------- moderation
 
     def is_hidden(self, post_id: str) -> bool:
@@ -818,7 +861,7 @@ class Store:
         )
 
     def is_event_hidden(self, event: dict) -> bool:
-        """Whether a moderator hid this post, or the profile or calendar slot it belongs to."""
+        """Whether a moderator hid this post, or the slot it belongs to."""
         if event["kind"] in ID_MODERATED_KINDS:
             return self.is_hidden(event["id"])
         if event["kind"] in SLOT_KINDS:
@@ -851,7 +894,7 @@ class Store:
         return [dict(row) for row in rows]
 
     def set_hidden(self, post_id: str, hidden: bool, reason: str = "") -> bool:
-        """Hide or restore a post, or the profile or calendar slot an event belongs to.
+        """Hide or restore a post, or the slot an event belongs to.
 
         Return False for unknown IDs and kinds that can't be hidden. Otherwise the visibility
         version changes, and the feed tells every process."""
@@ -888,7 +931,7 @@ class Store:
         return True
 
     def set_hidden_address(self, address: str, hidden: bool) -> bool:
-        """Hide or restore a profile or calendar slot by its address (kind:pubkey:d).
+        """Hide or restore a replaceable event by its address (kind:pubkey:d).
 
         Unlike a hide by event id, this still works after the author has published a new
         version, because the address doesn't change. False if the address isn't a slot kind,
@@ -924,7 +967,7 @@ class Store:
     def reported_posts(self) -> list[dict]:
         """Newest reports first. Count a reporter once even across different reasons.
 
-        A report on a post names its id. A report on a profile or calendar event also names
+        A report on a post names its id. A report on a replaceable event also names
         its slot with an "a" tag (kind:pubkey:d), so it still counts after the author edits it,
         and the admin sees the latest version.
         """
@@ -969,7 +1012,7 @@ class Store:
                 "hidden": self.is_event_hidden(targets[key]),
                 "reporter_count": len(keys),
                 "reasons": sorted(reasons[key]),
-                # Profiles and calendar events are hidden by this address, so a hide still
+                # Replaceable events are hidden by this address, so a hide still
                 # works after the author publishes a new version.
                 **({"address": f"{key[2]}:{key[1]}:{key[3]}"} if key[0] == "slot" else {}),
             }
@@ -1196,6 +1239,7 @@ class Store:
             (pubkey, handle, role, int(time.time())),
         )
         self.db.execute("DELETE FROM members WHERE pubkey = ?", (pubkey,))
+        registrations.release_departed(self.db)
 
     def unban_handle(self, handle: str) -> str:
         """Lift a ban. Returns the role the key had, which isn't given back automatically."""
@@ -1256,8 +1300,49 @@ class Store:
         check_handle(handle)
         with self.db:
             cursor = self.db.execute("DELETE FROM members WHERE handle = ?", (handle,))
+            registrations.release_departed(self.db)
             if cursor.rowcount == 0:
                 raise ValueError("no member has that handle")
+
+    def rename_member(self, old_handle: str, new_handle: str) -> None:
+        check_handle(old_handle)
+        check_handle(new_handle)
+        if old_handle == new_handle:
+            raise ValueError("new handle must be different from the current handle")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT pubkey FROM members WHERE handle = ?", (old_handle,)
+            ).fetchone()
+            if row is None:
+                banned = self.db.execute(
+                    "SELECT 1 FROM banned_keys WHERE handle = ?", (old_handle,)
+                ).fetchone()
+                if banned is not None:
+                    raise ValueError("cannot rename a banned member")
+                raise ValueError("no member has that handle")
+            if self.is_banned(row["pubkey"]):
+                raise ValueError("cannot rename a banned member")
+            if self.member_by_handle(new_handle):
+                raise ValueError("that handle is taken")
+            protected = self.db.execute(
+                "SELECT handle FROM reserved_handles UNION "
+                "SELECT handle FROM members WHERE role IN ('club', 'bhawan', 'department') "
+                "AND pubkey != ?",
+                (row["pubkey"],),
+            )
+            if any(lookalike(new_handle, r["handle"]) for r in protected):
+                raise ValueError(
+                    "that handle is reserved or looks too similar to a protected handle"
+                )
+            self.db.execute(
+                "UPDATE members SET handle = ? WHERE pubkey = ?",
+                (new_handle, row["pubkey"]),
+            )
+            self.db.execute(
+                "INSERT INTO reserved_handles (handle) VALUES (?) ON CONFLICT (handle) DO NOTHING",
+                (old_handle,),
+            )
 
     def reserve_handle(self, handle: str) -> None:
         check_handle(handle)
@@ -1282,3 +1367,10 @@ class Store:
     def members(self) -> list[dict]:
         rows = self.db.execute("SELECT * FROM members ORDER BY handle")
         return [dict(row) for row in rows]
+
+    def unreserve_handle(self, handle: str) -> None:
+        check_handle(handle)
+        with self.db:
+            cursor = self.db.execute("DELETE FROM reserved_handles WHERE handle = ?", (handle,))
+            if cursor.rowcount == 0:
+                raise ValueError("that handle is not reserved")

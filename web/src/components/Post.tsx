@@ -1,13 +1,20 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
-import type { Profile } from "../lib/posts";
+import { NOTICE_KIND } from "../lib/events";
+import { LongNotice, type NoticeEditor } from "./LongNotice";
+import { publishedAt } from "../lib/notices";
+import { formatFullTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { postLink } from "../lib/post-links";
+import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 
 type Props = {
   event: Event;
+  relayUrl?: string;
   children?: React.ReactNode;
+  noticeEditor?: NoticeEditor;
   pollContent?: React.ReactNode;
   context?: string;
   /** Like "Expires in 2 days", for a post that goes away. */
@@ -22,6 +29,9 @@ type Props = {
   bookmarkedByMe?: boolean;
   canBookmark?: boolean;
   onBookmark?: (post: Event) => Promise<void> | void;
+  canFollow?: boolean;
+  isFollowing?: boolean;
+  onToggleFollow?: (pubkey: string) => Promise<void> | void;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -38,9 +48,11 @@ function validHttpsUrl(raw?: string): string | undefined {
 
 export function Post({
   event,
+  relayUrl,
   profile,
   handle,
   children,
+  noticeEditor,
   pollContent,
   context,
   expiry,
@@ -51,13 +63,40 @@ export function Post({
   bookmarkedByMe = false,
   canBookmark = false,
   onBookmark,
+  canFollow = false,
+  isFollowing = false,
+  onToggleFollow,
 }: Props) {
+  const [followingBusy, setFollowingBusy] = useState(false);
+  const [followError, setFollowError] = useState("");
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
+  const [printing, setPrinting] = useState(false);
   const [bookmarking, setBookmarking] = useState(false);
   const [bookmarkError, setBookmarkError] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
+  const link = event.kind === 1 && relayUrl ? postLink(event, relayUrl) : null;
+
+  useEffect(() => {
+    if (copyStatus !== "copied") return;
+    const timer = setTimeout(() => setCopyStatus("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [copyStatus]);
+
+  async function copyLink() {
+    if (!link || copyStatus === "copying") return;
+    setCopyStatus("copying");
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("manual");
+    }
+  }
 
   const name = profile?.name || handle || shortKey(event.pubkey);
+  const notice = event.kind === NOTICE_KIND;
+  const original = notice ? publishedAt(event) : event.created_at;
   const picture = validHttpsUrl(profile?.picture);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showPicture = picture !== undefined && picture !== failedUrl;
@@ -72,6 +111,19 @@ export function Post({
       setLikeError(err instanceof Error ? err.message : String(err));
     } finally {
       setLiking(false);
+    }
+  }
+
+  async function handleFollow() {
+    if (!onToggleFollow || followingBusy) return;
+    setFollowingBusy(true);
+    setFollowError("");
+    try {
+      await onToggleFollow(event.pubkey);
+    } catch (err) {
+      setFollowError(err instanceof Error ? err.message : "Could not update follow");
+    } finally {
+      setFollowingBusy(false);
     }
   }
 
@@ -110,11 +162,38 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
-          <RelativeTime createdAt={event.created_at} />
+          {link ? (
+            <a className="post-permalink" data-post-route href={link}>
+              <RelativeTime createdAt={original} />
+            </a>
+          ) : (
+            <RelativeTime createdAt={original} />
+          )}
+          {original < event.created_at && (
+            <span className="muted" title={formatFullTime(event.created_at)}>
+              Edited
+            </span>
+          )}
           {expiry && <span className="post-expiry">{expiry}</span>}
+          {canFollow && (
+            <button
+              type="button"
+              className={`follow-button${isFollowing ? " following" : ""}`}
+              aria-label={isFollowing ? "Unfollow" : "Follow"}
+              aria-pressed={isFollowing}
+              disabled={followingBusy}
+              onClick={handleFollow}
+            >
+              {isFollowing ? "Following" : "Follow"}
+            </button>
+          )}
         </header>
         {context && <div className="reply-context">{context}</div>}
-        <TextContent content={event.content} />
+        {notice ? (
+          <LongNotice event={event} editor={noticeEditor} />
+        ) : (
+          <TextContent content={event.content} />
+        )}
         {pollContent}
         <footer className="post-actions">
           {event.kind === 1 && (
@@ -130,6 +209,16 @@ export function Post({
                 {likedByMe ? "♥" : "♡"}
               </span>
               <span>{likeCount}</span>
+            </button>
+          )}
+          {event.kind === 1 && (
+            <button type="button" className="link" onClick={() => setPrinting(true)}>
+              Print
+            </button>
+          )}
+          {link && (
+            <button type="button" className="link" aria-live="polite" onClick={copyLink}>
+              {copyStatus === "copied" ? "Copied" : "Copy link"}
             </button>
           )}
           {canBookmark && (
@@ -149,9 +238,24 @@ export function Post({
           )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
+          {followError && <span className="error">{followError}</span>}
           {bookmarkError && <span className="error">{bookmarkError}</span>}
         </footer>
+        {copyStatus === "manual" && link && (
+          <label className="copy-link-fallback">
+            Copy this link by hand
+            <input readOnly value={link} onFocus={(event) => event.currentTarget.select()} />
+          </label>
+        )}
       </div>
+      {printing && (
+        <PrintNotice
+          event={event}
+          handle={handle}
+          name={profile?.name}
+          onClose={() => setPrinting(false)}
+        />
+      )}
     </article>
   );
 }

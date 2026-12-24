@@ -60,9 +60,15 @@ it("publishes multiple choices and switches to final results without interaction
   relay.connected = true;
   const snapshot = (voters: number) =>
     Response.json({ counts: { a: voters, b: voters }, voters, selected: [] });
+  let pollCalls = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockResolvedValueOnce(snapshot(0)).mockResolvedValueOnce(snapshot(2)),
+    vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("/api/polls/")) {
+        return pollCalls++ === 0 ? snapshot(0) : snapshot(2);
+      }
+      return Response.json({ tags: [] });
+    }),
   );
   render(
     <Feed

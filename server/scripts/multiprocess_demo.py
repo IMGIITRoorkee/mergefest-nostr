@@ -6,6 +6,7 @@ Each process gets a subscriber and a publisher. The publishers take turns postin
 through, process 4 is killed with SIGKILL. At the end it prints, for every surviving
 subscriber, how many events arrived, and whether any accepted event was missing or repeated.
 Everything happens in a temporary folder, with a made-up member and fresh keys.
+Set CHAUPAL_METRICS_TOKEN to also scrape the first worker before the sockets close.
 """
 
 import argparse
@@ -21,6 +22,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+import httpx
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
@@ -147,6 +149,15 @@ def main() -> None:
             if all_good
             else "SOMETHING WAS LOST OR REPEATED"
         )
+        if token := os.getenv("CHAUPAL_METRICS_TOKEN", "").strip():
+            response = httpx.get(
+                f"http://127.0.0.1:{ports[0]}/metrics",
+                headers={"Authorization": f"Bearer {token}"},
+                trust_env=False,
+            )
+            response.raise_for_status()
+            print("\nProcess 1 /metrics")
+            print(response.text, end="")
         sys.exit(0 if all_good else 1)
 
 
