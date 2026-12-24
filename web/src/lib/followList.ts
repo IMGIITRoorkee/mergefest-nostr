@@ -61,8 +61,8 @@ function withInMemoryLock<T>(key: string, task: () => Promise<T>): Promise<T> {
   inMemoryQueues.set(key, tracked);
   return next;
 }
-function withFollowListLock<T>(pubkey: string, task: () => Promise<T>): Promise<T> {
-  const lockName = `chaupal:follow-list:${pubkey}`;
+/** Runs changes to one list in turn, across tabs too, so that none overwrites another. */
+export function withListLock<T>(lockName: string, task: () => Promise<T>): Promise<T> {
   const navLocks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (navLocks && typeof navLocks.request === "function") {
     return navLocks.request(lockName, () => withInMemoryLock(lockName, task));
@@ -76,6 +76,16 @@ export type FollowListFetchResult = {
 export function fetchLatestFollowList(
   pool: RelayPool,
   urls: string[],
+  pubkey: string,
+  timeoutMs?: number,
+): Promise<FollowListFetchResult> {
+  return fetchLatestList(pool, urls, FOLLOW_LIST_KIND, pubkey, timeoutMs);
+}
+/** The newest replaceable event of `kind` by `pubkey` on any of these relays. */
+export function fetchLatestList(
+  pool: RelayPool,
+  urls: string[],
+  kind: number,
   pubkey: string,
   timeoutMs = 1500,
 ): Promise<FollowListFetchResult> {
@@ -112,9 +122,9 @@ export function fetchLatestFollowList(
         .catch(() => {
           settleUrl(url);
         });
-      const sub = pool.subscribe(url, [{ kinds: [FOLLOW_LIST_KIND], authors: [pubkey] }], {
+      const sub = pool.subscribe(url, [{ kinds: [kind], authors: [pubkey] }], {
         onevent: (incoming) => {
-          if (incoming.kind === FOLLOW_LIST_KIND && incoming.pubkey === pubkey) {
+          if (incoming.kind === kind && incoming.pubkey === pubkey) {
             responded = true;
             best = newer(best, incoming);
           }
@@ -142,7 +152,7 @@ export function publishFollowUpdate(options: {
 }): Promise<Event> {
   const { pool, readUrls, writeUrls, pubkey, secretKey, localEvent, targetPubkey, follow } =
     options;
-  return withFollowListLock(pubkey, async () => {
+  return withListLock(cacheKey(pubkey), async () => {
     const stored = cachedFollowList(pubkey);
     const latestCached = stored ? newer(localEvent, stored) : localEvent;
     const remote = await fetchLatestFollowList(pool, readUrls, pubkey);

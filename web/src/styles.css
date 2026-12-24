@@ -859,8 +859,30 @@ button.link.report {
   border-bottom: 1px solid var(--border);
 }
 
-.relay-list code {
+.relay-list code,
+.relay-list li > span {
   overflow-wrap: anywhere;
+}
+
+/* "Muted Riya. Undo", over the bottom of the page. */
+.muted-message {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 6px 16px;
+  transform: translateX(-50%);
+  overflow-wrap: anywhere;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 20%);
 }
 
 .relay-controls {

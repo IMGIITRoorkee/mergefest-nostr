@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { verifyEvent, type Event, type Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
+import { NOTHING_MUTED, type Mutes } from "../lib/mutes";
 import { parseProfile, type Profile } from "../lib/posts";
 import { postIdFromLink } from "../lib/post-links";
 import { subscribeToPosts } from "../lib/relay";
@@ -14,15 +15,25 @@ type Props = {
   handles: Handles;
   secretKey: Uint8Array | null;
   backHref: string;
+  mutes?: Mutes;
 };
 
 type Result = { relay: Relay; post: Event | null };
 type AuthorProfile = { relay: Relay; pubkey: string; profile: Profile };
 
-export function SharedPost({ code, relay, connected, handles, secretKey, backHref }: Props) {
+export function SharedPost({
+  code,
+  relay,
+  connected,
+  handles,
+  secretKey,
+  backHref,
+  mutes = NOTHING_MUTED,
+}: Props) {
   const postId = postIdFromLink(code);
   const [result, setResult] = useState<Result | null>(null);
   const [authorProfile, setAuthorProfile] = useState<AuthorProfile | null>(null);
+  const [showMuted, setShowMuted] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -92,6 +103,13 @@ export function SharedPost({ code, relay, connected, handles, secretKey, backHre
       ) : post === null ? (
         <p className="muted" role="status">
           This post isn't on the relay.
+        </p>
+      ) : mutes.hides(post) && !showMuted ? (
+        <p className="muted" role="status">
+          You muted this person or a word in this post.{" "}
+          <button type="button" className="link" onClick={() => setShowMuted(true)}>
+            Show it anyway
+          </button>
         </p>
       ) : (
         <div className="feed">
