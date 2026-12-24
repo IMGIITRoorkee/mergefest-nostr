@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { waitFor, fireEvent, render, screen } from "@testing-library/react";
+import { act, waitFor, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { Composer } from "../src/components/Composer";
@@ -296,6 +296,131 @@ describe("NIP-52 calendar events", () => {
         venues[1],
       ]);
     });
+  });
+
+  it("locks the event form while it is saving and keeps the draft if the relay refuses", async () => {
+    const user = userEvent.setup();
+    let refuse!: (reason: Error) => void;
+    let accept!: () => void;
+    const publish = vi.fn<(event: Event) => Promise<void>>(
+      () =>
+        new Promise((resolve, reject) => {
+          accept = resolve;
+          refuse = reject;
+        }),
+    );
+    render(
+      <Composer
+        relay={{ publish } as unknown as Relay}
+        secretKey={newSecretKey()}
+        connected
+        canCreateEvents
+        isClub
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Event" }));
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2027-01-04" } });
+    await user.type(screen.getByLabelText("Title"), "Quiz");
+    await user.click(screen.getByRole("button", { name: "Publish event" }));
+
+    const fields = [
+      /^Title$/,
+      /^Date$/,
+      /Start time/,
+      /End date/,
+      /End time/,
+      /Places/,
+      /^Place$/,
+      /Details/,
+    ];
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    for (const field of fields) expect(screen.getByLabelText(field)).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "Whole day" })).toBeDisabled();
+    await user.type(screen.getByLabelText("Title"), " in Hall B");
+    expect(screen.getByLabelText("Title")).toHaveValue("Quiz");
+
+    refuse(new Error("relay is full"));
+    expect(await screen.findByText("relay is full")).toBeInTheDocument();
+    for (const field of fields)
+      expect(screen.getByLabelText(field)).not.toHaveAttribute("readonly");
+    await user.type(screen.getByLabelText("Title"), " in Hall B");
+    await user.click(screen.getByRole("button", { name: "Publish event" }));
+    accept();
+    expect(await screen.findByLabelText("New post")).toBeInTheDocument();
+    expect(publish.mock.calls[1][0].tags).toContainEqual(["title", "Quiz in Hall B"]);
+  });
+
+  it("doesn't let an edit be cancelled while it is saving", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    relay.answer = "hang";
+    const editingEvent = parseCalendarEvent(
+      makeEvent({
+        tags: [
+          ["d", "quiz"],
+          ["title", "Quiz"],
+          ["start", String(istDateTimeToUnix("2026-12-18", "18:00"))],
+        ],
+      }),
+    );
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={newSecretKey()}
+        connected
+        canCreateEvents
+        editingEvent={editingEvent}
+        onCancelEdit={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(screen.getByLabelText("Title")).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  });
+
+  it("keeps another event's edit open when an earlier save finishes", async () => {
+    const user = userEvent.setup();
+    let accept!: () => void;
+    const relay = {
+      publish: () => new Promise<void>((resolve) => (accept = resolve)),
+    } as unknown as Relay;
+    const secretKey = newSecretKey();
+    const onCancelEdit = vi.fn();
+    const composerFor = (name: string) => {
+      const event = parseCalendarEvent(
+        makeEvent({
+          tags: [
+            ["d", name],
+            ["title", name],
+            ["start", String(istDateTimeToUnix("2026-12-18", "18:00"))],
+          ],
+        }),
+      );
+      return (
+        <Composer
+          key={name}
+          relay={relay}
+          secretKey={secretKey}
+          connected
+          canCreateEvents
+          editingEvent={event}
+          onCancelEdit={onCancelEdit}
+        />
+      );
+    };
+    const { rerender } = render(composerFor("Quiz"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    rerender(composerFor("Workshop"));
+    await user.type(screen.getByLabelText("Title"), " in Hall B");
+
+    await act(async () => accept());
+    expect(onCancelEdit).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Title")).toHaveValue("Workshop in Hall B");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await act(async () => accept());
+    expect(onCancelEdit).toHaveBeenCalledOnce();
   });
 
   it("disables event publishing while offline", async () => {

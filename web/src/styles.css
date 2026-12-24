@@ -1106,3 +1106,198 @@ label.poll-choice {
   color: var(--muted);
   border: 1px solid var(--border);
 }
+
+/* Checking a scanned notice. Each result has its own colour, icon and heading, so they
+   never look alike, and "can't tell" never uses the green tick. */
+.verify {
+  margin-top: 16px;
+}
+
+.verdict {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 2px solid;
+}
+
+.verdict h2 {
+  margin: 0 0 4px;
+  font-size: 1.5rem;
+}
+
+.verdict p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.verdict-good {
+  border-color: #1a7f4b;
+  background: #e6f4ec;
+  color: #0f4d2d;
+}
+
+.verdict-bad {
+  border-color: #b42318;
+  background: #fdecea;
+  color: #7a1810;
+}
+
+.verdict-warn {
+  border-color: #b26b00;
+  background: #fff4dc;
+  color: #5c3900;
+}
+
+.verdict-unknown {
+  border-color: #6b6f76;
+  border-style: dashed;
+  background: #eeeef0;
+  color: #2b2e33;
+}
+
+.verify-signed {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.verify-compare {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.verify-text {
+  margin: 0;
+  font-size: 1.2rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.verify-meta,
+.verify-notes {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.verify-code,
+.print-code span {
+  font-family: ui-monospace, monospace;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+/* The print preview, drawn over the app. */
+.print-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow: auto;
+  padding: 16px;
+  background: rgba(20, 20, 20, 0.96);
+}
+
+.print-toolbar {
+  max-width: 640px;
+  margin: 0 auto 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.print-toolbar button.link {
+  color: #fff;
+}
+
+.print-warning {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff4dc;
+  color: #5c3900;
+}
+
+.print-sheet {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 32px;
+  background: #fff;
+  color: #000;
+  font-family: system-ui, sans-serif;
+}
+
+.print-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 2px solid #000;
+  padding-bottom: 8px;
+}
+
+.print-name {
+  display: block;
+  font-size: 1.3rem;
+}
+
+.print-content {
+  font-size: 1.25rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 24px 0;
+}
+
+.print-footer {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  border-top: 1px solid #000;
+  padding-top: 16px;
+}
+
+/* Always 8 cm wide when printed, whatever the QR version: tested to scan from a board. */
+.print-qr {
+  flex: none;
+  width: 8cm;
+  max-width: 50%;
+  height: auto;
+}
+
+.print-how p {
+  margin: 0 0 6px;
+}
+
+@media print {
+  :root:has(body.printing-notice) {
+    background: #fff;
+  }
+
+  body.printing-notice #root {
+    display: none;
+  }
+
+  .print-overlay {
+    position: static;
+    padding: 0;
+    background: none;
+    overflow: visible;
+  }
+
+  .print-toolbar {
+    display: none;
+  }
+
+  .print-sheet {
+    max-width: none;
+    padding: 0;
+  }
+
+  .print-qr {
+    max-width: none;
+  }
+
+  .print-footer {
+    break-inside: avoid;
+  }
+}
