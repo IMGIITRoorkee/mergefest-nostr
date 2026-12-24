@@ -277,7 +277,7 @@ export default function App() {
                       onClose={() => setShowKey(false)}
                     />
                   ) : (
-<Admin key={pubkey} secretKey={secretKey} handles={handles}>
+                    <Admin key={pubkey} secretKey={secretKey} handles={handles}>
                       {relay && (
                         <>
                           {editingProfile && (
@@ -390,7 +390,43 @@ export default function App() {
                       )}
                     </Admin>
                   )
-                ) main
+                ) : (
+                  <>
+                    <Join relay={relay} onReady={rememberKey} />
+                    {relay && (
+                      <>
+                        <nav className="feed-tabs" aria-label="Feeds">
+                          <button
+                            type="button"
+                            className={view !== "clubs" ? "tab active" : "tab"}
+                            aria-pressed={view !== "clubs"}
+                            onClick={() => setView("campus")}
+                          >
+                            Campus
+                          </button>
+                          <button
+                            type="button"
+                            className={view === "clubs" ? "tab active" : "tab"}
+                            aria-pressed={view === "clubs"}
+                            onClick={() => setView("clubs")}
+                          >
+                            Clubs
+                          </button>
+                        </nav>
+                        {view === "clubs" ? (
+                          <Clubs
+                            relay={relay}
+                            handles={handles}
+                            connected={status === "connected"}
+                          />
+                        ) : (
+                          <Feed relay={relay} handles={handles} />
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
             )}
           </>
         )}
