@@ -6,11 +6,14 @@ import tseslint from "typescript-eslint";
 export default tseslint.config(
   { ignores: ["dist"] },
   js.configs.recommended,
-  { files: ["public/sw.js"], languageOptions: { globals: globals.serviceworker } },
   tseslint.configs.recommended,
   reactHooks.configs.flat.recommended,
   {
     files: ["**/*.{ts,tsx}"],
     languageOptions: { globals: { ...globals.browser } },
+  },
+  {
+    files: ["public/sw.js"],
+    languageOptions: { globals: { ...globals.serviceworker } },
   },
 );

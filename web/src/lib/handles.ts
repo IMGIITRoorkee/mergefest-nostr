@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Relay } from "nostr-tools";
+import { saveHandles, saveRoles } from "./savedMembers";
 
 /** Public key -> handle, for everyone who is a member of this relay. */
 export type Handles = Map<string, string>;
@@ -26,6 +27,8 @@ export async function fetchHandles(): Promise<Handles> {
   for (const [handle, pubkey] of Object.entries(body.names)) {
     handles.set(pubkey, handle);
   }
+  // Kept so a phone can check a printed notice later with no network.
+  saveHandles(handles);
   return handles;
 }
 
@@ -39,6 +42,7 @@ export async function fetchRoles(): Promise<Roles> {
   for (const member of body.members) {
     roles.set(member.pubkey, member.role);
   }
+  saveRoles(roles);
   return roles;
 }
 
