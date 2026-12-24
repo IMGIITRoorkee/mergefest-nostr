@@ -132,3 +132,113 @@ def test_existing_database_keeps_members(settings, new_key):
             store.add_member(public_key(new_key()), "rn4thsdept", check_protected=True)
         store.reserve_handle("physics-dept")
         assert store.reserved_handles() == ["physics-dept"]
+
+
+def test_rename_updates_handle_reserves_old_and_keeps_posts(client, store, run_members, new_key):
+    secret = new_key()
+    pubkey = public_key(secret)
+    store.add_member(pubkey, "oldclub", "club")
+
+    with client.websocket_connect("/") as socket:
+        event = sign_event(secret, 1, "First meeting at 6pm")
+        socket.send_json(["EVENT", event])
+        assert socket.receive_json() == ["OK", event["id"], True, ""]
+
+    renamed = run_members("rename", "oldclub", "newclub")
+    assert renamed.returncode == 0, renamed.stderr
+    assert "Renamed oldclub to newclub" in renamed.stdout
+
+    assert store.member(pubkey)["handle"] == "newclub"
+    assert store.member_by_handle("oldclub") is None
+    assert "oldclub" in store.reserved_handles()
+
+    listed = run_members("list")
+    assert f"newclub\tclub\t{pubkey}" in listed.stdout
+    assert "Reserved handles:\n  oldclub" in listed.stdout
+
+    names = client.get("/.well-known/nostr.json").json()["names"]
+    assert names["newclub"] == pubkey
+    assert "oldclub" not in names
+
+    api_members = client.get("/api/members").json()["members"]
+    assert any(m["handle"] == "newclub" and m["pubkey"] == pubkey for m in api_members)
+    assert not any(m["handle"] == "oldclub" for m in api_members)
+
+    # Old handle is reserved, so nobody else can join with it afterwards.
+    with pytest.raises(ValueError, match="protected handle"):
+        store.add_member(public_key(new_key()), "oldclub", check_protected=True)
+
+
+def test_rename_refuses_invalid_cases(store, run_members, new_key):
+    alice_key = public_key(new_key())
+    bob_key = public_key(new_key())
+    banned_key = public_key(new_key())
+    store.add_member(alice_key, "alice", "student")
+    store.add_member(bob_key, "mathsdept", "department")
+    store.add_member(banned_key, "mallory", "student")
+    store.ban_member("mallory")
+    store.reserve_handle("admin")
+
+    cases = [
+        ("nobody", "newname", "no member has that handle"),
+        ("alice", "alice", "must be different"),
+        ("alice", "bad handle", "handle must be"),
+        ("alice", "mathsdept", "handle is taken"),
+        ("alice", "admin", "protected handle"),
+        ("alice", "rn4thsdept", "protected handle"),
+        ("mallory", "mallory2", "banned member"),
+    ]
+    for old_handle, new_handle, expected_error in cases:
+        result = run_members("rename", old_handle, new_handle)
+        assert result.returncode == 1
+        assert expected_error in result.stderr
+        assert "Traceback" not in result.stderr
+
+    assert store.member(alice_key)["handle"] == "alice"
+    assert store.member_by_handle("newname") is None
+    assert "alice" not in store.reserved_handles()
+
+
+def test_unreserve_releases_handle_for_signup_or_rename_back(store, run_members, new_key):
+    secret = new_key()
+    pubkey = public_key(secret)
+    store.add_member(pubkey, "oldclub", "club")
+
+    assert run_members("rename", "oldclub", "newclub").returncode == 0
+    assert "oldclub" in store.reserved_handles()
+
+    # Cannot rename back while oldclub is reserved.
+    blocked = run_members("rename", "newclub", "oldclub")
+    assert blocked.returncode == 1
+    assert "protected handle" in blocked.stderr
+
+    # Releasing oldclub lets the member rename back (or lets another user join).
+    unreserved = run_members("unreserve", "oldclub")
+    assert unreserved.returncode == 0, unreserved.stderr
+    assert unreserved.stdout.strip() == "Unreserved oldclub."
+    assert "oldclub" not in store.reserved_handles()
+
+    renamed_back = run_members("rename", "newclub", "oldclub")
+    assert renamed_back.returncode == 0, renamed_back.stderr
+    assert store.member(pubkey)["handle"] == "oldclub"
+
+    # Unreserving a handle that isn't reserved fails cleanly.
+    missing = run_members("unreserve", "notreserved")
+    assert missing.returncode == 1
+    assert "not reserved" in missing.stderr
+    assert "Traceback" not in missing.stderr
+
+
+def test_club_can_fix_typo_in_own_handle(store, run_members, new_key):
+    club_key = public_key(new_key())
+    maths_key = public_key(new_key())
+    store.add_member(club_key, "codlngclub", "club")
+    store.add_member(maths_key, "maths_club", "club")
+
+    r1 = run_members("rename", "codlngclub", "codingclub")
+    assert r1.returncode == 0, r1.stderr
+    assert store.member(club_key)["handle"] == "codingclub"
+
+    r2 = run_members("rename", "maths_club", "maths-club")
+    assert r2.returncode == 0, r2.stderr
+    assert store.member(maths_key)["handle"] == "maths-club"

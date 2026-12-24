@@ -106,6 +106,29 @@ They behave like one relay: a post sent to any of them reaches subscribers on al
 
 From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
 
+## Monitoring the relay
+
+`GET /metrics` is off by default (404). Set `CHAUPAL_METRICS_TOKEN` to a private random
+token before starting the relay. Send it in the bearer header over HTTPS or localhost.
+Missing or incorrect credentials return 401.
+
+```sh
+curl -H "Authorization: Bearer $CHAUPAL_METRICS_TOKEN" http://127.0.0.1:8000/metrics
+```
+
+Each scrape shows **only the worker that answered**. With `--workers 4` on one port,
+successive scrapes can reach different workers. For relay-wide totals, run the workers
+on separate ports sharing the same database and scrape each one as a separate Prometheus
+target. Sum the gauges and add the per-worker rates. Counters reset on restart.
+With the token set, `python scripts/multiprocess_demo.py` prints the first worker's
+metrics before disconnecting its clients.
+
+Event counts include WebSocket posts and individual backup uploads. A duplicate gets
+`OK true` but counts under `reason="duplicate"` because no new event was saved.
+REQ timing ends when the worker sends EOSE. Divide the rate of
+`chaupal_req_duration_seconds_sum` by the rate of `chaupal_req_duration_seconds_count`
+for the mean time per completed request.
+
 ## Moderating posts
 
 Set `CHAUPAL_ADMINS` to a comma-separated list of public keys in hex before starting the relay. Leave it empty to give nobody admin access. Never put secret keys in this setting.
