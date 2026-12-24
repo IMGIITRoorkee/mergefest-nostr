@@ -5,17 +5,30 @@ export const BOOKMARK_LIST_KIND = 10003;
 
 export type BookmarkRef = { type: "e"; id: string } | { type: "a"; address: string };
 
+function calendarAddress(kind: number, pubkey: string, dTag: string): string {
+  return `${kind}:${pubkey}:${dTag}`;
+}
+
+/** Older Chaupal bookmarks put the author first. NIP-01 puts the kind first. */
+function standardAddress(address: string): string {
+  const [pubkey, kindText, ...dParts] = address.split(":");
+  const kind = Number(kindText);
+  return /^[0-9a-f]{64}$/.test(pubkey) && isCalendarKind(kind) && dParts.length > 0
+    ? calendarAddress(kind, pubkey, dParts.join(":"))
+    : address;
+}
+
 /** Builds the NIP-51 bookmark reference for a regular post or addressable calendar event. */
 export function bookmarkRefForEvent(event: Event): BookmarkRef {
   if (isCalendarKind(event.kind)) {
     const dTag = event.tags.find((t) => t[0] === "d" && typeof t[1] === "string")?.[1] ?? "";
-    return { type: "a", address: `${event.pubkey}:${event.kind}:${dTag}` };
+    return { type: "a", address: calendarAddress(event.kind, event.pubkey, dTag) };
   }
   return { type: "e", id: event.id };
 }
 
 export function bookmarkRefForCalendarEvent(event: CalendarEvent): BookmarkRef {
-  return { type: "a", address: `${event.pubkey}:${event.kind}:${event.dTag}` };
+  return { type: "a", address: calendarAddress(event.kind, event.pubkey, event.dTag) };
 }
 
 export function bookmarkKey(ref: BookmarkRef): string {
@@ -63,7 +76,7 @@ export function parseBookmarkList(listEvent: Event | null): {
         refs.push(ref);
       }
     } else if (name === "a" && typeof value === "string" && value.trim()) {
-      const ref: BookmarkRef = { type: "a", address: value };
+      const ref: BookmarkRef = { type: "a", address: standardAddress(value) };
       const key = bookmarkKey(ref);
       if (!keys.has(key)) {
         keys.add(key);
@@ -131,7 +144,7 @@ export function resolveBookmarkedItems(items: readonly Event[], listEvent: Event
     if (isCalendarKind(item.kind)) {
       const parsed = parseCalendarEvent(item);
       if (!parsed) continue;
-      const address = `${item.pubkey}:${item.kind}:${parsed.dTag}`;
+      const address = calendarAddress(item.kind, item.pubkey, parsed.dTag);
       const existing = eventsByAddress.get(address);
       if (
         !existing ||

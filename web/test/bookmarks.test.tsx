@@ -114,7 +114,7 @@ describe("NIP-51 kind: 10003 bookmark helpers", () => {
 
     const added = buildUpdatedBookmarkListTemplate(
       existingList,
-      { type: "a", address: `${pk}:31922:hackathon-2026` },
+      { type: "a", address: `31922:${pk}:hackathon-2026` },
       NOW,
     );
     expect(added.kind).toBe(BOOKMARK_LIST_KIND);
@@ -123,7 +123,7 @@ describe("NIP-51 kind: 10003 bookmark helpers", () => {
       ["title", "Campus Saved"],
       ["t", "placements"],
       ["e", "post-1"],
-      ["a", `${pk}:31922:hackathon-2026`],
+      ["a", `31922:${pk}:hackathon-2026`],
     ]);
 
     const addedEvent = finalizeEvent(added, sk);
@@ -132,7 +132,7 @@ describe("NIP-51 kind: 10003 bookmark helpers", () => {
     expect(removed.tags).toEqual([
       ["title", "Campus Saved"],
       ["t", "placements"],
-      ["a", `${pk}:31922:hackathon-2026`],
+      ["a", `31922:${pk}:hackathon-2026`],
     ]);
   });
 
@@ -260,7 +260,7 @@ describe("Bookmark UI and Bookmarks tab in Feed", () => {
     expect(relay.published[1].tags).toEqual([
       ["t", "keep-this-tag"],
       ["e", "post-1"],
-      ["a", `${cal1.pubkey}:31922:hackathon-1`],
+      ["a", `31922:${cal1.pubkey}:hackathon-1`],
     ]);
 
     fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
@@ -324,6 +324,98 @@ describe("Bookmark UI and Bookmarks tab in Feed", () => {
 
     expect(screen.getByText("Convocation")).toBeTruthy();
     expect(screen.getByText("Saved older notice")).toBeTruthy();
+  });
+
+  describe("calendar addresses", () => {
+    const sk = newSecretKey();
+    const wholeDay = makeCalendarEvent("c1", "fest:day1", "Campus festival", NOW);
+    const timed: Event = {
+      ...makeCalendarEvent("c2", "talk", "Evening talk", NOW),
+      kind: 31923,
+      tags: [
+        ["d", "talk"],
+        ["title", "Evening talk"],
+        ["start", String(NOW)],
+      ],
+    };
+    const standard = `31922:${wholeDay.pubkey}:fest:day1`;
+    const old = `${wholeDay.pubkey}:31922:fest:day1`;
+    const savedList = (...addresses: string[]) =>
+      finalizeEvent(
+        {
+          kind: BOOKMARK_LIST_KIND,
+          created_at: NOW,
+          tags: addresses.map((a) => ["a", a]),
+          content: "",
+        },
+        sk,
+      );
+
+    it("puts the kind first for whole-day and timed events", () => {
+      for (const [event, address] of [
+        [wholeDay, standard],
+        [timed, `31923:${timed.pubkey}:talk`],
+      ] as const) {
+        expect(bookmarkRefForEvent(event)).toEqual({ type: "a", address });
+        expect(bookmarkRefForCalendarEvent(parseCalendarEvent(event)!)).toEqual({
+          type: "a",
+          address,
+        });
+        expect(resolveBookmarkedItems([event], savedList(address))).toEqual([event]);
+      }
+    });
+
+    it("still reads bookmarks saved with the author first", () => {
+      expect(resolveBookmarkedItems([wholeDay], savedList(old))).toEqual([wholeDay]);
+      expect(resolveBookmarkedItems([wholeDay], savedList(old, standard))).toEqual([wholeDay]);
+      expect(parseBookmarkList(savedList(old, standard)).refs).toHaveLength(1);
+    });
+
+    it("removes both forms at once and saves old ones in the standard form", () => {
+      const target = bookmarkRefForEvent(wholeDay);
+      const both = savedList(old, standard);
+      expect(buildUpdatedBookmarkListTemplate(both, target, NOW).tags).toEqual([]);
+      expect(
+        buildUpdatedBookmarkListTemplate(savedList(old), { type: "e", id: "post-1" }, NOW).tags,
+      ).toEqual([
+        ["a", standard],
+        ["e", "post-1"],
+      ]);
+    });
+
+    it("leaves addresses of other kinds as they are", () => {
+      const article = `30023:${wholeDay.pubkey}:my-article`;
+      expect(parseBookmarkList(savedList(article)).refs).toEqual([{ type: "a", address: article }]);
+    });
+
+    it("asks the relay for the event, whichever form was saved", () => {
+      for (const address of [standard, old]) {
+        const relay = connectedRelay();
+        const { unmount } = render(
+          <Feed
+            relay={relay as unknown as Relay}
+            handles={new Map()}
+            secretKey={sk}
+            currentPubkey={publicKeyOf(sk)}
+          />,
+        );
+        sendFeedEvents(relay, [makePost("recent-post", "Recent post", NOW)]);
+        sendBookmarkEvents(relay, [savedList(address)]);
+        fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+        const lookup = relay.subscriptions.find((s) =>
+          s.filters.some((f) => f["#d"]?.includes("fest:day1")),
+        )!;
+        expect(lookup.filters).toEqual([
+          { kinds: [31922], authors: [wholeDay.pubkey], "#d": ["fest:day1"] },
+        ]);
+        act(() => {
+          lookup.onevent(wholeDay);
+          lookup.oneose();
+        });
+        expect(screen.getByText("Campus festival")).toBeTruthy();
+        unmount();
+      }
+    });
   });
 
   it("shows public relay notice on Bookmarks tab", () => {

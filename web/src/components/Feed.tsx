@@ -588,7 +588,7 @@ function PostList({
     for (const entry of bookmarkRefsSignature.split("|")) {
       if (entry.startsWith("e:")) postIds.push(entry.slice(2));
       else if (entry.startsWith("a:")) {
-        const [author, kindText, ...dParts] = entry.slice(2).split(":");
+        const [kindText, author, ...dParts] = entry.slice(2).split(":");
         const kind = Number(kindText);
         const dTag = dParts.join(":");
         if (author && isCalendarKind(kind)) {
