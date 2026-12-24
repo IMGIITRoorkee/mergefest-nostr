@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { Event } from "nostr-tools";
-import { upsertFeedItem } from "./events";
+import { NOTICE_KIND, upsertFeedItem } from "./events";
 import type { RelayPool } from "./pool";
 import { parseProfile, type Profile } from "./posts";
 import { RELAY_LIST_KIND, newer, parseRelayList, planOutbox, writeRelays } from "./relayList";
@@ -95,7 +95,7 @@ export function useOutboxFeed(follows: string[], options: OutboxOptions): Outbox
       pool.subscribe(
         url,
         [
-          { kinds: [1], authors, limit: 200 },
+          { kinds: [1, NOTICE_KIND], authors, limit: 200 },
           { kinds: [0], authors },
         ],
         {
@@ -112,7 +112,7 @@ export function useOutboxFeed(follows: string[], options: OutboxOptions): Outbox
               });
               return;
             }
-            if (event.kind !== 1) return;
+            if (event.kind !== 1 && event.kind !== NOTICE_KIND) return;
             setItems((current) => upsertFeedItem(current, event));
             setSeenOn((current) => {
               const old = current[event.id] ?? [];
