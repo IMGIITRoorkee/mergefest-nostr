@@ -65,3 +65,12 @@ Retry with a fresh filename.
    SQLite recreates the WAL and shared-memory files. Check a known post and member
    before resuming sync jobs. If replacing the primary from a secondary, follow the
    [sync recovery instructions](../CONTRIBUTING.md#keeping-a-backup-relay-in-sync).
+
+## Club pages (NIP-72)
+
+Clubs, bhawans, and departments can publish a NIP-72 community definition (`kind 34550`) listing their moderators (`["p", "<pubkey>", "", "moderator"]`). Any member can submit posts (`kind 1111`) referencing the community, and listed moderators approve them with `kind 4550`.
+
+- On live client writes, the relay enforces role checks for `kind 34550` and verifies that `kind 4550` approvals come from a currently listed moderator and reference a `kind 1111` post belonging to the same club.
+- Out-of-order backup uploads skip stateful cross-event lookups, and the web app always re-checks approvals against the club's latest `kind 34550`.
+- Hiding a `kind 1111` post (`ID_MODERATED_KINDS`) also suppresses any `kind 4550` approvals referencing it in both queries and live broadcasts.
+- Because Chaupal allows public reads without NIP-42 client auth, the web app filters pending posts on read; third-party Nostr clients querying the relay directly can still see unapproved `kind 1111` events.

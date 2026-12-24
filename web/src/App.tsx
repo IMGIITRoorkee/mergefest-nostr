@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "r
 import { useFollowList } from "./lib/followList";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
+import { Clubs } from "./components/Clubs";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
@@ -107,7 +108,7 @@ export default function App() {
     setHash("");
   }
   const [pool] = useState(() => new RelayPool());
-  const [view, setView] = useState<"campus" | "following" | "relays">("campus");
+  const [view, setView] = useState<"campus" | "following" | "clubs" | "relays">("campus");
 
   // The pool shares our relay's connection instead of opening a second one.
   useEffect(() => pool.setMain(OUR_URL, relay), [pool, relay]);
@@ -300,17 +301,19 @@ export default function App() {
                             />
                           ) : (
                             <>
-                              <Composer
-                                key={editingEvent ? editingEvent.id : "new"}
-                                relay={relay}
-                                secretKey={secretKey}
-                                connected={canPost}
-                                publishPost={publishPost}
-                                canCreateEvents={allowEvents}
-                                isClub={myRole === "club"}
-                                editingEvent={editingEvent}
-                                onCancelEdit={() => setEditingEvent(null)}
-                              />
+                              {view !== "clubs" && (
+                                <Composer
+                                  key={editingEvent ? editingEvent.id : "new"}
+                                  relay={relay}
+                                  secretKey={secretKey}
+                                  connected={canPost}
+                                  publishPost={publishPost}
+                                  canCreateEvents={allowEvents}
+                                  isClub={myRole === "club"}
+                                  editingEvent={editingEvent}
+                                  onCancelEdit={() => setEditingEvent(null)}
+                                />
+                              )}
                               <nav className="feed-tabs" aria-label="Feeds">
                                 <button
                                   type="button"
@@ -328,11 +331,28 @@ export default function App() {
                                 >
                                   Following
                                 </button>
+                                <button
+                                  type="button"
+                                  className={view === "clubs" ? "tab active" : "tab"}
+                                  aria-pressed={view === "clubs"}
+                                  onClick={() => setView("clubs")}
+                                >
+                                  Clubs
+                                </button>
                               </nav>
                               {view === "campus" && (
                                 <PendingPosts posts={pending} handles={handles} onRetry={retry} />
                               )}
-                              {view === "following" ? (
+                              {view === "clubs" ? (
+                                <Clubs
+                                  relay={relay}
+                                  handles={handles}
+                                  secretKey={secretKey}
+                                  pubkey={pubkey}
+                                  connected={status === "connected"}
+                                  canCreateCommunity={allowEvents}
+                                />
+                              ) : view === "following" ? (
                                 <FollowingFeed
                                   pool={pool}
                                   ourUrl={OUR_URL}
@@ -373,7 +393,37 @@ export default function App() {
                 ) : (
                   <>
                     <Join relay={relay} onReady={rememberKey} />
-                    {relay && <Feed relay={relay} handles={handles} />}
+                    {relay && (
+                      <>
+                        <nav className="feed-tabs" aria-label="Feeds">
+                          <button
+                            type="button"
+                            className={view !== "clubs" ? "tab active" : "tab"}
+                            aria-pressed={view !== "clubs"}
+                            onClick={() => setView("campus")}
+                          >
+                            Campus
+                          </button>
+                          <button
+                            type="button"
+                            className={view === "clubs" ? "tab active" : "tab"}
+                            aria-pressed={view === "clubs"}
+                            onClick={() => setView("clubs")}
+                          >
+                            Clubs
+                          </button>
+                        </nav>
+                        {view === "clubs" ? (
+                          <Clubs
+                            relay={relay}
+                            handles={handles}
+                            connected={status === "connected"}
+                          />
+                        ) : (
+                          <Feed relay={relay} handles={handles} />
+                        )}
+                      </>
+                    )}
                   </>
                 )}
               </div>
