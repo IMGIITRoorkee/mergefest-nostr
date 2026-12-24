@@ -52,6 +52,8 @@ class Settings:
     admins: frozenset[str] = frozenset()
     sync_pubkey: str = ""
     metrics_token: str = field(default="", repr=False)
+    vapid_keys: str = field(default="", repr=False)
+    vapid_contact: str = ""
 
     # Sign-in with the institute's account (OAuth2 with PKCE). Used only when open_join is off.
     # All of these must be set for it to work; see CONTRIBUTING.md.
@@ -85,6 +87,8 @@ class Settings:
     def from_env(cls) -> "Settings":
         return cls(
             metrics_token=os.getenv("CHAUPAL_METRICS_TOKEN", "").strip(),
+            vapid_keys=os.getenv("CHAUPAL_VAPID_KEYS", "").strip(),
+            vapid_contact=os.getenv("CHAUPAL_VAPID_CONTACT", "").strip(),
             sync_pubkey=os.getenv("CHAUPAL_SYNC_PUBKEY", "").strip().lower(),
             admins=frozenset(
                 key.strip().lower()

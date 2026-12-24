@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useFollowList } from "./lib/followList";
 import type { Event } from "nostr-tools";
+import { Alerts, Notice } from "./components/Alerts";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
@@ -183,6 +184,19 @@ export default function App() {
     setEditingProfile(false);
   }
 
+  if (new URLSearchParams(location.search).get("notice")) {
+    return (
+      <main className="app">
+        <header className="topbar">
+          <h1>Chaupal</h1>
+          <a href="/">Back to feed</a>
+        </header>
+        <Notice />
+        <Alerts handles={handles} roles={roles} />
+      </main>
+    );
+  }
+
   const backUrl = new URL(window.location.href);
   backUrl.searchParams.delete("post");
   const backHref = window.history.state?.chaupalFeed ?? backUrl.href;
@@ -267,6 +281,7 @@ export default function App() {
             )}
             {visitedFeed && (
               <div hidden={postCode !== null}>
+                <Alerts handles={handles} roles={roles} />
                 {secretKey && pubkey ? (
                   showKey ? (
                     <YourKey

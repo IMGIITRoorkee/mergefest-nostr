@@ -26,8 +26,12 @@ function load(network: (url: string) => Promise<Response>) {
     clients: { claim: () => {} },
   };
   const caches = { open: async () => cache, keys: async () => [], delete: async () => true };
-  new Function("self", "caches", "fetch", source)(self, caches, (r: { url: string } | string) =>
-    network(typeof r === "string" ? r : r.url),
+  const importScripts = vi.fn();
+  new Function("self", "caches", "fetch", "importScripts", source)(
+    self,
+    caches,
+    (r: { url: string } | string) => network(typeof r === "string" ? r : r.url),
+    importScripts,
   );
 
   async function open(path: string, mode = "navigate") {
@@ -41,7 +45,7 @@ function load(network: (url: string) => Promise<Response>) {
     await new Promise((resolve) => setTimeout(resolve, 0)); // let the cache write finish
     return result;
   }
-  return { open, cache, stored };
+  return { open, cache, stored, importScripts };
 }
 
 const page = () => new Response("<!doctype html>app", { headers: { "content-type": "text/html" } });
@@ -60,6 +64,7 @@ describe("service worker", () => {
 
   it("saves the app page and serves it offline", async () => {
     const sw = load(network);
+    expect(sw.importScripts).toHaveBeenCalledWith("/push-sw.js");
     await sw.open("/");
     online = false;
     expect(await (await sw.open("/#v1.abc"))!.text()).toBe("<!doctype html>app");
