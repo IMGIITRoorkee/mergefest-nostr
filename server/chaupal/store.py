@@ -457,7 +457,9 @@ class Store:
         # Narrow the scan before decoding. Poll.choices checks the actual e tag.
         rows = self.db.execute(
             "SELECT raw FROM events WHERE kind = ? AND instr(raw, ?) > 0 "
-            "AND id NOT IN (SELECT id FROM hidden_posts) ORDER BY created_at DESC, id ASC",
+            "AND id NOT IN (SELECT id FROM hidden_posts) "
+            "AND pubkey NOT IN (SELECT pubkey FROM banned_keys) "
+            "ORDER BY created_at DESC, id ASC",
             (VOTE, poll_id),
         )
         for row in rows:

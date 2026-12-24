@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from chaupal.events import sign_event
+from chaupal.events import public_key, sign_event
 
 START = int(time.time()) - 60
 END = START + 3600
@@ -115,3 +115,36 @@ def test_hidden_poll_refuses_votes_until_restored(client, store, member_key):
         assert store.set_hidden(p["id"], False)
         publish(ws, v)
     assert client.get(url).json()["counts"]["b"] == 1
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_votes_from_banned_keys_do_not_count(
+    client, store, member_key, new_key, monkeypatch, closed
+):
+    p = poll(member_key)
+    store.add_event(p)
+    store.add_event(vote(member_key, p, "a"))
+    banned, removed = new_key(), new_key()
+    for handle, key in (("banned", banned), ("removed", removed)):
+        store.add_member(public_key(key), handle)
+        store.add_event(vote(key, p, "b"))
+    if closed:
+        monkeypatch.setattr(time, "time", lambda: END + 1)
+
+    def results():
+        params = {"pubkey": public_key(banned)}
+        return client.get(f"/api/polls/{p['id']}/results", params=params).json()
+
+    everyone = {"counts": {"a": 1, "b": 2}, "voters": 3, "selected": ["b"]}
+    assert results() == everyone
+
+    # Leaving is not a ban, so the vote of a removed member still counts.
+    store.remove_member("removed")
+    assert results() == everyone
+
+    store.ban_member("banned")
+    assert results() == {"counts": {"a": 1, "b": 1}, "voters": 2, "selected": []}
+
+    # The vote was kept, so it counts again after an unban.
+    store.unban_handle("banned")
+    assert results() == everyone
