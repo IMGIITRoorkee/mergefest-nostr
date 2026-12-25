@@ -58,3 +58,22 @@ it("keeps the posts and the draft through a drop, then adds what was missed", as
   expect(screen.getByLabelText("New post")).toHaveValue("My draft");
   expect(screen.getByRole("button", { name: "Post" })).toBeEnabled();
 });
+
+it("opens the notice check when the page is opened from a printed code", async () => {
+  const { finalizeEvent, generateSecretKey } = await import("nostr-tools");
+  const { noticeLink } = await import("../src/lib/noticeCode");
+  vi.useRealTimers();
+  const notice = finalizeEvent(
+    { kind: 1, created_at: 1765000000, tags: [], content: "Mid-sem on Monday" },
+    generateSecretKey(),
+  );
+  const link = await noticeLink(notice, window.location.origin);
+  window.history.replaceState(null, "", new URL(link.url).hash);
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: /Can't tell/ })).toBeInTheDocument();
+  expect(screen.getByText("Mid-sem on Monday")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Chaupal" }));
+  expect(window.location.hash).toBe("");
+  expect(screen.queryByText("Mid-sem on Monday")).not.toBeInTheDocument();
+});

@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { Relay } from "nostr-tools";
 import App from "../src/App";
+import { Registration } from "../src/components/Registration";
 import { checkClock, clockWarning, nowSeconds, offsetFromDate } from "../src/lib/clock";
-import { newSecretKey, saveSecretKey } from "../src/lib/keys";
+import { publishFollowUpdate } from "../src/lib/followList";
+import { newSecretKey, publicKeyOf, saveSecretKey } from "../src/lib/keys";
+import { noticeTemplate } from "../src/lib/notices";
+import { RelayPool } from "../src/lib/pool";
 import { FakeRelay } from "./fakeRelay";
 
 vi.mock("nostr-tools", async (importOriginal) => ({
@@ -111,6 +116,50 @@ describe("signed out", () => {
     render(<App />);
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(await pressJoin()).toBe(0);
+  });
+});
+
+describe("other things we sign, with the computer's clock 20 minutes fast", () => {
+  beforeEach(async () => {
+    vi.useFakeTimers({ now: RELAY_TIME + 20 * MINUTE });
+    await checkClock("ws://localhost:8000");
+  });
+
+  it("dates the request to sign up for a workshop by the relay's clock", async () => {
+    const fetched = vi.mocked(fetch);
+    render(<Registration secret={newSecretKey()} workshop="31923:club:lab" capacity="1" />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const call = fetched.mock.calls.find(([url]) => String(url).endsWith("/api/registrations"));
+    const token = new Headers(call?.[1]?.headers).get("Authorization")!.replace("Nostr ", "");
+    expect(JSON.parse(atob(token)).created_at).toBe(RELAY_TIME / 1000);
+  });
+
+  it("dates the follow list by the relay's clock", async () => {
+    const url = "ws://localhost:8000/";
+    const secretKey = newSecretKey();
+    const relay = new FakeRelay(url);
+    relay.connected = true;
+    const pool = new RelayPool();
+    pool.setMain(url, relay as unknown as Relay);
+    const update = publishFollowUpdate({
+      pool,
+      readUrls: [url],
+      writeUrls: [url],
+      pubkey: publicKeyOf(secretKey),
+      secretKey,
+      localEvent: null,
+      targetPubkey: "a".repeat(64),
+      follow: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    relay.subscriptions[0].oneose();
+    expect((await update).created_at).toBe(RELAY_TIME / 1000);
+  });
+
+  it("dates a long notice by the relay's clock", () => {
+    const notice = noticeTemplate({ title: "Fees", summary: "", content: "Due Friday" }, "fees");
+    expect(notice.created_at).toBe(RELAY_TIME / 1000);
+    expect(notice.tags).toContainEqual(["published_at", String(RELAY_TIME / 1000)]);
   });
 });
 
