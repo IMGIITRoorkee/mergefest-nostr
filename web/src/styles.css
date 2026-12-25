@@ -104,6 +104,8 @@ body {
 
 .me {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 12px;
   align-items: center;
   font-size: 0.9rem;
@@ -188,6 +190,81 @@ label textarea {
 }
 
 .composer-tabs,
+.notice-form .composer-footer {
+  flex-wrap: wrap;
+}
+
+.notice-actions {
+  display: flex;
+  gap: 14px;
+}
+
+.notice-actions [aria-pressed="true"] {
+  font-weight: 700;
+  box-shadow: 0 2px var(--accent);
+  border-radius: 0;
+}
+
+.notice-form .composer-footer small {
+  margin-right: auto;
+}
+
+.long-notice,
+.notice-preview {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.long-notice > h2,
+.notice-preview > h2 {
+  margin: 8px 0 4px;
+  font-size: 1.2rem;
+}
+
+.long-notice > p,
+.notice-preview > p {
+  margin: 0 0 6px;
+  color: var(--muted);
+}
+
+.notice-excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.notice-markdown {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+}
+
+.notice-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.1rem;
+  margin: 14px 0 6px;
+}
+
+.notice-markdown :is(p, ul, ol) {
+  margin: 6px 0;
+}
+
+.notice-markdown a {
+  color: var(--accent);
+}
+
+.notice-markdown pre {
+  background: var(--bg);
+  padding: 10px;
+  overflow-x: auto;
+}
+
+.notice-markdown blockquote {
+  margin: 8px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent);
+}
+
+.composer-tabs,
 .event-kind-toggle {
   display: inline-flex;
   gap: 6px;
@@ -230,6 +307,27 @@ button.tab.active {
   color: var(--muted);
 }
 
+.remove-after {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.remove-after select,
+.remove-after input {
+  font: inherit;
+  width: auto;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+}
+
 .composer-footer {
   display: flex;
   align-items: center;
@@ -246,6 +344,23 @@ button.tab.active {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
+  /* The feed keeps your place itself when posts are added above, in every browser. */
+  overflow-anchor: none;
+}
+
+/* Stays at the top of the screen while you scroll through the feed, but takes up no room. */
+.new-posts {
+  position: sticky;
+  top: 12px;
+  z-index: 1;
+  height: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.new-posts button {
+  height: fit-content;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
 }
 
 .load-older {
@@ -298,15 +413,45 @@ button.tab.active {
 }
 
 .post-handle,
-.post-time {
+.post-time,
+.post-expiry {
   color: var(--muted);
   font-size: 0.9rem;
+}
+
+.post-expiry::before {
+  content: "· ";
+}
+
+.expired-post {
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.expired-post p {
+  margin: 0;
+  font-style: italic;
 }
 
 .tick {
   color: var(--tick);
   margin-left: 4px;
   font-weight: 700;
+}
+
+a.post-permalink {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.post-permalink:hover,
+a.post-permalink:focus-visible {
+  text-decoration: underline;
+}
+
+.copy-link-fallback {
+  font-size: 0.9rem;
 }
 
 .post-content {
@@ -327,7 +472,7 @@ button.like-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 12px;
+  padding: 4px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--card);
@@ -370,6 +515,76 @@ button.like-button.liked:disabled {
   color: var(--accent);
   text-transform: uppercase;
   letter-spacing: 0.03em;
+}
+
+.event-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.event-card-ended {
+  background: var(--card);
+  border-style: dashed;
+}
+
+.event-card-ended .event-title,
+.event-card-ended .event-meta dd,
+.event-card-ended .post-content {
+  opacity: 0.72;
+}
+
+.event-status {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.event-status-ended {
+  background: #e8e5df;
+  color: #4a4e54;
+}
+
+.event-status-happening-now {
+  background: #dff3e8;
+  color: #115e37;
+}
+
+.event-status-today {
+  background: #fbeae3;
+  color: #8f3b19;
+}
+
+.event-status-tomorrow {
+  background: #e6eef9;
+  color: #1d4b8f;
+}
+
+@media (prefers-color-scheme: dark) {
+  .event-status-ended {
+    background: #32302d;
+    color: #d5d7dc;
+  }
+
+  .event-status-happening-now {
+    background: #183828;
+    color: #8ce9b5;
+  }
+
+  .event-status-today {
+    background: #3d2419;
+    color: #ffb08e;
+  }
+
+  .event-status-tomorrow {
+    background: #1b2d47;
+    color: #a3cbff;
+  }
 }
 
 .event-title {
@@ -420,7 +635,8 @@ button.event-btn.secondary {
   color: var(--muted);
 }
 
-.hashtag {
+.hashtag,
+.clickableLink {
   color: var(--accent);
   text-underline-offset: 0.15em;
 }
@@ -521,6 +737,17 @@ button.event-btn.secondary {
   font-size: 0.9rem;
 }
 
+.report-actions label {
+  flex-basis: 100%;
+}
+
+.report-actions input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.report-actions input,
 .report-actions select {
   font: inherit;
   padding: 8px;
@@ -538,6 +765,541 @@ button.link.report {
   color: var(--muted);
   font-size: 0.85rem;
   padding: 6px 0;
+}
+
+.trending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 0.92rem;
+}
+
+.trending-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.feedback :is(fieldset, details, section) {
+  padding: 16px;
+  margin: 16px 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.feedback :is(input, textarea, button, code) {
+  display: block;
+  margin: 8px 0;
+  max-width: 100%;
+}
+.feedback :is(input, textarea) {
+  width: 100%;
+  padding: 8px;
+}
+.feedback [role="status"] {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  padding: 10px;
+  border-left: 3px solid var(--accent);
+}
+
+.feed-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.relay-status {
+  /* Its own line under the like and reply buttons. */
+  flex-basis: 100%;
+  order: 10;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.relay-status summary {
+  cursor: pointer;
+}
+
+.relay-status ul,
+.relay-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.relay-status li {
+  overflow-wrap: anywhere;
+}
+
+.relay-accepted span {
+  color: var(--tick);
+}
+
+.relay-refused span,
+.relay-offline span,
+.relay-timeout span {
+  color: var(--error);
+}
+
+.relay-settings h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.relay-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.relay-list code {
+  overflow-wrap: anywhere;
+}
+
+.relay-controls {
+  display: inline-flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.relay-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.relay-add input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+}
+
+.feed-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+button.bookmark-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+button.bookmark-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.bookmark-button.bookmarked {
+  border-color: var(--accent);
+  background: rgba(181, 83, 42, 0.12);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.bookmark-icon {
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.post-via {
+  order: 9;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.relay-ask {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+}
+
+.relay-ask p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.relay-ask-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.your-key {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.key-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.key-header h2,
+.key-section h3 {
+  margin: 0;
+}
+
+.key-section {
+  padding-top: 16px;
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.key-section p {
+  margin: 4px 0 10px;
+}
+
+.key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.key-value {
+  flex: 1 1 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.key-success {
+  color: var(--tick);
+}
+
+.key-warning {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--error);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.key-warning p {
+  margin: 0 0 10px;
+}
+
+.key-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.pending-posts {
+  margin-bottom: 12px;
+  border-style: dashed;
+}
+
+.pending-title {
+  margin: 0;
+  padding: 10px 16px 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+button.secondary-btn {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.poll-fields {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.poll-fields legend {
+  padding: 0;
+  font-weight: 600;
+}
+.poll-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+}
+.poll-row input {
+  min-width: 0;
+}
+.poll-row input:is([type="radio"], [type="checkbox"]) {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.poll-card {
+  font-size: 0.92rem;
+}
+.poll-choice {
+  position: relative;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+label.poll-choice {
+  cursor: pointer;
+}
+.poll-choice:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.poll-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+  opacity: 0.14;
+  pointer-events: none;
+}
+.poll-label {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.poll-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: normal;
+}
+
+.follow-button {
+  margin-left: auto;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.6rem;
+}
+
+.follow-button.following {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+/* Checking a scanned notice. Each result has its own colour, icon and heading, so they
+   never look alike, and "can't tell" never uses the green tick. */
+.verify {
+  margin-top: 16px;
+}
+
+.verdict {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 2px solid;
+}
+
+.verdict h2 {
+  margin: 0 0 4px;
+  font-size: 1.5rem;
+}
+
+.verdict p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.verdict-good {
+  border-color: #1a7f4b;
+  background: #e6f4ec;
+  color: #0f4d2d;
+}
+
+.verdict-bad {
+  border-color: #b42318;
+  background: #fdecea;
+  color: #7a1810;
+}
+
+.verdict-warn {
+  border-color: #b26b00;
+  background: #fff4dc;
+  color: #5c3900;
+}
+
+.verdict-unknown {
+  border-color: #6b6f76;
+  border-style: dashed;
+  background: #eeeef0;
+  color: #2b2e33;
+}
+
+.verify-signed {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.verify-compare {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.verify-text {
+  margin: 0;
+  font-size: 1.2rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.verify-meta,
+.verify-notes {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.verify-code,
+.print-code span {
+  font-family: ui-monospace, monospace;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+/* The print preview, drawn over the app. */
+.print-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow: auto;
+  padding: 16px;
+  background: rgba(20, 20, 20, 0.96);
+}
+
+.print-toolbar {
+  max-width: 640px;
+  margin: 0 auto 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.print-toolbar button.link {
+  color: #fff;
+}
+
+.print-warning {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff4dc;
+  color: #5c3900;
+}
+
+.print-sheet {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 32px;
+  background: #fff;
+  color: #000;
+  font-family: system-ui, sans-serif;
+}
+
+.print-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 2px solid #000;
+  padding-bottom: 8px;
+}
+
+.print-name {
+  display: block;
+  font-size: 1.3rem;
+}
+
+.print-content {
+  font-size: 1.25rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 24px 0;
+}
+
+.print-footer {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  border-top: 1px solid #000;
+  padding-top: 16px;
+}
+
+/* Always 8 cm wide when printed, whatever the QR version: tested to scan from a board. */
+.print-qr {
+  flex: none;
+  width: 8cm;
+  max-width: 50%;
+  height: auto;
+}
+
+.print-how p {
+  margin: 0 0 6px;
+}
+
+@media print {
+  :root:has(body.printing-notice) {
+    background: #fff;
+  }
+
+  body.printing-notice #root {
+    display: none;
+  }
+
+  .print-overlay {
+    position: static;
+    padding: 0;
+    background: none;
+    overflow: visible;
+  }
+
+  .print-toolbar {
+    display: none;
+  }
+
+  .print-sheet {
+    max-width: none;
+    padding: 0;
+  }
+
+  .print-qr {
+    max-width: none;
+  }
+
+  .print-footer {
+    break-inside: avoid;
+  }
 }
 
 .mention-input {
@@ -574,9 +1336,4 @@ button.link.report {
   color: var(--muted);
   font-weight: normal;
   text-decoration-style: dotted;
-}
-.feed-tabs {
-  display: flex;
-  gap: 8px;
-  margin-block: 16px;
 }

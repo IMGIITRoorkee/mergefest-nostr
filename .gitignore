@@ -12,8 +12,8 @@ build/
 # The relay's database. Run `python -m chaupal.seed` to make your own.
 *.db
 *.db-journal
-*.db-shm
 *.db-wal
+*.db-shm
 
 # Node
 node_modules/
@@ -32,3 +32,5 @@ npm-debug.log*
 *.swp
 .DS_Store
 Thumbs.db
+
+/web/public/proofs/

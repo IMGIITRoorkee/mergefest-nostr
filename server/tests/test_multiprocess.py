@@ -57,7 +57,13 @@ class Relays:
         process = subprocess.Popen(
             command,
             cwd=SERVER,
-            env={**os.environ, "CHAUPAL_DB": self.db, "CHAUPAL_ADMINS": public_key(self.admin)},
+            env={
+                **os.environ,
+                "CHAUPAL_DB": self.db,
+                "CHAUPAL_ADMINS": public_key(self.admin),
+                # These tests post bursts on purpose; the rate limit has its own tests.
+                "CHAUPAL_MAX_EVENTS_PER_MINUTE": "1000000",
+            },
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -320,3 +326,16 @@ def test_many_processes_can_start_together_on_a_new_database(relays):
         relays.wait_ready(port)
         assert process.poll() is None
     assert Store(relays.db).db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_count_on_another_process_sees_committed_events(relays, member):
+    a, _ = relays.start()
+    b, _ = relays.start()
+    relays.wait_ready(a)
+    relays.wait_ready(b)
+    poster, reader = relays.connect(a), relays.connect(b)
+    send(reader, "COUNT", "q", {"#t": ["quiz"]})
+    assert receive(reader) == ["COUNT", "q", {"count": 0}]
+    assert publish(poster, sign_event(member, 1, "quiz", [["t", "quiz"]]))
+    send(reader, "COUNT", "q", {"#t": ["quiz"]}, {"kinds": [1]})
+    assert receive(reader) == ["COUNT", "q", {"count": 1}]

@@ -10,6 +10,7 @@ If the signature checks out, the request really comes from that key.
 
 import base64
 import binascii
+import hashlib
 import json
 import time
 from urllib.parse import urlparse
@@ -22,7 +23,7 @@ MAX_AGE_SECONDS = 60
 
 
 def pubkey_from_header(
-    header: str | None, url: str, method: str, *, exact_url: bool = False
+    header: str | None, url: str, method: str, *, exact_url: bool = False, body: bytes | None = None
 ) -> tuple[str | None, str]:
     """Return (pubkey, "") if the header proves a key, or (None, reason) if it doesn't."""
     if not header or not header.startswith("Nostr "):
@@ -31,6 +32,8 @@ def pubkey_from_header(
         event = json.loads(base64.b64decode(header[len("Nostr ") :], validate=True))
     except (binascii.Error, ValueError):
         return None, "the Authorization header is not base64 JSON"
+    except RecursionError:
+        return None, "the Authorization header is nested too deeply"
 
     problem = check_event(event)
     if problem:
@@ -53,4 +56,6 @@ def pubkey_from_header(
         return None, "the signed event is for a different URL"
     if tags.get("method", "").upper() != method.upper():
         return None, "the signed event is for a different method"
+    if body is not None and tags.get("payload") != hashlib.sha256(body).hexdigest():
+        return None, "the signed event is for a different body"
     return event["pubkey"], ""

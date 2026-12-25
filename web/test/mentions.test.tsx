@@ -243,11 +243,14 @@ describe("Mentions feed", () => {
       original.onevent(note("unrelated"));
       original.oneose();
     });
-    fireEvent.click(screen.getByRole("button", { name: "Mentions" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Mentions" }));
     expect(original.closed).toBe(true);
     expect(screen.queryByText("unrelated")).not.toBeInTheDocument();
     const sub = relay.subscriptions.find((s) => !s.closed && s.filters[0]["#p"])!;
-    expect(sub.filters).toEqual([{ kinds: [1], limit: 200, "#p": [club] }, { kinds: [0] }]);
+    expect(sub.filters).toEqual([
+      { kinds: [1], limit: 200, "#p": [club] },
+      { kinds: [0], limit: 0 },
+    ]);
     act(() => sub.oneose());
     expect(screen.getByText("No mentions yet.")).toBeInTheDocument();
     act(() => sub.onevent(note("live mention", [["p", club]], 200)));
@@ -344,4 +347,15 @@ it("loads 1,000 members in bounded shared batches and finds a name in the last b
   expect(relay.subscriptions.every((sub) => !sub.closed)).toBe(true);
   second.unmount();
   expect(relay.subscriptions.every((sub) => sub.closed)).toBe(true);
+});
+
+it("renders a web link, mention and hashtag together without parsing inside the URL", () => {
+  const url = "https://example.org/@quizclub#schedule";
+  render(<Post event={note(`Visit ${url}, thanks ${code}! #Quiz`)} handles={handles} />);
+  expect(screen.getByRole("link", { name: url })).toHaveAttribute("href", url);
+  expect(screen.getByRole("link", { name: url })).toHaveAttribute("rel", "noopener noreferrer");
+  expect(screen.getByRole("link", { name: "@quizclub" })).toHaveAttribute("href", code);
+  expect(screen.getByRole("link", { name: "#Quiz" })).toHaveAttribute("href", "?tag=quiz");
+  expect(screen.queryByRole("link", { name: "#schedule" })).not.toBeInTheDocument();
+  expect(document.querySelector("a a")).toBeNull();
 });
