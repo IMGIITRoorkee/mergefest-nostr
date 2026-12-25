@@ -35,7 +35,7 @@ def _public_url() -> str | None:
     except ValueError:
         valid = False
     if not valid or any(char.isspace() for char in value) or parsed.fragment:
-        raise SystemExit("CHAUPAL_PUBLIC_URL must be a ws:// or wss:// URL")
+        raise SystemExit(f'CHAUPAL_PUBLIC_URL must be a ws:// or wss:// URL, not "{value}"')
     return value
 
 

@@ -53,5 +53,8 @@ def test_public_url_setting(monkeypatch):
 @pytest.mark.parametrize("bad_value", ["https://relay.example.org", "ws://", "wss://host:bad"])
 def test_bad_public_url_setting(monkeypatch, bad_value):
     monkeypatch.setenv("CHAUPAL_PUBLIC_URL", bad_value)
-    with pytest.raises(SystemExit, match="CHAUPAL_PUBLIC_URL must be a ws:// or wss:// URL"):
+    with pytest.raises(SystemExit) as exc_info:
         Settings.from_env()
+    assert str(exc_info.value) == (
+        f'CHAUPAL_PUBLIC_URL must be a ws:// or wss:// URL, not "{bad_value}"'
+    )
