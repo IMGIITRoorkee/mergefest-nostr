@@ -102,7 +102,7 @@ To use more than one CPU core, run several relay processes on the same database:
 uvicorn chaupal.app:create_app --factory --workers 4
 ```
 
-They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
+They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time, also to [upgrade to a newer version](server/README.md#upgrade-a-running-relay). `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
 
 From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
 

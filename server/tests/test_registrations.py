@@ -63,7 +63,11 @@ def test_legacy_workshop_queue_survives_feedback_setup(settings, new_key):
         for key, name in [(first, "tara"), (second, "mira")]:
             store.add_member(public_key(key), name)
             registration(store, public_key(key), address, "join", 0)
-        store.db.execute("ALTER TABLE workshop_registrations RENAME TO registrations")
+        # As those builds left it, before there was one list of migrations.
+        store.db.executescript(
+            "DROP TABLE registrations; DROP TABLE migrations; PRAGMA user_version = 4;"
+            "ALTER TABLE workshop_registrations RENAME TO registrations"
+        )
 
     with closing(create_app(settings).state.store) as store:
         assert registration(store, public_key(first), address)["seated"]

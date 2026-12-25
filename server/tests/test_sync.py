@@ -384,3 +384,14 @@ def test_snapshot_rollback_and_reset_primary(store, backup, member_key):
 def test_rejects_cleartext_remote(backup, peer):
     with pytest.raises(ValueError, match="wss"):
         Sync(backup, Settings(), peer).run("ws://relay.example")
+
+
+def test_a_newer_primary_can_send_fields_this_backup_does_not_know(store, backup, member_key):
+    store.ban_key("c" * 64)
+    snapshot = store.backup_snapshot(primary=True)
+    snapshot["pinned"] = ["a" * 64]
+    for row in [*snapshot["members"], *snapshot["bans"]]:
+        row["note"] = "added later"
+    backup.apply_directory(snapshot)
+    assert backup.members() == store.members()
+    assert backup.banned() == store.banned()

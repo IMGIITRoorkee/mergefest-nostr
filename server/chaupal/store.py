@@ -15,9 +15,9 @@ from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
 from pathlib import Path
 
-from . import registrations
-from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
-from .filters import is_tag_letter
+from . import migrations, registrations
+from .events import HEX_64, expires_at, is_int, is_text, replacement_key
+from .filters import indexed_tags
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
 from .signin import SIGN_IN_SECONDS
@@ -37,99 +37,6 @@ _HIDDEN_SLOT = (
 ROLES = ("student", "club", "bhawan", "department")
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
 HANDLE = re.compile(r"^[a-z0-9._-]{3,30}$")
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS events (
-    id TEXT PRIMARY KEY,
-    pubkey TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    kind INTEGER NOT NULL,
-    raw TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS events_created_at ON events (created_at);
-CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
-CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
-
-CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
--- Reasons stay on this server, outside public events and peer snapshots.
-CREATE TABLE IF NOT EXISTS hide_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
-
--- Hidden replaceable events, by the author's slot, so a new version stays hidden.
-CREATE TABLE IF NOT EXISTS hidden_slots (
-    pubkey TEXT NOT NULL,
-    kind INTEGER NOT NULL,
-    key TEXT NOT NULL,
-    PRIMARY KEY (pubkey, kind, key)
-);
-
-CREATE TABLE IF NOT EXISTS members (
-    pubkey TEXT PRIMARY KEY,
-    handle TEXT NOT NULL UNIQUE,
-    role TEXT NOT NULL,
-    joined_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS reserved_handles (
-    handle TEXT PRIMARY KEY NOT NULL
-);
-
--- Each row is either a new event to send to subscribers, or a new visibility version after
--- a post was hidden or unhidden. Rows are deleted after a few minutes.
-CREATE TABLE IF NOT EXISTS feed (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    added_at REAL NOT NULL,
-    event TEXT,
-    visibility TEXT
-);
-
--- When each key last posted, for the rate limit. Every process counts from here, so a key
--- gets the same limit whichever process it posts through. Rows older than a minute go.
-CREATE TABLE IF NOT EXISTS recent_posts (
-    pubkey TEXT NOT NULL,
-    posted_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS recent_posts_pubkey ON recent_posts (pubkey, posted_at);
-CREATE INDEX IF NOT EXISTS recent_posts_posted_at ON recent_posts (posted_at);
-
--- Small values every process shares: the visibility version, and the last feed row deleted.
-CREATE TABLE IF NOT EXISTS relay_state (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
--- Institute sign-in. An institute account id is stored as an HMAC (see signin.py), never as it
--- came from the provider, and each account links to one key, and each key to one account.
-CREATE TABLE IF NOT EXISTS linked_accounts (
-    account TEXT PRIMARY KEY,
-    pubkey TEXT NOT NULL UNIQUE,
-    linked_at INTEGER NOT NULL
-);
-
--- A sign-in that has started: its state, and the PKCE verifier that goes with it.
-CREATE TABLE IF NOT EXISTS pending_sign_ins (
-    state TEXT PRIMARY KEY,
-    verifier TEXT NOT NULL,
-    -- Hash of the login cookie set in the same browser that started the sign-in.
-    binding TEXT NOT NULL,
-    created_at REAL NOT NULL
-);
-
--- A finished sign-in waiting for its join. Only the hash of the cookie value is kept.
-CREATE TABLE IF NOT EXISTS sign_ins (
-    token_hash TEXT PRIMARY KEY,
-    account TEXT NOT NULL,
-    created_at REAL NOT NULL
-);
-
--- Banned keys: they can't join or post. Their old posts stay until someone hides them.
-CREATE TABLE IF NOT EXISTS banned_keys (
-    pubkey TEXT PRIMARY KEY,
-    handle TEXT NOT NULL,
-    -- The role the key had, so unbanning can say what to restore. Blank if it wasn't a member.
-    role TEXT NOT NULL DEFAULT '',
-    banned_at INTEGER NOT NULL
-);
-"""
 
 # How long to wait for another process that is writing, before giving up.
 BUSY_SECONDS = 5
@@ -172,25 +79,6 @@ def parse_address(address: str) -> tuple[int, str, str] | None:
     return kind, pubkey, d
 
 
-def _replacement_key(event: dict) -> str | None:
-    kind = event["kind"]
-    if kind in (0, 3) or 10000 <= kind < 20000:
-        return ""
-    if 30000 <= kind < 40000:
-        for tag in event["tags"]:
-            if tag and tag[0] == "d":
-                return tag[1] if len(tag) > 1 else ""
-        return ""
-    return None
-
-
-def _expires_at(event: dict) -> int | None:
-    # Keep NIP-40's first-tag and malformed-tag rules. Valid timestamps
-    # can be wider than the integers accepted by the SQLite driver.
-    expiration, _ = parse_expiration(event)
-    return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))
-
-
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
@@ -206,25 +94,17 @@ class Store:
         try:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
-            self.db.executescript(SCHEMA)
-            registrations.initialize(self.db)
-            self._index_replacements()
-            self._index_tags()
-            self._backfill_expirations()
-            self._index_trending_tags()
-            with self.db:
-                self.db.execute(
-                    "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
-                    (secrets.token_hex(16),),
-                )
+            migrations.migrate(self.db)
         except Exception:
             self.db.close()
             raise
 
     def _use_wal(self) -> None:
-        """WAL lets processes read while another one writes."""
+        """Check the version, then use WAL, which lets processes read while another one writes."""
         for attempt in range(WAL_TRIES):
             try:
+                # Before anything is written, so a database this code doesn't know stays as it is.
+                migrations.check(self.db)
                 self.db.execute("PRAGMA journal_mode=WAL")
                 return
             except sqlite3.OperationalError as error:
@@ -232,90 +112,11 @@ class Store:
                     raise
                 time.sleep(WAL_RETRY_SECONDS)
 
-    def _index_replacements(self) -> None:
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 1:
-                return
-            self.db.execute("ALTER TABLE events ADD COLUMN replacement_key TEXT")
-            self.db.execute(
-                "CREATE UNIQUE INDEX events_replacement ON events (pubkey, kind, replacement_key)"
-                " WHERE replacement_key IS NOT NULL"
-            )
-            self.db.execute("DELETE FROM events WHERE kind BETWEEN 20000 AND 29999")
-            rows = self.db.execute(
-                "SELECT raw FROM events WHERE kind IN (0, 3) OR kind BETWEEN 10000 AND 39999"
-                " ORDER BY created_at DESC, id ASC"
-            ).fetchall()
-            for row in rows:
-                event = json.loads(row["raw"])
-                cursor = self.db.execute(
-                    "UPDATE OR IGNORE events SET replacement_key = ? WHERE id = ?",
-                    (_replacement_key(event), event["id"]),
-                )
-                if not cursor.rowcount:
-                    self.db.execute("DELETE FROM events WHERE id = ?", (event["id"],))
-            self.db.execute("PRAGMA user_version = 1")
-
-    def _index_tags(self) -> None:
-        # Publish the table, its contents and the migration version atomically.
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 2:
-                return
-            self.db.execute(
-                """CREATE TABLE event_tags (
-                    event_id TEXT NOT NULL REFERENCES events(id)
-                        ON DELETE CASCADE ON UPDATE CASCADE,
-                    letter TEXT NOT NULL,
-                    value TEXT NOT NULL,
-                    tagged_at INTEGER NOT NULL,
-                    PRIMARY KEY (event_id, letter, value)
-                ) WITHOUT ROWID"""
-            )
-            for row in self.db.execute("SELECT raw FROM events WHERE kind != ?", (REPORT_KIND,)):
-                self._insert_tags(json.loads(row["raw"]))
-            self.db.execute(
-                "CREATE INDEX tags_lookup ON event_tags (letter, value, tagged_at DESC, event_id)"
-            )
-            self.db.execute("PRAGMA user_version = 2")
-
-    def _backfill_expirations(self) -> None:
-        # Parse once on upgrade or write, never once per candidate in a tag query.
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 3:
-                return
-            self.db.execute("ALTER TABLE events ADD COLUMN expires_at INTEGER")
-            rows = self.db.execute(
-                """SELECT id, raw FROM events WHERE instr(raw, '"expiration"')"""
-            )
-            for row in rows:
-                self.db.execute(
-                    "UPDATE events SET expires_at = ? WHERE id = ?",
-                    (_expires_at(json.loads(row["raw"])), row["id"]),
-                )
-            self.db.execute("PRAGMA user_version = 3")
-
-    def _index_trending_tags(self) -> None:
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 4:
-                return
-            self.db.execute(
-                "CREATE INDEX IF NOT EXISTS tags_recent"
-                " ON event_tags (letter, tagged_at DESC, value, event_id)"
-            )
-            self.db.execute("PRAGMA user_version = 4")
-
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
-            "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
-            (
-                (event["id"], tag[0], tag[1], event["created_at"])
-                for tag in event["tags"]
-                if len(tag) >= 2 and is_tag_letter(tag[0])
-            ),
+            "INSERT OR IGNORE INTO event_tags (event_id, letter, value, tagged_at)"
+            " VALUES (?, ?, ?, ?)",
+            [(event["id"], *tag, event["created_at"]) for tag in indexed_tags(event)],
         )
 
     def close(self) -> None:
@@ -337,7 +138,9 @@ class Store:
             ).fetchone()
             if count >= per_minute:
                 return False
-            self.db.execute("INSERT INTO recent_posts VALUES (?, ?)", (pubkey, now))
+            self.db.execute(
+                "INSERT INTO recent_posts (pubkey, posted_at) VALUES (?, ?)", (pubkey, now)
+            )
         return True
 
     def add_event(self, event: dict) -> bool:
@@ -352,7 +155,7 @@ class Store:
             if 20000 <= event["kind"] < 30000:
                 self._add_to_feed(event=event)
                 return True
-            key = _replacement_key(event)
+            key = replacement_key(event)
             registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
                 """
@@ -369,7 +172,7 @@ class Store:
                     **event,
                     "raw": json.dumps(event, ensure_ascii=False),
                     "key": key,
-                    "expires_at": _expires_at(event),
+                    "expires_at": expires_at(event),
                 },
             )
             if not cursor.rowcount:
@@ -417,7 +220,7 @@ class Store:
                 return
             self.db.execute("DELETE FROM feed WHERE seq <= ?", (row[0],))
             self.db.execute(
-                "INSERT INTO relay_state VALUES ('pruned', ?)"
+                "INSERT INTO relay_state (key, value) VALUES ('pruned', ?)"
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value"
                 " WHERE CAST(excluded.value AS INTEGER) > CAST(relay_state.value AS INTEGER)",
                 (str(row[0]),),
@@ -623,7 +426,7 @@ class Store:
         if primary:
             with self.db:
                 self.db.execute(
-                    "INSERT OR IGNORE INTO relay_state VALUES ('instance', ?)",
+                    "INSERT OR IGNORE INTO relay_state (key, value) VALUES ('instance', ?)",
                     (secrets.token_hex(16),),
                 )
         with self.db:
@@ -701,10 +504,14 @@ class Store:
                 raise ValueError("primary database changed, check the source before restoring")
             if not previous and not members and self.members():
                 raise ValueError("refusing to replace the roster from an empty primary")
-            self.db.execute("INSERT OR IGNORE INTO relay_state VALUES ('source', ?)", (source,))
+            self.db.execute(
+                "INSERT OR IGNORE INTO relay_state (key, value) VALUES ('source', ?)", (source,)
+            )
             self.db.execute("DELETE FROM members")
             self.db.executemany(
-                "INSERT INTO members VALUES (:pubkey, :handle, :role, :joined_at)", members
+                "INSERT INTO members (pubkey, handle, role, joined_at)"
+                " VALUES (:pubkey, :handle, :role, :joined_at)",
+                members,
             )
             registrations.release_departed(self.db)
             self.db.execute("DELETE FROM banned_keys")
@@ -714,14 +521,18 @@ class Store:
                 bans,
             )
             self.db.execute("DELETE FROM reserved_handles")
-            self.db.executemany("INSERT INTO reserved_handles VALUES (?)", [(h,) for h in reserved])
+            self.db.executemany(
+                "INSERT INTO reserved_handles (handle) VALUES (?)", [(h,) for h in reserved]
+            )
             posts_changed = set(hidden) != {
                 row[0] for row in self.db.execute("SELECT id FROM hidden_posts")
             }
             slots_changed = slots != self._hidden_slots()
             if posts_changed:
                 self.db.execute("DELETE FROM hidden_posts")
-                self.db.executemany("INSERT INTO hidden_posts VALUES (?)", [(h,) for h in hidden])
+                self.db.executemany(
+                    "INSERT INTO hidden_posts (id) VALUES (?)", [(h,) for h in hidden]
+                )
                 self.db.execute(
                     "DELETE FROM hide_reasons WHERE id NOT IN (SELECT id FROM hidden_posts)"
                 )
@@ -743,7 +554,7 @@ class Store:
             if len(times) + count > limit:
                 return False
             self.db.execute(
-                "INSERT OR REPLACE INTO relay_state VALUES ('imports', ?)",
+                "INSERT OR REPLACE INTO relay_state (key, value) VALUES ('imports', ?)",
                 (json.dumps(times + [now] * count),),
             )
             return True
@@ -788,7 +599,7 @@ class Store:
         if event["kind"] in ID_MODERATED_KINDS:
             return self.is_hidden(event["id"])
         if event["kind"] in SLOT_KINDS:
-            return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
+            return self._slot_hidden(event["pubkey"], event["kind"], replacement_key(event))
         return False
 
     def _slot_hidden(self, pubkey: str, kind: int, key: str) -> bool:
@@ -831,11 +642,12 @@ class Store:
             if row["kind"] in ID_MODERATED_KINDS:
                 if hidden:
                     inserted = self.db.execute(
-                        "INSERT OR IGNORE INTO hidden_posts VALUES (?)", (post_id,)
+                        "INSERT OR IGNORE INTO hidden_posts (id) VALUES (?)", (post_id,)
                     )
                     if inserted.rowcount and reason.strip():
                         self.db.execute(
-                            "INSERT INTO hide_reasons VALUES (?, ?)", (post_id, reason.strip())
+                            "INSERT INTO hide_reasons (id, reason) VALUES (?, ?)",
+                            (post_id, reason.strip()),
                         )
                 else:
                     self.db.execute("DELETE FROM hidden_posts WHERE id = ?", (post_id,))
@@ -843,7 +655,10 @@ class Store:
             elif row["kind"] in SLOT_KINDS:
                 slot = (row["pubkey"], row["kind"], row["replacement_key"] or "")
                 if hidden:
-                    self.db.execute("INSERT OR IGNORE INTO hidden_slots VALUES (?, ?, ?)", slot)
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO hidden_slots (pubkey, kind, key) VALUES (?, ?, ?)",
+                        slot,
+                    )
                 else:
                     self.db.execute(
                         "DELETE FROM hidden_slots WHERE pubkey = ? AND kind = ? AND key = ?", slot
@@ -872,7 +687,8 @@ class Store:
                 return False
             if hidden:
                 self.db.execute(
-                    "INSERT OR IGNORE INTO hidden_slots VALUES (?, ?, ?)", (pubkey, kind, d)
+                    "INSERT OR IGNORE INTO hidden_slots (pubkey, kind, key) VALUES (?, ?, ?)",
+                    (pubkey, kind, d),
                 )
             else:
                 self.db.execute(
@@ -968,7 +784,7 @@ class Store:
                 event = json.loads(row["raw"])
                 if event["kind"] in ID_MODERATED_KINDS:
                     return ("post", event["id"]), event
-                return ("slot", event["pubkey"], event["kind"], _replacement_key(event)), event
+                return ("slot", event["pubkey"], event["kind"], replacement_key(event)), event
         return None
 
     # ----------------------------------------------------------------- members

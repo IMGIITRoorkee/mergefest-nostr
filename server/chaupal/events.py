@@ -155,3 +155,23 @@ def sign_event(
         "content": content,
         "sig": sig,
     }
+
+
+def replacement_key(event: dict) -> str | None:
+    """What a newer version of this event replaces, with its author and kind. None if nothing."""
+    kind = event["kind"]
+    if kind in (0, 3) or 10000 <= kind < 20000:
+        return ""
+    if 30000 <= kind < 40000:
+        for tag in event["tags"]:
+            if tag and tag[0] == "d":
+                return tag[1] if len(tag) > 1 else ""
+        return ""
+    return None
+
+
+def expires_at(event: dict) -> int | None:
+    # Keep NIP-40's first-tag and malformed-tag rules. Valid timestamps
+    # can be wider than the integers accepted by the SQLite driver.
+    expiration, _ = parse_expiration(event)
+    return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))

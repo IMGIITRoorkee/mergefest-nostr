@@ -10,19 +10,22 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
+from old_databases.make import OLD_DATABASES, extract, load
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import MIGRATIONS
 from chaupal.store import Store
 
 pytestmark = pytest.mark.multiprocess
@@ -49,14 +52,15 @@ class Relays:
     def connect(self, port: int):
         return self.sockets.enter_context(connect(f"ws://127.0.0.1:{port}"))
 
-    def start(self, workers: int = 1) -> tuple[int, subprocess.Popen]:
+    def start(self, workers: int = 1, server: Path = SERVER) -> tuple[int, subprocess.Popen]:
+        """`server` can be an older copy of this folder, to run its code instead."""
         port = free_port()
         log = open(self.tmp_path / f"relay-{port}.log", "w")  # noqa: SIM115
         command = [sys.executable, "-m", "uvicorn", "chaupal.app:create_app", "--factory"]
         command += ["--port", str(port), "--workers", str(workers), "--log-level", "warning"]
         process = subprocess.Popen(
             command,
-            cwd=SERVER,
+            cwd=server,
             env={
                 **os.environ,
                 "CHAUPAL_DB": self.db,
@@ -80,6 +84,9 @@ class Relays:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.1)
+
+    def log(self, port: int) -> str:
+        return (self.tmp_path / f"relay-{port}.log").read_text()
 
     def stop(self) -> None:
         self.sockets.close()
@@ -339,3 +346,135 @@ def test_count_on_another_process_sees_committed_events(relays, member):
     assert publish(poster, sign_event(member, 1, "quiz", [["t", "quiz"]]))
     send(reader, "COUNT", "q", {"#t": ["quiz"]}, {"kinds": [1]})
     assert receive(reader) == ["COUNT", "q", {"count": 1}]
+
+
+# ------------------------------------------------------------------- upgrading
+
+
+def add_member(path: str) -> str:
+    """Add a member who can post, without opening the database with this code."""
+    secret = secrets.token_hex(32)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "INSERT INTO members (pubkey, handle, role, joined_at)"
+            " VALUES (?, 'arjun', 'student', 0)",
+            (public_key(secret),),
+        )
+    return secret
+
+
+@pytest.mark.parametrize("old", OLD_DATABASES, ids=lambda path: path.stem)
+def test_four_processes_upgrade_an_old_database_together(relays, old):
+    load(old, relays.db)
+    secret = add_member(relays.db)
+    version = int(old.stem[1])
+    # Enough posts that the others arrive while the first is still upgrading.
+    posts_before = [sign_event("01" * 32, 1, "x", [["t", "many"]])]
+    with closing(sqlite3.connect(relays.db)) as db, db:
+        db.executemany(
+            "INSERT INTO events (id, pubkey, created_at, kind, raw) VALUES (?, ?, ?, ?, ?)",
+            [
+                (f"{i:064x}", e["pubkey"], i, 1, json.dumps({**e, "id": f"{i:064x}"}))
+                for e in posts_before
+                for i in range(30_000)
+            ],
+        )
+
+    started = start_four(relays)
+    assert all(process.poll() is None for _, process in started)
+    logs = "".join(relays.log(port) for port, _ in started)
+    for number in range(version + 1, len(MIGRATIONS) + 1):
+        assert logs.count(f"Upgraded the database to version {number} ") == 1
+    assert "locked" not in logs
+
+    reader, _ = subscribe(relays, started[0][0])
+    event = sign_event(secret, 1, "after the upgrade")
+    assert publish(relays.connect(started[3][0]), event)
+    assert collect(reader, {event["id"]}) == [event["id"]]
+
+
+# The last commit before there was one list of migrations.
+OLD_CODE = "1bd9762b23beb00245df98930ef3474662c0a981"
+
+
+@pytest.fixture
+def old_server(tmp_path):
+    """server/ as it was at OLD_CODE. CI only has the newest commit, so fetch it if needed."""
+
+    def git(*command):
+        return subprocess.run(["git", *command], cwd=SERVER, capture_output=True, text=True)
+
+    if git("cat-file", "-e", OLD_CODE).returncode:
+        fetched = git("fetch", "--depth=1", "origin", OLD_CODE)
+        if fetched.returncode:
+            assert not os.environ.get("CI"), fetched.stderr
+            pytest.skip(f"needs commit {OLD_CODE[:7]}: {fetched.stderr}")
+    server = extract(OLD_CODE, tmp_path / "old")
+    # Make sure the "old" process below really runs the old code.
+    where = subprocess.run(
+        [sys.executable, "-c", "import chaupal; print(chaupal.__file__)"],
+        cwd=server,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert Path(where.strip()).resolve().is_relative_to(server.resolve())
+    return server
+
+
+def stored_ids(relays, port, filter_: dict) -> set[str]:
+    ws = relays.connect(port)
+    send(ws, "REQ", "stored", filter_)
+    ids = set()
+    while (message := receive(ws))[0] == "EVENT":
+        ids.add(message[2]["id"])
+    return ids
+
+
+def test_an_old_and_a_new_process_share_the_database(relays, old_server):
+    load(OLD_DATABASES[-1], relays.db)
+    member = add_member(relays.db)
+    old, old_process = relays.start(server=old_server)
+    relays.wait_ready(old)
+    watch_old, _ = subscribe(relays, old)
+
+    # The new process upgrades the database while the old one is running and connected.
+    new, _ = relays.start()
+    relays.wait_ready(new)
+    assert f"to version {len(MIGRATIONS)} " in relays.log(new)
+    watch_new, _ = subscribe(relays, new)
+
+    # Posts reach both, with their tags and expiry, whichever process saved them.
+    soon = str(int(time.time()) + 4)
+    sent, expiring = [], []
+    for port in (old, new):
+        writer = relays.connect(port)
+        kept = sign_event(member, 1, f"kept {port}", [["t", "upgrade"]])
+        expires = sign_event(member, 1, f"expires {port}", [["t", "upgrade"], ["expiration", soon]])
+        assert publish(writer, kept) and publish(writer, expires)
+        sent += [kept["id"], expires["id"]]
+        expiring.append(expires["id"])
+    for ws in (watch_old, watch_new):
+        assert sorted(collect(ws, set(sent))) == sorted(sent)
+    while time.time() <= int(soon) + 1:
+        time.sleep(0.1)
+    for port in (old, new):
+        assert stored_ids(relays, port, {"#t": ["upgrade"]}) == set(sent) - set(expiring)
+
+    # A hide through either one covers both.
+    kept_old, kept_new = sent[0], sent[2]
+    assert admin_post(relays, old, f"/api/admin/posts/{kept_old}/hide") == 200
+    assert admin_post(relays, new, f"/api/admin/posts/{kept_new}/hide") == 200
+    for port in (old, new):
+        assert stored_ids(relays, port, {"#t": ["upgrade"]}) == set()
+
+    # So does a ban.
+    with closing(Store(relays.db)) as store:
+        store.ban_member("arjun")
+    for port in (old, new):
+        assert not publish(relays.connect(port), sign_event(member, 1, "banned"))
+
+    # Then the old process stops, and the relay carries on without it.
+    old_process.terminate()
+    old_process.wait(10)
+    assert stored_ids(relays, new, {"#t": ["quiz"], "kinds": [1]}) == {"03" * 32}

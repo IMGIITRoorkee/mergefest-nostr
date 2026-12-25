@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
 import time
 from datetime import date, datetime, timedelta, timezone
 
@@ -168,7 +169,10 @@ def main() -> None:
     if args.reset and os.path.exists(settings.db_path):
         os.remove(settings.db_path)
 
-    store = Store(settings.db_path)
+    try:
+        store = Store(settings.db_path)
+    except sqlite3.Error as error:
+        raise SystemExit(f"Can't use {settings.db_path}: {error}") from None
     if store.members():
         raise SystemExit(
             f"{settings.db_path} already has members. Run with --reset to start again."

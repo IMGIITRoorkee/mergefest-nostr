@@ -14,15 +14,6 @@ from fastapi import APIRouter, Body, HTTPException
 from .events import check_event
 
 FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS registrations (
- pubkey TEXT PRIMARY KEY, commitment TEXT UNIQUE, event TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS boxes (
- id TEXT PRIMARY KEY, event TEXT, roster TEXT, root TEXT, closes INTEGER, closed INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS answers (
- box TEXT, nullifier TEXT, answer TEXT, proof TEXT, moderation TEXT,
- PRIMARY KEY(box,nullifier)) WITHOUT ROWID;
-"""
 
 
 def require(ok, code=400):
@@ -109,7 +100,6 @@ def router(store, settings):
     logging.getLogger("uvicorn.access").addFilter(private_access)
     api = APIRouter(prefix="/api/feedback", lifespan=lifespan)
     db = store.db
-    db.executescript(SCHEMA)
     worker = Worker()
 
     def roster():
@@ -137,7 +127,8 @@ def router(store, settings):
             try:
                 with db:
                     db.execute(
-                        """INSERT INTO registrations VALUES(?,?,?) ON CONFLICT(pubkey)
+                        """INSERT INTO registrations(pubkey,commitment,event)
+                        VALUES(?,?,?) ON CONFLICT(pubkey)
         DO UPDATE SET commitment=excluded.commitment,event=excluded.event""",
                         (key, data["commitment"], json.dumps(event)),
                     )

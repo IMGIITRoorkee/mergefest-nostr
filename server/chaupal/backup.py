@@ -10,17 +10,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .config import Settings
-from .store import Store
+from .migrations import MIGRATIONS, version_of
 
 
 def _verify(path: Path) -> tuple[int, int]:
-    with closing(Store(str(path))) as store:
-        events = store.db.execute("SELECT count(*) FROM events").fetchone()[0]
-        members = store.db.execute("SELECT count(*) FROM members").fetchone()[0]
-
-    # Store enables WAL. Ensure the file we publish stands alone, then check it.
+    # Not through Store, which would upgrade the copy. A backup made just before an upgrade has
+    # to open with the old code too, and one of a newer database is still worth having.
     with closing(sqlite3.connect(path)) as db:
+        # The relay uses WAL. Ensure the file we publish stands alone, then check it.
         db.execute("PRAGMA journal_mode=DELETE")
+        events = db.execute("SELECT count(*) FROM events").fetchone()[0]
+        members = db.execute("SELECT count(*) FROM members").fetchone()[0]
         result = db.execute("PRAGMA integrity_check").fetchone()
         if result != ("ok",):
             raise sqlite3.DatabaseError(f"integrity check failed: {result}")
@@ -71,7 +71,7 @@ def backup(source: Path, target: Path, *, progress=None) -> tuple[int, int]:
             closing(sqlite3.connect(copy)) as dest,
         ):
             # Pin a read snapshot so continuous WAL writes cannot restart the copy.
-            # Check both tables before Store has a chance to initialise an empty database.
+            # Check both tables, so an empty or unrelated file is never called a backup.
             live.execute("BEGIN")
             live.execute("SELECT id FROM events LIMIT 1").fetchone()
             live.execute("SELECT pubkey FROM members LIMIT 1").fetchone()
@@ -92,10 +92,17 @@ def main() -> int:
     source = Path(Settings.from_env().db_path)
     try:
         events, members = backup(source, args.path)
+        with closing(sqlite3.connect(args.path)) as db:
+            version = version_of(db)
     except (OSError, sqlite3.Error) as error:
         print(f"Backup failed for {source}: {error}", file=sys.stderr)
         return 1
-    print(f"Verified {args.path} (events={events}, members={members})")
+    print(f"Verified {args.path} (events={events}, members={members}, version={version})")
+    if version > len(MIGRATIONS):
+        print(
+            f"It was made by a newer Chaupal: this code only knows versions up to "
+            f"{len(MIGRATIONS)}, so restore it with the newer code."
+        )
     return 0
 
 

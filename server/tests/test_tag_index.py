@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from chaupal import migrations
 from chaupal.filters import check_filter, matches
 from chaupal.store import Store
 
@@ -84,14 +85,14 @@ def test_backfill_rolls_back_then_retries(tmp_path, monkeypatch):
     db.commit()
     db.close()
 
-    insert = Store._insert_tags
+    fill = migrations._fill_tags
 
-    def interrupt(self, event):
-        insert(self, event)
+    def interrupt(db):
+        fill(db)
         raise RuntimeError("interrupted")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Store, "_insert_tags", interrupt)
+        patch.setattr(migrations, "_fill_tags", interrupt)
         with pytest.raises(RuntimeError, match="interrupted"):
             Store(path)
     db = sqlite3.connect(path)

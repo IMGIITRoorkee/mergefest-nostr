@@ -63,6 +63,11 @@ def is_tag_letter(name: str) -> bool:
     return len(name) == 1 and name.isascii() and name.isalpha()
 
 
+def indexed_tags(event: dict) -> list[tuple[str, str]]:
+    """The (letter, value) of every tag that a filter like "#t" can ask for."""
+    return [(tag[0], tag[1]) for tag in event["tags"] if len(tag) >= 2 and is_tag_letter(tag[0])]
+
+
 def _is_tag_key(key: str) -> bool:
     # Tag filters are "#" plus a single letter, like "#e", "#p" or "#t".
     return key.startswith("#") and is_tag_letter(key[1:])

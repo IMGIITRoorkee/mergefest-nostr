@@ -10,32 +10,6 @@ from fastapi.responses import JSONResponse
 
 from .auth import pubkey_from_header
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS workshop_registrations (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    workshop TEXT NOT NULL,
-    member TEXT NOT NULL,
-    revision INTEGER NOT NULL,
-    active INTEGER NOT NULL,
-    UNIQUE(workshop, member)
-);
-CREATE INDEX IF NOT EXISTS queue_order ON workshop_registrations(workshop, active, seq);
-CREATE TABLE IF NOT EXISTS signup_tickets (
-    ticket TEXT PRIMARY KEY, member TEXT, workshop TEXT, expires INTEGER
-);
-"""
-
-
-def initialize(db):
-    # Earlier workshop builds used the name now owned by feedback. Serialize
-    # the schema check and rename so two starting relays cannot migrate twice.
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        columns = [row[1] for row in db.execute("PRAGMA table_info(registrations)")]
-        if columns == ["seq", "workshop", "member", "revision", "active"]:
-            db.execute("ALTER TABLE registrations RENAME TO workshop_registrations")
-    db.executescript(SCHEMA)
-
 
 def release_departed(db):
     """Run after a removal, ban, or complete roster replacement, before commit."""
@@ -150,7 +124,7 @@ def registration(store, member, workshop, action="status", revision=None):
             db.execute("DELETE FROM signup_tickets WHERE expires<=?", (now,))
             result["ticket"] = secrets.token_urlsafe()
             db.execute(
-                "INSERT INTO signup_tickets VALUES(?,?,?,?)",
+                "INSERT INTO signup_tickets (ticket,member,workshop,expires) VALUES(?,?,?,?)",
                 (result["ticket"], member, workshop, now + 30),
             )
         return result

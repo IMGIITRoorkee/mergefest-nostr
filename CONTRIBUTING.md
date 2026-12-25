@@ -122,6 +122,39 @@ If the primary loses its database, stop syncing. Restore a consistent SQLite bac
 secondary on the primary and start a fresh secondary. The command refuses to replace an
 existing backup's roster when the primary's database identity changes.
 
+### Changing the database
+
+Every table, index and column comes from the list in `server/chaupal/migrations.py`. `Store` runs the ones a database is missing when it opens it, so nobody has to do anything by hand. To change the schema, add a migration at the end:
+
+```py
+def _add_pinned(db: sqlite3.Connection) -> None:
+    db.execute("ALTER TABLE events ADD COLUMN pinned_at INTEGER")
+
+MIGRATIONS = [
+    ...
+    Migration("pinned posts", _add_pinned),
+]
+```
+
+Then add its name to `test_merged_migrations_keep_their_place`. Never edit, move or remove a migration that's already on `main`: databases that ran it won't run it again.
+
+A migration's number is its place in the list. If another pull request adds one first, you'll get a merge conflict: keep both, with yours last. Your own `chaupal.db` already ran yours under the old number, so the server will refuse it. Make a new one with `python -m chaupal.seed --reset`.
+
+**Old relay processes keep running after yours changes the database,** until they're restarted too. So:
+
+- Old code must still be able to write. New tables are fine. New columns must allow `NULL` or have a default. Don't rename or drop anything, or add a constraint that old code can break.
+- New code must cope with rows that old code writes afterwards. An empty new column means "not worked out yet", not "none".
+- Old code must be able to read what new code writes.
+- Don't hold the write lock for more than a second or two. Others give up after 5. Try it on a database with a few hundred thousand posts, and if it's slow, fill the column in small batches outside the migration.
+- Name the columns in every `INSERT`, so it keeps working when someone adds one.
+- Use `db.execute()`, not `executescript()` or `commit()`. The migration and its number are saved together, so a crash leaves nothing half done.
+
+If a change can't follow these, split it over two releases if you can: first add the new column and write both, then remove the old one once nobody runs the old code. If you can't, use `Migration("name", function, needs_stop=True)`. The relay won't run it by itself. It asks for every process to be stopped first ([how](server/README.md#upgrade-a-running-relay)).
+
+The same goes for what a backup relay reads from `/api/sync/snapshot`, since the two can be on different versions. Adding a field is fine. The code that reads a new field has to work without it, and leave what the backup already has as it is.
+
+The tests upgrade databases made by old commits, in `server/tests/old_databases/`. After your migration, they have to end up the same as a new database.
+
 ### Web app
 
 In another terminal:
