@@ -413,10 +413,9 @@ function PostList({
     !gaveUp &&
     (cursor === null || (until !== null && cursor.oldest > place.oldest));
   const loadingOlder = paging === "loading" || (reloading && until !== null);
-  // Until the post you were reading is back, show nothing instead of moving you somewhere else.
-  const reading = place?.posts[0]?.id;
-  const placeLoading =
-    reloading && reading !== undefined && !items.some((item) => item.id === reading);
+  // If you were scrolled down, show nothing until every page is back. An older page can still move
+  // a reply down under its post, and that would move what you're reading.
+  const placeLoading = reloading && place.posts.length > 0;
   const loadedTo = useRef(place?.oldest ?? Infinity);
   const returnTo = useRef(place?.posts ?? null);
 
