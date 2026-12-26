@@ -9,6 +9,7 @@ import { postLink } from "../lib/post-links";
 import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
+import { RoleBadge } from "./RoleBadge";
 
 import type { Handles } from "../lib/handles";
 
@@ -166,6 +167,7 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
+          <RoleBadge pubkey={event.pubkey} />
           {link ? (
             <a className="post-permalink" data-post-route href={link}>
               <RelativeTime createdAt={original} />

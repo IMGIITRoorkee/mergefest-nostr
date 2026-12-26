@@ -319,9 +319,10 @@ it("loads 1,000 members in bounded shared batches and finds a name in the last b
   };
   const first = render(<Composer {...props} />);
   const second = render(<Composer {...props} />);
-  expect(relay.subscriptions).toHaveLength(10);
+  expect(relay.subscriptions).toHaveLength(2);
   const template = note("");
   for (const sub of relay.subscriptions) {
+    expect(relay.subscriptions.filter((item) => !item.closed).length).toBeLessThanOrEqual(2);
     expect(sub.filters[0].authors).toHaveLength(100);
     expect(sub.filters[0].limit).toBe(100);
     expect(
@@ -339,12 +340,15 @@ it("loads 1,000 members in bounded shared batches and finds a name in the last b
         });
       }
     });
+    act(() => sub.oneose());
+    expect(sub.closed).toBe(true);
   }
+  expect(relay.subscriptions).toHaveLength(10);
   const box = screen.getAllByLabelText("New post")[1];
   await user.type(box, "@Astronomy");
   expect(screen.getByRole("option", { name: "@member999 Campus Astronomy" })).toBeInTheDocument();
   first.unmount();
-  expect(relay.subscriptions.every((sub) => !sub.closed)).toBe(true);
+  expect(relay.subscriptions.every((sub) => sub.closed)).toBe(true);
   second.unmount();
   expect(relay.subscriptions.every((sub) => sub.closed)).toBe(true);
 });
@@ -358,4 +362,31 @@ it("renders a web link, mention and hashtag together without parsing inside the 
   expect(screen.getByRole("link", { name: "#Quiz" })).toHaveAttribute("href", "?tag=quiz");
   expect(screen.queryByRole("link", { name: "#schedule" })).not.toBeInTheDocument();
   expect(document.querySelector("a a")).toBeNull();
+});
+
+it("advances after CLOSED and cancels pending batches when the last composer unmounts", () => {
+  const relay = new FakeRelay();
+  const members = new Map(
+    Array.from({ length: 500 }, (_, i) => [i.toString(16).padStart(64, "0"), `member${i}`]),
+  );
+  const props = {
+    relay: relay as unknown as Relay,
+    handles: members,
+    secretKey: newSecretKey(),
+    connected: true,
+  };
+  const first = render(<Composer {...props} />);
+  const second = render(<Composer {...props} />);
+  expect(relay.subscriptions).toHaveLength(2);
+  const closed = relay.subscriptions[0];
+  act(() => closed.onclose?.());
+  expect(closed.closed).toBe(true);
+  expect(relay.subscriptions).toHaveLength(3);
+  expect(relay.subscriptions.filter((sub) => !sub.closed)).toHaveLength(2);
+  first.unmount();
+  expect(relay.subscriptions.filter((sub) => !sub.closed)).toHaveLength(2);
+  second.unmount();
+  expect(relay.subscriptions.every((sub) => sub.closed)).toBe(true);
+  act(() => relay.subscriptions.forEach((sub) => sub.oneose()));
+  expect(relay.subscriptions).toHaveLength(3);
 });

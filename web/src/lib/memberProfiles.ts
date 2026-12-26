@@ -8,15 +8,57 @@ type Directory = {
   profiles: Profiles;
   authors: Set<string>;
   listeners: Set<() => void>;
-  subscriptions: Array<{ close: () => void }>;
+  pending: string[][];
+  active: Set<() => void>;
 };
 
 const directories = new WeakMap<Relay, Directory>();
 
+function drain(relay: Relay, shared: Directory) {
+  while (shared.listeners.size && shared.active.size < 2 && shared.pending.length) {
+    const authors = shared.pending.shift()!;
+    let done = false;
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      shared.active.delete(cancel);
+      sub.close();
+    };
+    const finish = () => {
+      if (done) return;
+      cancel();
+      drain(relay, shared);
+    };
+    shared.active.add(cancel);
+    const sub = relay.subscribe([{ kinds: [0], authors, limit: 100 }], {
+      onevent(event) {
+        if (done || !shared.listeners.size) return;
+        const profile = parseProfile(event);
+        if (!profile || (shared.profiles[event.pubkey]?.createdAt ?? -1) >= profile.createdAt)
+          return;
+        shared.profiles = { ...shared.profiles, [event.pubkey]: profile };
+        shared.listeners.forEach((listener) => listener());
+      },
+      oneose: finish,
+      onclose() {
+        if (done) return;
+        authors.forEach((key) => shared.authors.delete(key));
+        finish();
+      },
+    });
+  }
+}
+
 export function useMemberProfiles(relay: Relay, handles?: Handles): Profiles {
   let directory = directories.get(relay);
   if (!directory) {
-    directory = { profiles: {}, authors: new Set(), listeners: new Set(), subscriptions: [] };
+    directory = {
+      profiles: {},
+      authors: new Set(),
+      listeners: new Set(),
+      pending: [],
+      active: new Set(),
+    };
     directories.set(relay, directory);
   }
   const shared = directory;
@@ -24,29 +66,18 @@ export function useMemberProfiles(relay: Relay, handles?: Handles): Profiles {
     (notify: () => void) => {
       shared.listeners.add(notify);
       const missing = [...(handles?.keys() ?? [])].filter((key) => !shared.authors.has(key));
-      // Kind 0 is replaceable: at most one stored profile per author. Each batch fits
-      // below both this relay's 500-event cap and its 64 KB request limit.
+      // Kind 0 is replaceable, so 100 authors fit below the relay's event and byte limits.
       for (let start = 0; start < missing.length; start += 100) {
         const authors = missing.slice(start, start + 100);
         authors.forEach((key) => shared.authors.add(key));
-        shared.subscriptions.push(
-          relay.subscribe([{ kinds: [0], authors, limit: 100 }], {
-            onevent(event) {
-              if (!shared.listeners.size) return;
-              const profile = parseProfile(event);
-              if (!profile || (shared.profiles[event.pubkey]?.createdAt ?? -1) >= profile.createdAt)
-                return;
-              shared.profiles = { ...shared.profiles, [event.pubkey]: profile };
-              shared.listeners.forEach((listener) => listener());
-            },
-          }),
-        );
+        shared.pending.push(authors);
       }
+      drain(relay, shared);
       return () => {
         shared.listeners.delete(notify);
         if (shared.listeners.size) return;
-        shared.subscriptions.forEach((sub) => sub.close());
-        shared.subscriptions = [];
+        shared.pending = [];
+        shared.active.forEach((cancel) => cancel());
         shared.authors.clear();
       };
     },
