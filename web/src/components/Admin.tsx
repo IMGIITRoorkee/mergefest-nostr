@@ -9,11 +9,18 @@ import { EventCard } from "./EventCard";
 import { Post } from "./Post";
 
 type Props = { secretKey: Uint8Array; handles: Handles; children: ReactNode };
+type FilterTab = "pending" | "hidden" | "dismissed" | "all";
 
+function itemStatus(item: Summary): "pending" | "hidden" | "dismissed" {
+  if (item.hidden) return "hidden";
+  if (item.dismissed) return "dismissed";
+  return "pending";
+}
 export function Admin({ secretKey, handles, children }: Props) {
   const [allowed, setAllowed] = useState(false);
   const [open, setOpen] = useState(false);
   const [reports, setReports] = useState<Summary[]>([]);
+  const [filter, setFilter] = useState<FilterTab>("pending");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -81,6 +88,25 @@ export function Admin({ secretKey, handles, children }: Props) {
     }
   }
 
+  async function dismiss(item: Summary) {
+    setBusy(true);
+    setError("");
+    try {
+      const path = item.address
+        ? `slots/dismiss?address=${encodeURIComponent(item.address)}`
+        : `posts/${item.post.id}/dismiss`;
+      const response = await adminRequest(secretKey, path, "POST");
+      if (!response.ok) throw new Error("Couldn’t dismiss this report.");
+      const queue = await adminRequest(secretKey, "reports");
+      if (!queue.ok) throw new Error("Couldn’t load reports.");
+      setReports(await queue.json());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Check your connection and refresh.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   // Keep the feed and composer mounted while the admin check finishes.
   if (!open)
     return (
@@ -99,6 +125,9 @@ export function Admin({ secretKey, handles, children }: Props) {
         {children}
       </>
     );
+
+  const visibleReports =
+    filter === "all" ? reports : reports.filter((item) => itemStatus(item) === filter);
   return (
     <section aria-label="Moderation">
       <div className="tag-header">
@@ -110,15 +139,37 @@ export function Admin({ secretKey, handles, children }: Props) {
           Back to feed
         </button>
       </div>
+      <div role="tablist" aria-label="Report status" className="tag-header">
+        {(["pending", "hidden", "dismissed", "all"] as const).map((tab) => {
+          const count =
+            tab === "all"
+              ? reports.length
+              : reports.filter((item) => itemStatus(item) === tab).length;
+          return (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={filter === tab}
+              className="link"
+              disabled={busy}
+              onClick={() => setFilter(tab)}
+            >
+              {tab[0].toUpperCase() + tab.slice(1)} ({count})
+            </button>
+          );
+        })}
+      </div>
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
       {busy && <p role="status">Updating…</p>}
-      {!error && !busy && !reports.length && <p className="muted">No reported posts.</p>}
+      {!error && !busy && !visibleReports.length && <p className="muted">No reported posts.</p>}
       <div className="feed">
-        {reports.map((item) => {
+        {visibleReports.map((item) => {
+          const status = itemStatus(item);
           const actions = (
             <form
               className="report-actions"
@@ -136,7 +187,9 @@ export function Admin({ secretKey, handles, children }: Props) {
                   .map((reason) => reasons[reason as keyof typeof reasons] ?? reason)
                   .join(", ")}
               </span>
-              <span className="muted">{item.hidden ? "Hidden" : "Visible"}</span>
+              <span className="muted">
+                {status === "hidden" ? "Hidden" : status === "dismissed" ? "Dismissed" : "Pending"}
+              </span>
               {!item.hidden && !item.address && (
                 <label>
                   Reason for the author (optional)
@@ -146,6 +199,11 @@ export function Admin({ secretKey, handles, children }: Props) {
               <button type="submit" disabled={busy}>
                 {item.hidden ? "Unhide" : "Hide"}
               </button>
+              {status === "pending" && (
+                <button type="button" disabled={busy} onClick={() => void dismiss(item)}>
+                  Dismiss
+                </button>
+              )}
               <button type="button" disabled={busy} onClick={() => banAuthor(item.post.pubkey)}>
                 Ban author
               </button>

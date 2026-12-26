@@ -375,6 +375,18 @@ def create_app(
     async def unhide(post_id: str):
         return await change_visibility(post_id, False)
 
+    @admin.post("/slots/dismiss")
+    async def dismiss_slot(address: str):
+        if not store.dismiss_slot(address):
+            raise HTTPException(404, "report target not found")
+        return {"address": address, "dismissed": True}
+
+    @admin.post("/posts/{post_id}/dismiss")
+    async def dismiss_post(post_id: str):
+        if not store.dismiss_post(post_id):
+            raise HTTPException(404, "report target not found")
+        return {"id": post_id, "dismissed": True}
+
     app.include_router(admin)
     app.include_router(peer_router)
     return app
