@@ -2,7 +2,13 @@ import type { Event, Filter } from "nostr-tools";
 
 type Handlers = { onevent: (event: Event) => void; oneose: () => void; onclose?: () => void };
 
-export type FakeSubscription = Handlers & { filters: Filter[]; closed: boolean };
+export type FakeSubscription = Handlers & {
+  filters: Filter[];
+  closed: boolean;
+  close: () => void;
+  /** Set by the app on the feed's subscription, for messages like VISIBILITY. */
+  oncustom?: (message: string[]) => void;
+};
 
 /**
  * Stands in for nostr-tools' Relay, with the test deciding when things happen. Like the real
@@ -47,9 +53,14 @@ export class FakeRelay {
   }
 
   subscribe(filters: Filter[], handlers: Handlers & Record<string, unknown>) {
-    const subscription = { ...handlers, filters, closed: false };
+    const subscription: FakeSubscription = {
+      ...handlers,
+      filters,
+      closed: false,
+      close: () => (subscription.closed = true),
+    };
     this.subscriptions.push(subscription);
-    return { close: () => (subscription.closed = true) };
+    return subscription;
   }
 
   publish(event: Event): Promise<string> {

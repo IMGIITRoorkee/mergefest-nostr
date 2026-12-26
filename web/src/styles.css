@@ -363,6 +363,12 @@ button.tab.active {
   box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
 }
 
+/* Stays in sight while the posts you were reading further down load again. */
+.feed-loading {
+  position: sticky;
+  top: 12px;
+}
+
 .load-older {
   display: block;
   margin: 16px auto 0;

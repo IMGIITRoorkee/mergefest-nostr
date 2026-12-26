@@ -83,6 +83,8 @@ type Props = {
 };
 
 const PAGE_SIZE = 200;
+// After a moderation change, wait this long for another one before loading the older pages again.
+const MODERATION_WAIT_MS = 1000;
 const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
@@ -117,6 +119,36 @@ type Anchor = { id: string; top: number };
 function firstVisiblePost(list: HTMLElement): Anchor | null {
   const element = postElements(list).find((post) => post.getBoundingClientRect().bottom > 0);
   return element ? { id: element.dataset.id!, top: pageTop(element) } : null;
+}
+
+/**
+ * How far back the feed was loaded and what you were reading, for when it has to load again. It
+ * has no post content, so nothing in it can show a post that has just been hidden.
+ */
+type ReadingPlace = {
+  /** The time of the oldest page, in seconds. */
+  oldest: number;
+  height: number;
+  /** Where posts were on the screen: the first you could see and those after it, then those above. */
+  posts: Anchor[];
+};
+
+function readingPlace(list: HTMLElement | null, oldest: number): ReadingPlace {
+  if (!list || !scrolledDown(list)) return { oldest, height: 0, posts: [] };
+  const elements = postElements(list);
+  const first = elements.findIndex((post) => post.getBoundingClientRect().bottom > 0);
+  const nearestFirst =
+    first < 0
+      ? elements.reverse()
+      : [...elements.slice(first), ...elements.slice(0, first).reverse()];
+  return {
+    oldest,
+    height: list.offsetHeight,
+    posts: nearestFirst.map((post) => ({
+      id: post.dataset.id!,
+      top: post.getBoundingClientRect().top,
+    })),
+  };
 }
 
 function addFeedItem(items: Event[], event: Event) {
@@ -288,8 +320,8 @@ type ListProps = Props & {
   refresh: () => void;
 };
 
-// The relay invalidates all cached posts on moderation. Keep only the user's
-// unsent text and expiry choices across that remount, never the posts themselves.
+// The relay invalidates all cached posts on moderation. Keep only the user's unsent text, expiry
+// choices and reading place across that remount, never the posts themselves.
 function FeedSession({ revision, ...props }: ListProps & { revision: number }) {
   const drafts = useRef(new Map<string, ReplyDraft>());
   const save = useCallback((id: string, draft: ReplyDraft) => {
@@ -299,7 +331,22 @@ function FeedSession({ revision, ...props }: ListProps & { revision: number }) {
     drafts.current.delete(id);
   }, []);
   const restore = useCallback(() => new Map(drafts.current), []);
-  return <PostList key={revision} {...props} save={save} discard={discard} restore={restore} />;
+  const place = useRef<ReadingPlace | null>(null);
+  const savePlace = useCallback((next: ReadingPlace) => {
+    place.current = next;
+  }, []);
+  const restorePlace = useCallback(() => place.current, []);
+  return (
+    <PostList
+      key={revision}
+      {...props}
+      save={save}
+      discard={discard}
+      restore={restore}
+      savePlace={savePlace}
+      restorePlace={restorePlace}
+    />
+  );
 }
 
 /**
@@ -327,11 +374,15 @@ function PostList({
   save,
   discard,
   restore,
+  savePlace,
+  restorePlace,
   author: onlyAuthor,
 }: ListProps & {
   save: (id: string, draft: ReplyDraft) => void;
   discard: (id: string) => void;
   restore: () => Map<string, ReplyDraft>;
+  savePlace: (place: ReadingPlace) => void;
+  restorePlace: () => ReadingPlace | null;
 }) {
   const [bookmarkedExtraItems, setBookmarkedExtraItems] = useState<Event[]>([]);
   const [bookmarkEvents, setBookmarkEvents] = useState<Event[]>([]);
@@ -354,6 +405,25 @@ function PostList({
   const until = cursor && cursor.count >= (pageSize ?? 1) ? cursor.oldest : null;
   const [paging, setPaging] = useState<"idle" | "loading" | "error">("idle");
   const loadButton = useRef<HTMLButtonElement>(null);
+
+  // After a moderation change, load every page you had before, one by one from the relay. Posts
+  // hidden since then don't come back, and the ones that were unhidden do.
+  const [place] = useState(restorePlace);
+  const [gaveUp, setGaveUp] = useState(false);
+  const reloading =
+    place !== null &&
+    !gaveUp &&
+    (cursor === null || (until !== null && cursor.oldest > place.oldest));
+  const loadingOlder = paging === "loading" || (reloading && until !== null);
+  // A moderator often hides several posts in a row. Each change clears the feed and starts this
+  // wait again, so the older pages load once, after the last one.
+  const [waited, setWaited] = useState(false);
+  const holdOlder = reloading && !waited;
+  // If you were scrolled down, show nothing until every page is back. An older page can still move
+  // a reply down under its post, and that would move what you're reading.
+  const placeLoading = reloading && place.posts.length > 0;
+  const loadedTo = useRef(place?.oldest ?? Infinity);
+  const returnTo = useRef(place?.posts ?? null);
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : (currentPubkey ?? null);
   const canBookmark = Boolean(secretKey);
@@ -385,6 +455,18 @@ function PostList({
 
   // Set when you ask to see the new posts, to scroll up to them once they're on the page.
   const scrollUp = useRef(false);
+
+  // Once, when the pages are back: put the post you were reading where it was on the screen. If
+  // it's the one that was hidden, use the next one that's still there.
+  useLayoutEffect(() => {
+    if (!returnTo.current || !list.current || placeLoading) return;
+    const elements = new Map(postElements(list.current).map((post) => [post.dataset.id, post]));
+    const target = returnTo.current.find(({ id }) => elements.has(id));
+    returnTo.current = null;
+    if (!target) return;
+    const moved = elements.get(target.id)!.getBoundingClientRect().top - target.top;
+    if (moved !== 0) window.scrollBy(0, moved);
+  });
 
   // Runs after every change to the page, before the browser draws it.
   useLayoutEffect(() => {
@@ -489,7 +571,11 @@ function PostList({
       },
       // An unchanged version keeps the normal incremental catch-up on reconnect.
       onvisibility(version) {
-        if (visibility.current !== null && visibility.current !== version) refresh();
+        if (visibility.current !== null && visibility.current !== version) {
+          // If the last change is still loading, the place saved for it is the one to go back to.
+          if (!returnTo.current) savePlace(readingPlace(list.current, loadedTo.current));
+          refresh();
+        }
         visibility.current = version;
       },
       onevent(event) {
@@ -520,16 +606,19 @@ function PostList({
         // older ones.
         caughtUp = true;
         loaded.current = true;
-        if (filter.since === undefined) setCursor({ oldest, count });
+        if (filter.since === undefined) {
+          loadedTo.current = Math.min(loadedTo.current, oldest);
+          setCursor({ oldest, count });
+        }
         syncedTo.current = newest;
         setLoading(false);
       },
     });
-  }, [relay, tag, onlyAuthor, attempt, refresh, receiveProfile]);
+  }, [relay, tag, onlyAuthor, attempt, refresh, receiveProfile, savePlace]);
 
   useEffect(() => {
     const button = loadButton.current;
-    if (!button || paging !== "idle" || !window.IntersectionObserver) return;
+    if (!button || paging !== "idle" || loadingOlder || !window.IntersectionObserver) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) setPaging("loading");
@@ -538,10 +627,16 @@ function PostList({
     );
     observer.observe(button);
     return () => observer.disconnect();
-  }, [until, paging]);
+  }, [until, paging, loadingOlder]);
 
   useEffect(() => {
-    if (until === null || paging !== "loading" || !relay.connected) return;
+    if (!place) return;
+    const timer = setTimeout(() => setWaited(true), MODERATION_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [place]);
+
+  useEffect(() => {
+    if (until === null || !loadingOlder || holdOlder || !relay.connected) return;
 
     // Fetch the entire boundary second separately so ties cannot fill the older page.
     const filter: Filter = { kinds: FEED_KINDS, until };
@@ -551,7 +646,10 @@ function PostList({
     if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
 
     const page: Event[] = [];
-    const retry = () => setPaging("error");
+    const retry = () => {
+      setPaging("error");
+      setGaveUp(true);
+    };
     return subscribeToPosts(relay, filters, {
       ontimeout: retry,
       onclose: retry,
@@ -561,11 +659,13 @@ function PostList({
       oneose() {
         const older = page.filter((event) => event.created_at < until);
         setFeed((current) => ({ ...current, shown: page.reduce(addFeedItem, current.shown) }));
-        setCursor({ oldest: Math.min(...older.map((p) => p.created_at)), count: older.length });
+        const oldest = Math.min(...older.map((p) => p.created_at));
+        loadedTo.current = Math.min(loadedTo.current, oldest);
+        setCursor({ oldest, count: older.length });
         setPaging("idle");
       },
     });
-  }, [relay, tag, onlyAuthor, until, paging, pageSize]);
+  }, [relay, tag, onlyAuthor, until, loadingOlder, holdOlder, pageSize]);
 
   useEffect(() => {
     if (!viewerPubkey || (loading && view !== "bookmarks")) return;
@@ -884,7 +984,14 @@ function PostList({
     );
   }
 
-  if (loading) return <p className="muted">Loading posts…</p>;
+  if (loading || placeLoading) {
+    // As tall as the feed was, so the page can't scroll away from your place meanwhile.
+    return (
+      <div style={{ minHeight: place?.height }}>
+        <p className="muted feed-loading">Loading posts…</p>
+      </div>
+    );
+  }
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
   const groups = hideExpired(
     groupThreads(items.filter((item) => item.kind === 1)),
@@ -1107,10 +1214,10 @@ function PostList({
             ref={loadButton}
             className="load-older"
             type="button"
-            disabled={paging === "loading" || !relay.connected}
+            disabled={loadingOlder || !relay.connected}
             onClick={() => setPaging("loading")}
           >
-            {paging === "loading"
+            {loadingOlder
               ? "Loading older posts…"
               : paging === "error"
                 ? "Retry loading older posts"
