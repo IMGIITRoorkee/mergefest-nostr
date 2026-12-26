@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { finalizeEvent } from "nostr-tools";
+import { newSecretKey } from "../src/lib/keys";
+import { buildRepost, embeddedOriginal, mergeReposts } from "../src/lib/reposts";
+
+const author = newSecretKey();
+const meera = newSecretKey();
+const original = finalizeEvent(
+  { kind: 1, created_at: 1765000000, tags: [], content: "Exam moved" },
+  author,
+);
+const good = buildRepost(original, "ws://relay.test", meera, 1765000100);
+
+function withContent(content: string) {
+  return finalizeEvent(
+    { kind: 6, created_at: 1765000100, tags: good.tags, content },
+    meera,
+  );
+}
+
+describe("reposts", () => {
+  it("shows a good repost once, with who reposted it", () => {
+    const { posts, repostedBy } = mergeReposts([good, original]);
+    expect(posts.map((p) => p.id)).toEqual([original.id]);
+    expect(repostedBy.get(original.id)).toEqual([good.pubkey]);
+  });
+
+  it("rejects forged content", () => {
+    const forged = withContent(JSON.stringify({ ...original, content: "Fake notice" }));
+    expect(embeddedOriginal(forged)).toBeNull();
+    expect(mergeReposts([forged]).posts).toEqual([]);
+  });
+
+  it("uses the fetched original when content is empty", () => {
+    const empty = withContent("");
+    const fetched = new Map([[original.id, original]]);
+    expect(mergeReposts([empty], fetched).posts).toEqual([original]);
+  });
+
+  it("shows nothing when the original is hidden", () => {
+    expect(mergeReposts([withContent("")]).posts).toEqual([]);
+  });
+
+  it("reposts the original when reposting a repost", () => {
+    const again = buildRepost(good, "ws://relay.test", author);
+    expect(again.tags[0][1]).toBe(original.id);
+  });
+});
