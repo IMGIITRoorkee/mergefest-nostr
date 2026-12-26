@@ -19,3 +19,11 @@ if (import.meta.env.DEV && location.pathname === "/benchmark") {
       <App />
     </StrictMode>,
   );
+
+// Lets a phone open Chaupal with no network, to check a printed notice. Only in a build:
+// in development it would serve stale files.
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
