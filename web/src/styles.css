@@ -1268,6 +1268,10 @@ label.poll-choice {
   margin: 0 0 6px;
 }
 
+.print-expiry {
+  font-weight: 700;
+}
+
 @media print {
   :root:has(body.printing-notice) {
     background: #fff;

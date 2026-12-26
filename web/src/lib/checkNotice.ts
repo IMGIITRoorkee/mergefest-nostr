@@ -1,4 +1,5 @@
 import { verifyEvent, type Event } from "nostr-tools";
+import { expiresAt, isExpired } from "./expiry";
 import type { MemberRole } from "./handles";
 import type { SavedList } from "./savedMembers";
 
@@ -22,7 +23,15 @@ export type CantTellReason =
   | "needs-internet"; // the code only has the notice's id
 
 export type NoticeCheck =
-  | { verdict: "real"; event: Event; handle: string; role?: MemberRole; listFetchedAt: number }
+  | {
+      verdict: "real";
+      event: Event;
+      handle: string;
+      role?: MemberRole;
+      listFetchedAt: number;
+      /** When it expired (NIP-40), if it has. */
+      expiredAt?: number;
+    }
   | { verdict: "not-valid" }
   | {
       verdict: "cant-tell";
@@ -75,5 +84,6 @@ export function checkNotice(
     return { verdict: "cant-tell", reason: "old-list", ...known };
   }
   if (!handle) return { verdict: "cant-tell", reason: "unknown-key", ...known };
-  return { verdict: "real", event, handle, role, listFetchedAt: handles.fetchedAt };
+  const expiredAt = isExpired(event, now / 1000) ? expiresAt(event)! : undefined;
+  return { verdict: "real", event, handle, role, listFetchedAt: handles.fetchedAt, expiredAt };
 }

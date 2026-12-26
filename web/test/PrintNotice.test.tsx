@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { Post } from "../src/components/Post";
+import { PrintNotice } from "../src/components/PrintNotice";
+import { formatFullTime } from "../src/lib/posts";
 import { saveRoles } from "../src/lib/savedMembers";
 import { sampleText, signedPost } from "./noticeText";
 
@@ -32,6 +34,16 @@ describe("Print", () => {
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["Expires", 3600],
+    ["Expired", -60],
+  ])("prints that a notice %s on a date", (word, fromNow) => {
+    const at = Math.floor(Date.now() / 1000) + fromNow;
+    const post = signedPost("Mess closed tonight", [["expiration", String(at)]]);
+    render(<PrintNotice event={post} onClose={() => {}} />);
+    expect(screen.getByRole("dialog")).toHaveTextContent(`${word} on ${formatFullTime(at)}`);
   });
 
   it("warns before printing a notice too long to check offline", async () => {
