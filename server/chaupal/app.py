@@ -101,7 +101,10 @@ def create_app(
         else:
             member = store.member_by_handle(name.lower())
             members = [member] if member else []
-        return {"names": {m["handle"]: m["pubkey"] for m in members}}
+        result = {"names": {m["handle"]: m["pubkey"] for m in members}}
+        if settings.public_url is not None:
+            result["relays"] = {m["pubkey"]: [settings.public_url] for m in members}
+        return result
 
     @app.get("/api/polls/{poll_id}/results")
     async def poll_results(poll_id: str, pubkey: str | None = None):
