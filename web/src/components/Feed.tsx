@@ -31,6 +31,7 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
+import { DELETION_KIND, removeDeleted } from "../lib/deletions";
 import type { Handles } from "../lib/handles";
 import { useLikes } from "../lib/likes";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
@@ -52,6 +53,7 @@ import { POLL_KIND, parsePoll } from "../lib/polls";
 import { MAX_REACTION_BATCH_IDS } from "../lib/reactions";
 import { PollCard } from "./PollCard";
 import { Composer, type ReplyDraft } from "./Composer";
+import { Delete } from "./Delete";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
@@ -474,16 +476,21 @@ function PostList({
     const filter: Filter = { kinds: FEED_KINDS, limit: PAGE_SIZE };
     // Live edits only. The saved profiles are fetched by author below.
     const profileFilter: Filter = { kinds: [PROFILE_KIND], limit: 0 };
+    // Deletions (NIP-09). The relay has already removed deleted posts from what it sends, so
+    // on the first load we only want new ones (limit 0 means "nothing saved, just live").
+    const deletionFilter: Filter = { kinds: [DELETION_KIND], limit: 0 };
     if (tag) filter["#t"] = [tag];
     if (onlyAuthor) filter.authors = profileFilter.authors = [onlyAuthor];
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
       const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
       filter.since = since;
+      deletionFilter.since = since;
+      delete deletionFilter.limit;
       delete filter.limit;
     }
 
-    return subscribeToPosts(relay, [filter, profileFilter], {
+    return subscribeToPosts(relay, [filter, profileFilter, deletionFilter], {
       ontimeout() {
         setAttempt((n) => n + 1);
       },
@@ -503,6 +510,17 @@ function PostList({
         newest = Math.max(newest, Math.min(event.created_at, now));
         if (caughtUp) syncedTo.current = newest;
 
+        if (event.kind === DELETION_KIND) {
+          setFeed((current) => {
+            const shown = removeDeleted(current.shown, event);
+            const waiting = removeDeleted(current.waiting, event);
+            return shown === current.shown && waiting === current.waiting
+              ? current
+              : { shown, waiting };
+          });
+          setBookmarkedExtraItems((current) => removeDeleted(current, event));
+          return;
+        }
         if (!caughtUp) {
           count++;
           oldest = Math.min(oldest, event.created_at);
@@ -1083,6 +1101,9 @@ function PostList({
                         />
                       )}
                       {showReplies}
+                      {secretKey && currentPubkey === event.pubkey && (
+                        <Delete post={event} relay={relay} secretKey={secretKey} />
+                      )}
                     </div>
                     {currentPubkey === event.pubkey && (
                       <RelayStatus event={event} onRetry={onRetry} />

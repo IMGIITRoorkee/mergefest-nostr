@@ -401,6 +401,8 @@ class Relay:
                 if problem:
                     return False, f"rate-limited: {problem}"
             if not self.store.add_event(event):
+                if self.store.is_deleted(event):
+                    return False, "blocked: deleted by its author"
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"

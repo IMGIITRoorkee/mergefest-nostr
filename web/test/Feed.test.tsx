@@ -275,7 +275,7 @@ describe("Feed after a reconnect", () => {
   it("asks only for what it missed, and shows no post twice", () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
-    expect(sinceAskedFor(first)).toEqual([undefined, undefined]);
+    expect(sinceAskedFor(first)).toEqual([undefined, undefined, undefined]);
     const quiz = post("quiz", NOW - 100);
     const movie = post("movie", NOW - 200);
     send(first, [quiz, movie]);
@@ -284,7 +284,7 @@ describe("Feed after a reconnect", () => {
     const second = connectedRelay();
     rerender(feed(second));
     expect(first.subscriptions[0].closed).toBe(true);
-    expect(sinceAskedFor(second)).toEqual([NOW - 160, undefined]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 160, undefined, NOW - 160]);
     // The old posts stay while it catches up.
     expect(shownPosts()).toEqual(["quiz", "movie"]);
 
@@ -301,6 +301,7 @@ describe("Feed after a reconnect", () => {
     expect(first.subscriptions[0].filters).toEqual([
       { kinds: [1, 1068, 31922, 31923, 30023], "#t": ["quiz"], limit: 200 },
       { kinds: [0], limit: 0 },
+      { kinds: [5], limit: 0 },
     ]);
     send(first, [post("round one", NOW - 100)]);
 
@@ -311,6 +312,7 @@ describe("Feed after a reconnect", () => {
     expect(second.subscriptions[0].filters).toEqual([
       { kinds: [1, 1068, 31922, 31923, 30023], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], limit: 0 },
+      { kinds: [5], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
     expect(shownPosts()).toEqual(["round two", "round one"]);
@@ -324,7 +326,7 @@ describe("Feed after a reconnect", () => {
 
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([NOW - 70, undefined]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 70, undefined, NOW - 70]);
   });
 
   it("isn't fooled by a post dated in the future", () => {
@@ -335,7 +337,7 @@ describe("Feed after a reconnect", () => {
     vi.setSystemTime((NOW + 600) * 1000);
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([NOW - 60, undefined]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 60, undefined, NOW - 60]);
   });
 
   it("loads everything again if the connection dropped before EOSE", () => {
@@ -348,7 +350,7 @@ describe("Feed after a reconnect", () => {
 
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([undefined, undefined]);
+    expect(sinceAskedFor(second)).toEqual([undefined, undefined, undefined]);
     send(second, [post("newest", NOW - 10), post("older", NOW - 1000)]);
     expect(shownPosts()).toEqual(["newest", "older"]);
   });
@@ -364,7 +366,7 @@ describe("Feed after a reconnect", () => {
 
     const third = connectedRelay();
     rerender(feed(third));
-    expect(sinceAskedFor(third)).toEqual([NOW - 560, undefined]);
+    expect(sinceAskedFor(third)).toEqual([NOW - 560, undefined, NOW - 560]);
   });
 
   it("doesn't go back to the loading message", () => {

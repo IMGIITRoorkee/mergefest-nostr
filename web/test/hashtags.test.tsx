@@ -84,6 +84,7 @@ describe("tag feed", () => {
     expect(filters).toEqual([
       { kinds: [1, 1068, 31922, 31923, 30023], limit: 200, "#t": ["quiz"] },
       { kinds: [0], limit: 0 },
+      { kinds: [5], limit: 0 },
     ]);
     expect(screen.getByRole("heading", { name: "#quiz" })).toBeInTheDocument();
     act(() => handlers.oneose?.());
