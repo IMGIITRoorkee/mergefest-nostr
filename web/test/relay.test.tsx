@@ -26,10 +26,12 @@ async function expectRetryAfter(seconds: number) {
 describe("useRelay", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubGlobal("fetch", async () => Response.json({}));
     FakeRelay.all = [];
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("goes from connecting to connected, disconnected and back", async () => {
@@ -110,6 +112,16 @@ describe("useRelay", () => {
       await succeed();
       unmount();
       expect(FakeRelay.latest.closedByUs).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("leaves nothing running from before a reconnect", async () => {
+      const { unmount } = start();
+      await succeed();
+      await drop();
+      await wait(1000);
+      await succeed();
+      unmount();
       expect(vi.getTimerCount()).toBe(0);
     });
 

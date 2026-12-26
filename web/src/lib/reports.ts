@@ -1,4 +1,5 @@
 import { finalizeEvent, nip98, type Event } from "nostr-tools";
+import { nowSeconds } from "./clock";
 import { NOTICE_KIND, CALENDAR_KINDS } from "./events";
 
 export const reasons = {
@@ -26,7 +27,7 @@ export function signReport(post: Event, reason: keyof typeof reasons, key: Uint8
   return finalizeEvent(
     {
       kind: 1984,
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: nowSeconds(),
       content: "",
       tags,
     },
@@ -61,7 +62,7 @@ async function signedRequest(key: Uint8Array, path: string, method: string, reas
   const authorization = await nip98.getToken(
     url,
     method,
-    (event) => finalizeEvent(event, key),
+    (event) => finalizeEvent({ ...event, created_at: nowSeconds() }, key),
     true,
   );
   const headers = { Authorization: authorization };

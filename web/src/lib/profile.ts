@@ -1,4 +1,5 @@
 import type { Event } from "nostr-tools";
+import { nowSeconds as relayNowSeconds } from "./clock";
 
 export const MAX_NAME_LENGTH = 50;
 export const MAX_ABOUT_LENGTH = 300;
@@ -107,7 +108,7 @@ export function buildProfileContent(raw: Record<string, unknown>, draft: Profile
  */
 export function nextProfileTimestamp(
   previousCreatedAt: number | null,
-  nowSeconds: number = Math.floor(Date.now() / 1000),
+  nowSeconds: number = relayNowSeconds(),
 ): number {
   if (previousCreatedAt === null) return nowSeconds;
   return Math.max(nowSeconds, previousCreatedAt + 1);

@@ -73,7 +73,7 @@ describe("Join with sign-in", () => {
         return Response.json({
           members: [{ pubkey: publicKeyOf(key), handle: "meera", role: "student" }],
         });
-      joins.push(JSON.parse(init?.body ?? "{}").handle);
+      if (url.endsWith("/api/join")) joins.push(JSON.parse(init?.body ?? "{}").handle);
       return Response.json({ handle: "meera" }, { status: 201 });
     });
     const onReady = vi.fn();

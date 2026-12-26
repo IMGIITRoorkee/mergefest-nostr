@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Event, Relay } from "nostr-tools";
+import { checkClock } from "../src/lib/clock";
 import { publishToRelays } from "../src/lib/myRelays";
 import { RelayPool } from "../src/lib/pool";
 import { resetPostStatus, resultsFor } from "../src/lib/postStatus";
@@ -147,6 +148,27 @@ describe("RelayPool", () => {
     expect(at(B)[1].subscriptions[0].filters[0].since).toBe(5000 - 60);
     expect(seen).toEqual(["First"]);
     expect(eose).toBe(1);
+  });
+
+  it("doesn't skip posts after one dated ahead, when the computer's clock is fast", async () => {
+    vi.setSystemTime(6200 * 1000);
+    vi.stubGlobal("fetch", async () =>
+      Response.json({}, { headers: { Date: new Date(5000 * 1000).toUTCString() } }),
+    );
+    await checkClock(OUR);
+    vi.unstubAllGlobals();
+
+    const { pool } = setup();
+    pool.subscribe(B, [{ kinds: [1] }], { onevent() {} });
+    await flush();
+    at(B)[0].succeed();
+    await flush();
+    at(B)[0].subscriptions[0].onevent(post("Ten minutes ahead", 5600));
+    at(B)[0].drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    at(B)[1].succeed();
+    await flush();
+    expect(at(B)[1].subscriptions[0].filters[0].since).toBe(5000 - 60);
   });
 
   it("lets a feed stop loading when a relay can't be reached", async () => {

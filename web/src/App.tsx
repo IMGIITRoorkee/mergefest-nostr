@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "r
 import { useFollowList } from "./lib/followList";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
+import { ClockWarning } from "./components/ClockWarning";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
@@ -309,6 +310,7 @@ export default function App() {
         ) : (
           <>
             {error && <p className="error">{error}</p>}
+            <ClockWarning />
             {postCode !== null && (
               <SharedPost
                 key={postCode}

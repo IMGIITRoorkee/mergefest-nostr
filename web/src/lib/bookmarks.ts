@@ -1,4 +1,5 @@
 import { finalizeEvent, type Event, type EventTemplate } from "nostr-tools";
+import { nowSeconds as relayNowSeconds } from "./clock";
 import { isCalendarKind, parseCalendarEvent, type CalendarEvent } from "./events";
 
 export const BOOKMARK_LIST_KIND = 10003;
@@ -81,7 +82,7 @@ export function parseBookmarkList(listEvent: Event | null): {
 export function buildUpdatedBookmarkListTemplate(
   currentList: Event | null,
   target: BookmarkRef,
-  nowSeconds = Math.floor(Date.now() / 1000),
+  nowSeconds = relayNowSeconds(),
 ): EventTemplate {
   const { refs, keys, preservedTags } = parseBookmarkList(currentList);
   const targetKey = bookmarkKey(target);
@@ -108,7 +109,7 @@ export function buildSignedBookmarkList(
   currentList: Event | null,
   target: BookmarkRef,
   secretKey: Uint8Array,
-  nowSeconds = Math.floor(Date.now() / 1000),
+  nowSeconds = relayNowSeconds(),
 ): Event {
   return finalizeEvent(
     buildUpdatedBookmarkListTemplate(currentList, target, nowSeconds),

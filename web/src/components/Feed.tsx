@@ -31,6 +31,7 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
+import { nowSeconds } from "../lib/clock";
 import type { Handles } from "../lib/handles";
 import { useLikes } from "../lib/likes";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
@@ -499,8 +500,7 @@ function PostList({
         }
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
         // would skip everything posted between now and then, so never go past the present.
-        const now = Math.floor(Date.now() / 1000);
-        newest = Math.max(newest, Math.min(event.created_at, now));
+        newest = Math.max(newest, Math.min(event.created_at, nowSeconds()));
         if (caughtUp) syncedTo.current = newest;
 
         if (!caughtUp) {
