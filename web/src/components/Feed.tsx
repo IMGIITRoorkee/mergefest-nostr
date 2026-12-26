@@ -83,6 +83,8 @@ type Props = {
 };
 
 const PAGE_SIZE = 200;
+// After a moderation change, wait this long for another one before loading the older pages again.
+const MODERATION_WAIT_MS = 1000;
 const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
@@ -413,6 +415,10 @@ function PostList({
     !gaveUp &&
     (cursor === null || (until !== null && cursor.oldest > place.oldest));
   const loadingOlder = paging === "loading" || (reloading && until !== null);
+  // A moderator often hides several posts in a row. Each change clears the feed and starts this
+  // wait again, so the older pages load once, after the last one.
+  const [waited, setWaited] = useState(false);
+  const holdOlder = reloading && !waited;
   // If you were scrolled down, show nothing until every page is back. An older page can still move
   // a reply down under its post, and that would move what you're reading.
   const placeLoading = reloading && place.posts.length > 0;
@@ -624,7 +630,13 @@ function PostList({
   }, [until, paging, loadingOlder]);
 
   useEffect(() => {
-    if (until === null || !loadingOlder || !relay.connected) return;
+    if (!place) return;
+    const timer = setTimeout(() => setWaited(true), MODERATION_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [place]);
+
+  useEffect(() => {
+    if (until === null || !loadingOlder || holdOlder || !relay.connected) return;
 
     // Fetch the entire boundary second separately so ties cannot fill the older page.
     const filter: Filter = { kinds: FEED_KINDS, until };
@@ -653,7 +665,7 @@ function PostList({
         setPaging("idle");
       },
     });
-  }, [relay, tag, onlyAuthor, until, loadingOlder, pageSize]);
+  }, [relay, tag, onlyAuthor, until, loadingOlder, holdOlder, pageSize]);
 
   useEffect(() => {
     if (!viewerPubkey || (loading && view !== "bookmarks")) return;

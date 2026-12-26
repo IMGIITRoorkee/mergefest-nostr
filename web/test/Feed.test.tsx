@@ -967,6 +967,8 @@ describe("Feed while you're reading", () => {
 
     /** The relay's answer to the newest request, from these posts, two at a time. */
     function answer(relay: FakeRelay, visible: Event[]) {
+      // Older pages wait a second in case there are more changes.
+      act(() => vi.advanceTimersByTime(1000));
       const { filters } = feedSubs(relay).at(-1)!;
       const found = filters
         .filter((f) => f.kinds?.includes(1))
@@ -1119,6 +1121,28 @@ describe("Feed while you're reading", () => {
       answer(relay, visible);
       expect(shownPosts()).toEqual(visible.map((p) => p.content));
       expect(top("post 4")).toBe(before);
+    });
+
+    it("loads the older pages once when several posts are hidden in a row", async () => {
+      const relay = await readingPages(5);
+      const before = top("post 6");
+      const olderPages = () =>
+        relay.subscriptions.filter((s) => s.filters.some((f) => f.until !== undefined)).length;
+      const loaded = olderPages();
+      for (let hidden = 1; hidden <= 3; hidden++) {
+        moderate(relay, `v${hidden + 1}`);
+        // The posts go straight away. Only loading the older ones waits.
+        expect(shownPosts()).toEqual([]);
+        send(relay, all.slice(hidden, hidden + 2));
+        act(() => vi.advanceTimersByTime(900));
+      }
+      expect(olderPages()).toBe(loaded);
+
+      act(() => vi.advanceTimersByTime(100));
+      answer(relay, all.slice(3));
+      expect(olderPages()).toBe(loaded + 1);
+      expect(shownPosts()).toEqual(["post 4", "post 5", "post 6"]);
+      expect(top("post 6")).toBe(before);
     });
 
     it("shows what it has and offers a retry when an older page fails", async () => {
