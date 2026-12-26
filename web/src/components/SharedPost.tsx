@@ -99,6 +99,7 @@ export function SharedPost({ code, relay, connected, handles, secretKey, backHre
         <div className="feed">
           <div>
             <Post
+              handles={handles}
               event={post}
               profile={profile}
               handle={handles.get(post.pubkey)}

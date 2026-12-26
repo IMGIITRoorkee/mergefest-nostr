@@ -11,7 +11,10 @@ import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 import { RoleBadge } from "./RoleBadge";
 
+import type { Handles } from "../lib/handles";
+
 type Props = {
+  handles?: Handles;
   event: Event;
   relayUrl?: string;
   children?: React.ReactNode;
@@ -49,6 +52,7 @@ function validHttpsUrl(raw?: string): string | undefined {
 
 export function Post({
   event,
+  handles,
   relayUrl,
   profile,
   handle,
@@ -194,7 +198,7 @@ export function Post({
         {notice ? (
           <LongNotice event={event} editor={noticeEditor} />
         ) : (
-          <TextContent content={event.content} />
+          <TextContent content={event.content} handles={handles} />
         )}
         {pollContent}
         <footer className="post-actions">
