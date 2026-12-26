@@ -211,11 +211,23 @@ describe("opening a shared post", () => {
     });
     const permalink = document.querySelector<HTMLAnchorElement>(".post-permalink")!;
     expect(permalink.href).toBe(postLink(note, RELAY_URL));
+    const openReactions = () =>
+      relay.subscriptions.filter((sub) => !sub.closed && sub.filters[0].kinds?.includes(7));
+    await waitFor(() => expect(openReactions()).toHaveLength(1));
+    const feedReactions = openReactions()[0];
     fireEvent.click(permalink);
     expect(window.location.search).toContain("?post=nevent1");
     expect(new URLSearchParams(window.location.search).get("tag")).toBe("quiz");
     expect(feed.closed).toBe(false);
+    expect(feedReactions.closed).toBe(true);
     expect(screen.getByRole("link", { name: /Back to feed/ })).toBeInTheDocument();
+    const shared = relay.subscriptions.find((sub) => sub.filters[0].ids?.includes(note.id))!;
+    act(() => {
+      shared.onevent(note);
+      shared.oneose();
+    });
+    await waitFor(() => expect(openReactions()).toHaveLength(1));
+    const sharedReactions = openReactions()[0];
     act(() => window.history.back());
     await waitFor(() => expect(window.location.search).toBe("?tag=quiz"));
     await waitFor(() =>
@@ -227,6 +239,8 @@ describe("opening a shared post", () => {
           !sub.closed && sub.filters.some((filter) => filter.kinds?.includes(1) && !filter.ids),
       ),
     ).toBe(true);
+    expect(sharedReactions.closed).toBe(true);
+    await waitFor(() => expect(openReactions()).toHaveLength(1));
   });
 });
 
