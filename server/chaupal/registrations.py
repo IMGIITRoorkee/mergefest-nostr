@@ -156,6 +156,14 @@ def registration(store, member, workshop, action="status", revision=None):
         return result
 
 
+def use_ticket(store, ticket):
+    with store.db:
+        return store.db.execute(
+            "DELETE FROM signup_tickets WHERE ticket=? AND expires>? RETURNING member,workshop",
+            (ticket, int(time.time())),
+        ).fetchone()
+
+
 def install(app: FastAPI, store):
     @app.post("/api/registrations")
     async def signup(request: Request):
@@ -182,8 +190,9 @@ def install(app: FastAPI, store):
             or action not in ("join", "leave", "status", "ticket")
         ):
             raise HTTPException(400, "Invalid registration")
+        run = store.read if action == "status" else store.write
         return JSONResponse(
-            registration(store, member, workshop, action, data.get("revision")),
+            await run(registration, store, member, workshop, action, data.get("revision")),
             headers={"Cache-Control": "no-store"},
         )
 
@@ -192,19 +201,14 @@ def install(app: FastAPI, store):
         await socket.accept()
         try:
             ticket = await asyncio.wait_for(socket.receive_text(), 5)
-            with store.db:
-                row = store.db.execute(
-                    "DELETE FROM signup_tickets WHERE ticket=? AND expires>? "
-                    "RETURNING member,workshop",
-                    (ticket, int(time.time())),
-                ).fetchone()
+            row = await store.write(use_ticket, store, ticket)
             if not row:
                 await socket.close(1008)
                 return
             previous = None
             while True:
                 # Read a consistent snapshot across relay workers and CLI moderation.
-                status = registration(store, *row)
+                status = await store.read(registration, store, *row)
                 if status != previous:
                     await socket.send_json(status)
                     previous = status

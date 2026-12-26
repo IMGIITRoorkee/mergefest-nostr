@@ -156,7 +156,11 @@ def test_join_checks_reservation_committed_by_another_connection(client, setting
         if statement == "BEGIN IMMEDIATE":
             join_started.set()
 
-    store.db.set_trace_callback(observe_transaction)
+    def trace(callback):
+        # The join writes on the writer thread, which has its own connection.
+        client.portal.call(store.write, lambda: store.db.set_trace_callback(callback))
+
+    trace(observe_transaction)
     try:
         headers = {"Authorization": auth_header(new_key())}
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -172,7 +176,7 @@ def test_join_checks_reservation_committed_by_another_connection(client, setting
         accepted = client.post("/api/join", json={"handle": "physics-lab"}, headers=headers)
         assert accepted.status_code == 201
     finally:
-        store.db.set_trace_callback(None)
+        trace(None)
 
 
 def test_admin_settings(monkeypatch, new_key):

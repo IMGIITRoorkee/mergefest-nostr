@@ -97,7 +97,7 @@ def create_app(
     async def nostr_json(name: str | None = None):
         # Maps handles to keys, so "quizclub@this-server" can be checked (NIP-05).
         if name is None:
-            members = store.members()
+            members = await store.read(store.members)
         else:
             member = store.member_by_handle(name.lower())
             members = [member] if member else []
@@ -105,10 +105,13 @@ def create_app(
 
     @app.get("/api/polls/{poll_id}/results")
     async def poll_results(poll_id: str, pubkey: str | None = None):
-        poll = store.poll(poll_id)
-        if poll is None:
+        def count():
+            poll = store.poll(poll_id)
+            return None if poll is None else poll.results(store.poll_votes(poll_id), pubkey)
+
+        results = await store.read(count)
+        if results is None:
             raise HTTPException(404, "unknown poll")
-        results = poll.results(store.poll_votes(poll_id), pubkey)
         return JSONResponse(results, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/members")
@@ -116,7 +119,7 @@ def create_app(
         return {
             "members": [
                 {"pubkey": m["pubkey"], "handle": m["handle"], "role": m["role"]}
-                for m in store.members()
+                for m in await store.read(store.members)
             ]
         }
 
@@ -127,7 +130,7 @@ def create_app(
         now = store.now()
         cached_at = trending_cache["at"]
         if cached_at is None or abs(now - cached_at) >= TRENDING_CACHE_SECONDS:
-            trending_cache["tags"] = store.trending_tags()
+            trending_cache["tags"] = await store.read(store.trending_tags)
             trending_cache["at"] = now
         return {"tags": trending_cache["tags"]}
 
@@ -147,7 +150,8 @@ def create_app(
             except ValueError:
                 pass
 
-        events = store.query(
+        events = await store.read(
+            store.query,
             [{"authors": [member["pubkey"]], "kinds": list(CALENDAR_KINDS)}],
             settings.max_limit,
         )
@@ -174,7 +178,7 @@ def create_app(
             raise HTTPException(404, "sign-in is not set up on this server")
         state, verifier = new_state(), new_verifier()
         login_cookie = secrets.token_urlsafe(32)
-        store.save_pending_sign_in(state, verifier, token_hash(login_cookie))
+        await store.write(store.save_pending_sign_in, state, verifier, token_hash(login_cookie))
         query = urlencode(
             {
                 "response_type": "code",
@@ -216,7 +220,7 @@ def create_app(
             return PlainTextResponse(
                 "Open the sign-in in the same browser where you started it.\n", status_code=400
             )
-        store.forget_pending_sign_in(state)
+        await store.write(store.forget_pending_sign_in, state)
 
         try:
             async with httpx.AsyncClient(
@@ -251,7 +255,9 @@ def create_app(
 
         # Only the keyed form of the id is kept, and the cookie only carries a random value.
         cookie_value = secrets.token_urlsafe(32)
-        store.save_sign_in(token_hash(cookie_value), account_id(settings.secret, subject))
+        await store.write(
+            store.save_sign_in, token_hash(cookie_value), account_id(settings.secret, subject)
+        )
         response = RedirectResponse(settings.web_url, status_code=303)
         response.delete_cookie(LOGIN_COOKIE_NAME, path=LOGIN_COOKIE_PATH)
         response.set_cookie(
@@ -286,7 +292,9 @@ def create_app(
 
         if settings.open_join:
             try:
-                store.add_member(pubkey, handle.strip().lower(), check_protected=True)
+                await store.write(
+                    lambda: store.add_member(pubkey, handle.strip().lower(), check_protected=True)
+                )
             except ValueError as error:
                 return JSONResponse({"error": str(error)}, 409)
             return JSONResponse(store.member(pubkey), 201)
@@ -296,7 +304,9 @@ def create_app(
         if not cookie:
             return JSONResponse({"error": "sign in with your institute account first"}, 401)
         try:
-            store.join_with_sign_in(token_hash(cookie), pubkey, handle.strip().lower())
+            await store.write(
+                store.join_with_sign_in, token_hash(cookie), pubkey, handle.strip().lower()
+            )
         except PermissionError as error:
             return JSONResponse({"error": str(error)}, 401)
         except ValueError as error:
@@ -312,7 +322,8 @@ def create_app(
         )
         if not pubkey:
             raise HTTPException(401, "signed request required")
-        return JSONResponse(store.hidden_notices(pubkey), headers={"Cache-Control": "no-store"})
+        notices = await store.read(store.hidden_notices, pubkey)
+        return JSONResponse(notices, headers={"Cache-Control": "no-store"})
 
     async def require_admin(request: Request):
         pubkey, _ = pubkey_from_header(
@@ -325,17 +336,18 @@ def create_app(
 
     @admin.get("/reports")
     async def reports():
-        return JSONResponse(store.reported_posts(), headers={"Cache-Control": "no-store"})
+        posts = await store.read(store.reported_posts)
+        return JSONResponse(posts, headers={"Cache-Control": "no-store"})
 
     @admin.get("/bans")
     async def bans():
-        return JSONResponse(store.banned(), headers={"Cache-Control": "no-store"})
+        return JSONResponse(await store.read(store.banned), headers={"Cache-Control": "no-store"})
 
     @admin.post("/bans/{pubkey}")
     async def ban(pubkey: str):
         if not HEX_64.fullmatch(pubkey):
             raise HTTPException(400, "pubkey must be 64 hex characters")
-        store.ban_key(pubkey)
+        await store.write(store.ban_key, pubkey)
         return JSONResponse({"banned": pubkey})
 
     @admin.delete("/bans/{pubkey}")
@@ -343,19 +355,19 @@ def create_app(
         if not HEX_64.fullmatch(pubkey):
             raise HTTPException(400, "pubkey must be 64 hex characters")
         try:
-            store.unban_key(pubkey)
+            await store.write(store.unban_key, pubkey)
         except ValueError as error:
             raise HTTPException(404, str(error)) from None
         return JSONResponse({"unbanned": pubkey})
 
     async def change_visibility(post_id: str, hidden: bool, reason: str = ""):
-        if not store.set_hidden(post_id, hidden, reason):
+        if not await store.write(store.set_hidden, post_id, hidden, reason):
             raise HTTPException(404, "post not found")
         relay.wake()  # every process's feed reader sends the new version
         return {"id": post_id, "hidden": hidden}
 
     async def change_slot_visibility(address: str, hidden: bool):
-        if not store.set_hidden_address(address, hidden):
+        if not await store.write(store.set_hidden_address, address, hidden):
             raise HTTPException(404, "profile or event not found")
         relay.wake()
 

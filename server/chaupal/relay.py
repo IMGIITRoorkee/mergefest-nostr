@@ -122,10 +122,15 @@ class Client:
 
         # REQs whose EOSE hasn't been sent yet.
         self.loads = 0
-        # The subscription whose saved events are being queued, and its live events, which have
-        # to come after the EOSE.
+        # The subscription whose saved events are being queued, and its live events with their
+        # feed rows, which have to come after the EOSE.
         self.loading_sub: str | None = None
-        self.held: list[str] = []
+        self.held: list[tuple[float, str]] = []
+
+        # The id of the event this client sent and hasn't had an OK for, and the live copies
+        # of it, which have to come after the OK.
+        self.unanswered: str | None = None
+        self.before_ok: list[tuple[str, float, str]] = []
 
         # When the message being sent now was started, or None between messages.
         self.sending_since: float | None = None
@@ -156,15 +161,24 @@ class Client:
                 metrics.req_finished(time.perf_counter() - started)
 
         self._queue_answer(to_json(["EOSE", sub_id]), eose_sent)
-        for text in self.held:
+        for _, text in self.held:
             self.queue.put_nowait((text, None))
         self.held = []
         self.loading_sub = None
 
-    def live(self, sub_id: str, text: str) -> bool:
+    def saved_up_to(self, since: int) -> None:
+        """Forget held rows that the saved events turned out to include."""
+        self.since[self.loading_sub] = since
+        self.held = [(seq, text) for seq, text in self.held if seq > since]
+
+    def live(
+        self, sub_id: str, text: str, seq: float = math.inf, event_id: str | None = None
+    ) -> bool:
         """Queue a live event. Returns False if too many are waiting already."""
-        if sub_id == self.loading_sub:
-            self.held.append(text)
+        if event_id is not None and event_id == self.unanswered:
+            self.before_ok.append((sub_id, seq, text))
+        elif sub_id == self.loading_sub:
+            self.held.append((seq, text))
         elif self.loads:
             self.queue.put_nowait((text, None))
         elif self.live_waiting >= self.max_queue:
@@ -330,7 +344,7 @@ class Relay:
         kind = message[0]
         if kind == "EVENT" and len(message) == 2:
             async with self.posting:
-                self.on_event(client, message[1])
+                await self.on_event(client, message[1])
                 # Let the writers send it before the next one is taken. Without this, a burst
                 # fills every queue before any writer has a turn, and healthy clients are dropped.
                 await asyncio.sleep(0)
@@ -350,15 +364,35 @@ class Relay:
             name = kind if len(kind) <= 16 else kind[:16] + "…"
             client.answer("NOTICE", f"error: can't handle this {name} message")
 
-    def on_event(self, client: Client, event: object) -> None:
+    async def on_event(self, client: Client, event: object) -> None:
         event_id = event.get("id", "") if isinstance(event, dict) else ""
         if not is_text(event_id) or len(event_id) > 64:
             event_id = ""
 
-        accepted, reason = self.accept_event(event, client)
-        if self.metrics:
-            self.metrics.event(accepted, reason)
-        client.answer("OK", event_id, accepted, reason)
+        # The feed reader can see the event as soon as it's saved, before this gets its turn
+        # again. It holds back this client's copy until the OK is queued.
+        client.unanswered = event_id or None
+        try:
+            accepted, reason = await self.post(event, client)
+            if self.metrics:
+                self.metrics.event(accepted, reason)
+            client.answer("OK", event_id, accepted, reason)
+        finally:
+            client.unanswered = None
+            held, client.before_ok = client.before_ok, []
+            for sub_id, seq, text in held:
+                self.deliver(client, sub_id, text, seq)
+
+    async def post(self, event: object, client: Client | None = None) -> tuple[bool, str]:
+        """accept_event() on the writer thread, then tell the feed reader."""
+        accepted, reason = await self.store.write(self.accept_event, event, client)
+        if accepted:
+            # add_event() put the event in the feed, unless it's a report: those are never sent.
+            try:
+                self.wake()
+            except Exception:
+                log.exception("unexpected error waking feed reader after EVENT %s", event["id"])
+        return accepted, reason
 
     def accept_event(self, event: object, client: Client | None = None) -> tuple[bool, str]:
         """Save an event, or say why not.
@@ -410,12 +444,6 @@ class Relay:
             log.exception("unexpected error saving EVENT %s", event["id"])
             return False, "error: could not save that event, please try again"
 
-        # The OK is queued before the feed reader can queue the event, so it comes first.
-        # add_event() put the event in the feed, unless it's a report: those are never sent.
-        try:
-            self.wake()
-        except Exception:
-            log.exception("unexpected error waking feed reader after EVENT %s", event["id"])
         return True, ""
 
     def rate_limit(self, client: Client, pubkey: str) -> str | None:
@@ -537,13 +565,18 @@ class Relay:
 
         # A REQ with an id that's already open replaces the old one. Feed rows up to `since`
         # are in the saved events, so the reader only sends this subscription newer ones.
-        # Nothing may await between the snapshot and subscribing, or the reader could pass
-        # rows this subscription should get.
+        # The snapshot runs on another thread, so the subscription is added first and holds
+        # every row that matches. A row the reader passed before that was saved before the
+        # snapshot began, so it's among the saved events. Once `since` is known, held rows
+        # up to it are forgotten.
         try:
-            since, version, events = self.store.snapshot(filters, self.settings.max_limit)
             client.subscriptions[sub_id] = filters
-            client.since[sub_id] = since
+            client.since[sub_id] = 0
             client.start_load(sub_id)
+            since, version, events = await self.store.read(
+                self.store.snapshot, filters, self.settings.max_limit
+            )
+            client.saved_up_to(since)
             if sub_id.startswith(FEED_PREFIX):
                 # A reconnect may have missed a hide or unhide while offline.
                 client.answer("VISIBILITY", sub_id, version)
@@ -571,6 +604,7 @@ class Relay:
         """Send new feed rows to this loop's clients, in order, until they've all gone."""
         seen = self.store.latest_seq()
         pruned_at = time.monotonic()
+        pruning: asyncio.Task | None = None
         waker = self.wakers[loop]
         while True:
             with suppress(asyncio.TimeoutError):
@@ -594,13 +628,22 @@ class Relay:
                     # Let the writers send it before the next one, so a burst doesn't fill
                     # every queue at once and drop healthy clients.
                     await asyncio.sleep(0)
-                if time.monotonic() - pruned_at > FEED_PRUNE_SECONDS:
+                if time.monotonic() - pruned_at > FEED_PRUNE_SECONDS and (
+                    pruning is None or pruning.done()
+                ):
                     pruned_at = time.monotonic()
-                    self.store.prune_feed()
+                    # Not awaited: it can wait for the write lock, and nothing is sent meanwhile.
+                    pruning = asyncio.create_task(self.prune_feed())
             except Exception:
                 # Most likely the database was busy for too long. Try again next time,
                 # from the same place, so nothing is skipped.
                 log.exception("couldn't read the feed")
+
+    async def prune_feed(self) -> None:
+        try:
+            await self.store.write(self.store.prune_feed)
+        except Exception:
+            log.exception("couldn't prune the feed")  # tried again next time
 
     @property
     def visibility_version(self) -> str:
@@ -624,7 +667,7 @@ class Relay:
                     message = ("VISIBILITY", sub_id, version)
                     if sub_id == client.loading_sub:
                         # The post that was hidden may be held back, and this has to follow it.
-                        client.held.append(to_json(message))
+                        client.held.append((seq, to_json(message)))
                     else:
                         client.answer(*message)
 
@@ -644,10 +687,15 @@ class Relay:
                 continue
             for sub_id, filters in client.subscriptions.items():
                 if seq > client.since[sub_id] and matches_any(filters, event):
-                    if not client.live(sub_id, f'["EVENT", {to_json(sub_id)}, {event_json}]'):
-                        self.drop(
-                            client,
-                            "error: you read too slowly, so you were disconnected",
-                            slow=True,
-                        )
+                    text = f'["EVENT", {to_json(sub_id)}, {event_json}]'
+                    if not self.deliver(client, sub_id, text, seq, event["id"]):
                         break
+
+    def deliver(
+        self, client: Client, sub_id: str, text: str, seq: float, event_id: str | None = None
+    ) -> bool:
+        """Give a client a live event, or drop it for reading too slowly."""
+        if client.live(sub_id, text, seq, event_id):
+            return True
+        self.drop(client, "error: you read too slowly, so you were disconnected", slow=True)
+        return False

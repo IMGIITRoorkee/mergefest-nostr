@@ -47,7 +47,9 @@ def require_peer(request: Request, body: bytes | None = None) -> None:
 @router.get("/snapshot")
 async def snapshot(request: Request):
     require_peer(request)
-    data = encode(request.app.state.store.backup_snapshot(primary=True))
+    store = request.app.state.store
+    # It writes the first time, to give this database its id.
+    data = encode(await store.write(lambda: store.backup_snapshot(primary=True)))
     headers = {"ETag": etag(data), "Cache-Control": "private, no-store"}
     if request.headers.get("if-none-match") == headers["ETag"]:
         return Response(status_code=304, headers=headers)
@@ -77,7 +79,7 @@ async def upload(request: Request):
         raise HTTPException(400, "invalid batch") from None
     if not isinstance(events, list) or not 1 <= len(events) <= BATCH_SIZE:
         raise HTTPException(400, "expected 1 to 100 events")
-    if not relay.store.allow_import(len(events), BATCH_SIZE):
+    if not await relay.store.write(relay.store.allow_import, len(events), BATCH_SIZE):
         raise HTTPException(429, "peer rate limit", headers={"Retry-After": "1"})
 
     results = []
@@ -91,7 +93,7 @@ async def upload(request: Request):
         ):
             result = (False, "invalid: ephemeral event")
         else:
-            result = relay.accept_event(event)
+            result = await relay.post(event)
             await asyncio.sleep(0)
         results.append(result)
         if relay.metrics:

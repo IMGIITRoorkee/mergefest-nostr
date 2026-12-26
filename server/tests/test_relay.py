@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 import pytest
@@ -368,6 +369,87 @@ def test_failed_event_save_answers_with_ok_false_and_no_details(
         assert "database is locked" not in ok[3]
         assert "/tmp/secret.db" not in ok[3]
     assert "database is locked" in caplog.text
+
+
+def test_ok_comes_before_the_live_copy_when_the_feed_reader_sees_the_event_first(
+    client, member_key, store, monkeypatch
+):
+    add_event = store.add_event
+
+    def slow_to_return(event):
+        added = add_event(event)  # committed: the feed reader can see it now
+        time.sleep(0.3)  # several FEED_POLL_SECONDS
+        return added
+
+    monkeypatch.setattr(store, "add_event", slow_to_return)
+    event = sign_event(member_key, 1, "quiz at 6")
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "mine", {})
+        assert receive(ws) == ["EOSE", "mine"]
+        send(ws, "EVENT", event)
+        assert receive(ws) == ["OK", event["id"], True, ""]
+        assert receive(ws) == ["EVENT", "mine", event]
+
+
+def test_posts_made_while_a_snapshot_runs_arrive_exactly_once(
+    client, member_key, store, monkeypatch
+):
+    snapshot = store.snapshot
+    before_query, query_now, after_query, finish = (threading.Event() for _ in range(4))
+
+    def paused_snapshot(filters, max_limit):
+        before_query.set()
+        assert query_now.wait(5)
+        result = snapshot(filters, max_limit)
+        after_query.set()
+        assert finish.wait(5)
+        return result
+
+    monkeypatch.setattr(store, "snapshot", paused_snapshot)
+    saved = sign_event(member_key, 1, "posted before the query")
+    live = sign_event(member_key, 1, "posted after the query")
+    with client.websocket_connect("/") as reader, client.websocket_connect("/") as poster:
+        send(reader, "REQ", "feed", {})
+        assert before_query.wait(5)
+        send(poster, "EVENT", saved)
+        assert receive(poster) == ["OK", saved["id"], True, ""]
+        query_now.set()
+        assert after_query.wait(5)
+        send(poster, "EVENT", live)
+        assert receive(poster) == ["OK", live["id"], True, ""]
+        time.sleep(0.2)  # let the feed reader pass both rows
+        finish.set()
+
+        assert receive(reader) == ["EVENT", "feed", saved]
+        assert receive(reader) == ["EOSE", "feed"]
+        assert receive(reader) == ["EVENT", "feed", live]
+        # Nothing else is waiting: the next message answers the next request.
+        send(reader, "CLOSE", "feed")
+        send(reader, "REQ", "after", {"ids": ["0" * 64]})
+        assert receive(reader) == ["EOSE", "after"]
+
+
+def test_live_events_arrive_while_pruning_waits_for_the_write_lock(
+    client, member_key, store, monkeypatch
+):
+    pruning, finish = threading.Event(), threading.Event()
+
+    def waiting_prune():
+        pruning.set()
+        finish.wait(3)  # as long as a busy database could hold it up
+
+    monkeypatch.setattr(store, "prune_feed", waiting_prune)
+    monkeypatch.setattr("chaupal.relay.FEED_PRUNE_SECONDS", 0)
+    event = sign_event(member_key, 1, "from another process")
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "feed", {})
+        assert receive(ws) == ["EOSE", "feed"]
+        assert pruning.wait(2)
+        started = time.monotonic()
+        store.add_event(event)
+        assert receive(ws) == ["EVENT", "feed", event]
+        assert time.monotonic() - started < 1
+        finish.set()
 
 
 def test_failed_req_answers_with_closed_and_keeps_other_subscriptions(

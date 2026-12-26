@@ -6,12 +6,15 @@ same transaction that saves it, and each process reads the rows it hasn't seen y
 relay.py). Hiding or unhiding a post adds a row too, so every process can tell its feeds.
 """
 
+import asyncio
 import json
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from pathlib import Path
 
@@ -195,14 +198,18 @@ class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
         self.now = now or time.time
-        # The feed and writes share one connection per relay process. Other
-        # processes may be writing too, so wait for them instead of failing.
+        # Other processes may be writing too, so wait for them instead of failing.
         # File-backed counts can use independent read-only connections off the relay loop.
         self.count_uri = (
             Path(path).resolve().as_uri() + "?mode=ro" if path and path != ":memory:" else None
         )
-        self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
+        # One connection for quick reads on the relay loop, and one for each of the two
+        # threads that write() and read() use. `db` is whichever belongs to this thread.
+        self._thread = threading.local()
+        self._connections: list[sqlite3.Connection] = []
+        self._writer: ThreadPoolExecutor | None = None
+        self._reader: ThreadPoolExecutor | None = None
+        self._main = self._connect()
         try:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
@@ -218,8 +225,46 @@ class Store:
                     (secrets.token_hex(16),),
                 )
         except Exception:
-            self.db.close()
+            self.close()
             raise
+        # A private in-memory database cannot be opened twice, so its calls run in place.
+        if self.count_uri:
+            self._writer = self._executor("chaupal-write")
+            self._reader = self._executor("chaupal-read")
+
+    @property
+    def db(self) -> sqlite3.Connection:
+        return getattr(self._thread, "db", self._main)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=BUSY_SECONDS, check_same_thread=False)
+        db.row_factory = sqlite3.Row
+        self._connections.append(db)
+        return db
+
+    def _executor(self, name: str) -> ThreadPoolExecutor:
+        def connect() -> None:
+            self._thread.db = self._connect()
+            self._thread.db.execute("PRAGMA foreign_keys = ON")
+
+        return ThreadPoolExecutor(1, thread_name_prefix=name, initializer=connect)
+
+    async def write(self, function, *args):
+        """Run a call that writes without holding up the event loop.
+
+        SQLite allows one writer at a time across all processes, so a write can wait up to
+        BUSY_SECONDS. All writes share one thread, and so happen in the order they're made.
+        """
+        return await self._run(self._writer, function, args)
+
+    async def read(self, function, *args):
+        """Run a read that returns many rows. WAL lets it go on while a write is waiting."""
+        return await self._run(self._reader, function, args)
+
+    async def _run(self, executor: ThreadPoolExecutor | None, function, args):
+        if executor is None:
+            return function(*args)
+        return await asyncio.get_running_loop().run_in_executor(executor, function, *args)
 
     def _use_wal(self) -> None:
         """WAL lets processes read while another one writes."""
@@ -319,7 +364,11 @@ class Store:
         )
 
     def close(self) -> None:
-        self.db.close()
+        for executor in (self._writer, self._reader):
+            if executor:
+                executor.shutdown()
+        for db in self._connections:
+            db.close()
 
     # ------------------------------------------------------------------ events
 
