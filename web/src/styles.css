@@ -1301,3 +1301,40 @@ label.poll-choice {
     break-inside: avoid;
   }
 }
+
+.role-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.role-club {
+  background: #6d28d9;
+}
+
+.role-bhawan {
+  background: #15803d;
+}
+
+.role-department {
+  background: #1d4ed8;
+}
+
+.directory ul {
+  padding-left: 0;
+  list-style: none;
+}
+
+.directory li a {
+  display: block;
+  padding: 10px 0;
+}
+
+.directory a,
+.tag-header a {
+  color: var(--accent);
+}
