@@ -75,8 +75,10 @@ it.each(["live", "after reconnect"])("refreshes posts when visibility changes %s
   act(() => active.oncustom(["VISIBILITY", active.id, "changed"]));
   expect(active.closed).toBe(true);
   expect(screen.queryByText("Example")).toBeNull();
-  expect(current.subscribe).toHaveBeenCalledTimes(3);
-  expect(current.subscribe.mock.calls[2][0][0]).toEqual({ kinds: [1, 31922, 31923], limit: 200 });
+  expect(current.subscribe.mock.calls.at(-1)![0][0]).toEqual({
+    kinds: [1, 1068, 31922, 31923, 30023],
+    limit: 200,
+  });
 });
 
 it("loads the admin queue and signs the hide request for the selected post", async () => {
@@ -95,10 +97,15 @@ it("loads the admin queue and signs the hide request for the selected post", asy
   );
   fireEvent.click(await screen.findByText("Review reports"));
   await screen.findByText("2 reporters");
+  fireEvent.change(screen.getByLabelText("Reason for the author (optional)"), {
+    target: { value: "  Off topic  " },
+  });
   fireEvent.click(screen.getByText("Hide"));
   await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
   const [url, options] = request.mock.calls[2];
   expect(url).toBe(window.location.origin + "/api/admin/posts/" + post.id + "/hide");
+  expect(JSON.parse(options.body)).toEqual({ reason: "Off topic" });
+  expect(screen.queryByLabelText("Reason for the author (optional)")).toBeNull();
   const event = JSON.parse(atob(options.headers.Authorization.split(" ")[1]));
   expect(verifyEvent(event)).toBe(true);
   expect(event.tags).toEqual(
@@ -107,6 +114,70 @@ it("loads the admin queue and signs the hide request for the selected post", asy
       ["method", "POST"],
     ]),
   );
+});
+
+const poll = finalizeEvent(
+  {
+    kind: 1068,
+    content: "Lunch?",
+    created_at: 1,
+    tags: [
+      ["option", "a", "Rice"],
+      ["option", "b", "Paneer"],
+      ["endsAt", "2"],
+    ],
+  },
+  newSecretKey(),
+);
+
+it("lets a member report a closed poll by event and author", async () => {
+  const { relay, subscribe } = connectedRelay();
+  const publish = vi.spyOn(relay, "publish").mockResolvedValue("");
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ counts: { a: 0, b: 0 }, selected: [], voters: 0 }),
+      ),
+  );
+  render(<Feed relay={relay} secretKey={newSecretKey()} handles={new Map()} />);
+  act(() => {
+    subscribe.mock.calls[0][1].onevent?.(poll);
+    subscribe.mock.calls[0][1].oneose?.();
+  });
+  await screen.findByText("0 voters");
+  fireEvent.click(screen.getByText("Report"));
+  fireEvent.change(screen.getByLabelText("Report reason"), { target: { value: "profanity" } });
+  fireEvent.click(screen.getByText("Send report"));
+  await screen.findByText("Report sent to admins");
+  expect(publish.mock.calls[0][0]).toMatchObject({
+    kind: 1984,
+    tags: [
+      ["e", poll.id, "profanity"],
+      ["p", poll.pubkey],
+    ],
+  });
+});
+
+it("shows admins the options of a hidden poll without fetching its results", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(
+      Response.json([{ post: poll, reporter_count: 1, reasons: ["spam"], hidden: true }]),
+    );
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  expect(await screen.findByText("Paneer")).toBeVisible();
+  expect(screen.getByText("Rice")).toBeVisible();
+  expect(screen.getByText("Unhide")).toBeEnabled();
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("bans the author of a reported post after confirming, and reloads the queue", async () => {
@@ -333,4 +404,153 @@ it("hides a reported profile by its address, so an edit doesn't break the hide",
   expect(request.mock.calls[2][0]).toBe(
     window.location.origin + "/api/admin/slots/hide?address=" + encodeURIComponent(address),
   );
+});
+
+it("refreshes private notices on hide and unhide, even with no public posts", async () => {
+  const { relay, subscribe } = connectedRelay();
+  const key = newSecretKey();
+  const url = window.location.origin + "/api/me/hidden-posts";
+  const notices = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(
+      Response.json([
+        { id: post.id, created_at: 1, reason: "Off topic" },
+        { id: poll.id, created_at: 2, reason: null },
+      ]),
+    )
+    .mockResolvedValueOnce(Response.json([]));
+  vi.stubGlobal("fetch", (path: string, options: RequestInit) =>
+    path === url ? notices(options) : Promise.resolve(Response.json({})),
+  );
+  render(<Feed relay={relay} handles={new Map()} secretKey={key} />);
+  await waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+  const auth = JSON.parse(atob(notices.mock.calls[0][0].headers.Authorization.split(" ")[1]));
+  expect(verifyEvent(auth)).toBe(true);
+  expect(auth.tags).toEqual(
+    expect.arrayContaining([
+      ["u", url],
+      ["method", "GET"],
+    ]),
+  );
+  function change(from: string, to: string) {
+    const sub = [...subscribe.mock.results]
+      .reverse()
+      .find((result) => result.value.id.startsWith("chaupal-feed:"))!.value;
+    act(() => {
+      sub.oncustom(["VISIBILITY", sub.id, from]);
+      sub.oncustom(["VISIBILITY", sub.id, to]);
+    });
+  }
+  change("initial", "hidden");
+  expect(await screen.findByText("Hidden by a moderator: Off topic")).toBeVisible();
+  expect(screen.getByText("Hidden by a moderator")).toBeVisible();
+  change("hidden", "visible");
+  await waitFor(() => expect(notices).toHaveBeenCalledTimes(3));
+  expect(screen.queryByText(/Hidden by a moderator/)).toBeNull();
+});
+
+it("removes notices when switching authors or signing out", async () => {
+  const { relay } = connectedRelay();
+  const notices = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([{ id: post.id, created_at: 1, reason: "Off topic" }]))
+    .mockResolvedValueOnce(Response.json([]));
+  vi.stubGlobal("fetch", (path: string) =>
+    String(path).endsWith("/api/me/hidden-posts") ? notices() : Promise.resolve(Response.json({})),
+  );
+  const props = { relay, handles: new Map() };
+  const { rerender } = render(<Feed {...props} secretKey={newSecretKey()} />);
+  await screen.findByText("Hidden by a moderator: Off topic");
+  rerender(<Feed {...props} secretKey={newSecretKey()} />);
+  expect(screen.queryByText(/Off topic/)).toBeNull();
+  await waitFor(() => expect(notices).toHaveBeenCalledTimes(2));
+  rerender(<Feed {...props} />);
+  expect(notices).toHaveBeenCalledTimes(2);
+});
+
+it("shows private moderation notices on All posts but not Bookmarks", async () => {
+  const { relay } = connectedRelay();
+  vi.stubGlobal("fetch", async (path: string) =>
+    String(path).endsWith("/api/me/hidden-posts")
+      ? Response.json([{ id: post.id, created_at: 1, reason: "Off topic" }])
+      : Response.json({}),
+  );
+  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  const notice = "Hidden by a moderator: Off topic";
+  expect(await screen.findByText(notice)).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+  expect(screen.queryByText(notice)).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
+  expect(await screen.findByText(notice)).toBeVisible();
+});
+
+it("keeps a reply and its expiry when a different post is hidden", () => {
+  const { relay, subscribe } = connectedRelay();
+  const key = newSecretKey();
+  const feed = (secretKey: Uint8Array) => (
+    <Feed relay={relay} handles={new Map()} secretKey={secretKey} />
+  );
+  const { rerender } = render(feed(key));
+  const other = finalizeEvent(
+    { kind: 1, content: "Unrelated", tags: [], created_at: 2 },
+    newSecretKey(),
+  );
+  function subscription() {
+    return [...subscribe.mock.results]
+      .reverse()
+      .find((r) => r.value.id.startsWith("chaupal-feed:"))!.value;
+  }
+  function load(version: string, events: (typeof post)[]) {
+    const sub = subscription();
+    act(() => {
+      sub.oncustom(["VISIBILITY", sub.id, version]);
+      for (const event of events) sub.onevent(event);
+      sub.oneose();
+    });
+  }
+  function refresh(version: string) {
+    const sub = subscription();
+    act(() => sub.oncustom(["VISIBILITY", sub.id, version]));
+    expect(screen.queryByText("Unrelated")).toBeNull();
+    load(version, [post]);
+  }
+  load("a", [other, post]);
+  fireEvent.click(screen.getAllByText("Reply")[1]);
+  fireEvent.change(screen.getByLabelText("New reply"), { target: { value: "See you there!" } });
+  fireEvent.change(screen.getByLabelText("Remove after"), { target: { value: "1d" } });
+  refresh("b");
+  expect(screen.getByLabelText("New reply")).toHaveValue("See you there!");
+  expect(screen.getByLabelText("Remove after")).toHaveValue("1d");
+  fireEvent.click(screen.getByText("Cancel"));
+  refresh("c");
+  expect(screen.queryByLabelText("New reply")).toBeNull();
+  fireEvent.click(screen.getByText("Reply"));
+  expect(screen.getByLabelText("New reply")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("New reply"), { target: { value: "Private draft" } });
+  rerender(feed(newSecretKey()));
+  load("c", [post]);
+  expect(screen.queryByLabelText("New reply")).toBeNull();
+  fireEvent.click(screen.getByText("Reply"));
+  expect(screen.getByLabelText("New reply")).toHaveValue("");
+});
+
+it("does not keep a moderated parent visible to show its reply draft", () => {
+  const { relay, subscribe } = connectedRelay();
+  render(<Feed relay={relay} handles={new Map()} secretKey={newSecretKey()} />);
+  const sub = subscribe.mock.results[0].value;
+  act(() => {
+    sub.oncustom(["VISIBILITY", sub.id, "initial"]);
+    sub.onevent(post);
+    sub.oneose();
+  });
+  fireEvent.click(screen.getByText("Reply"));
+  fireEvent.change(screen.getByLabelText("New reply"), { target: { value: "Unsent" } });
+  act(() => sub.oncustom(["VISIBILITY", sub.id, "hidden"]));
+  const current = [...subscribe.mock.results]
+    .reverse()
+    .find((r) => r.value.id.startsWith("chaupal-feed:"))!.value;
+  act(() => current.oneose());
+  expect(screen.queryByText("Example")).toBeNull();
+  expect(screen.queryByLabelText("New reply")).toBeNull();
 });
