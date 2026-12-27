@@ -307,6 +307,13 @@ function FeedSession({ revision, ...props }: ListProps & { revision: number }) {
  * the top of the feed. Further down they wait behind a "3 new posts" button, so what you're
  * reading stays put.
  */
+function postedByHandleOf(event: Event, handles: Handles): string | undefined {
+  const pk = event.tags.find(
+    (t) => t[0] === "posted-by" && typeof t[1] === "string" && t[1] && t[1] !== event.pubkey,
+  )?.[1];
+  return pk ? handles.get(pk) : undefined;
+}
+
 function PostList({
   relay,
   handles,
@@ -864,6 +871,7 @@ function PostList({
                 relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
+                postedByHandle={postedByHandleOf(event, handles)}
                 likeCount={likeCount}
                 likedByMe={likedByMe}
                 canLike={Boolean(secretKey)}
@@ -923,6 +931,7 @@ function PostList({
                 event={event}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
+                postedByHandle={postedByHandleOf(event, handles)}
                 expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                 noticeEditor={
                   secretKey && viewerPubkey === event.pubkey
@@ -948,6 +957,7 @@ function PostList({
                 event={event}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
+                postedByHandle={postedByHandleOf(event, handles)}
                 expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                 pollContent={
                   <PollCard
@@ -1038,6 +1048,7 @@ function PostList({
                     expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                     profile={profiles[event.pubkey]}
                     handle={handles.get(event.pubkey)}
+                    postedByHandle={postedByHandleOf(event, handles)}
                     likeCount={likeCount}
                     likedByMe={likedByMe}
                     canLike={Boolean(secretKey)}
