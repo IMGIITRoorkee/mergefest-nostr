@@ -11,6 +11,7 @@ import type { Profile } from "../lib/posts";
 import { Registration } from "./Registration";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
+import { RoleBadge } from "./RoleBadge";
 
 type Props = {
   event: CalendarEvent;
@@ -108,6 +109,7 @@ export function EventCard({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
+          <RoleBadge pubkey={event.pubkey} />
           <RelativeTime createdAt={event.createdAt} />
         </header>
 

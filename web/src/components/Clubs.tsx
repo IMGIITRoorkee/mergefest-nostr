@@ -58,6 +58,8 @@ export function Clubs({
   const [postsById, setPostsById] = useState((): Map<string, Event> => new Map());
   const [approvalsById, setApprovalsById] = useState((): Map<string, Event> => new Map());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
+  const [loadingPosts, setLoadingPosts] = useState(false);
+  const [postsAttempt, setPostsAttempt] = useState(0);
   const [visibilityVersion, setVisibilityVersion] = useState(0);
   const visibility = useRef<string | null>(null);
   const requestedProfiles = useRef<Set<string>>(new Set());
@@ -98,6 +100,7 @@ export function Clubs({
 
   useEffect(() => {
     if (!selectedAddress) return;
+    setLoadingPosts(true);
     return subscribeToPosts(
       relay,
       [
@@ -122,8 +125,12 @@ export function Clubs({
             });
           }
         },
-        oneose() {},
-        ontimeout() {},
+        oneose() {
+          setLoadingPosts(false);
+        },
+        ontimeout() {
+          setPostsAttempt((n) => n + 1);
+        },
         onvisibility(version) {
           if (visibility.current !== null && visibility.current !== version) {
             setPostsById(new Map());
@@ -134,7 +141,7 @@ export function Clubs({
         },
       },
     );
-  }, [relay, selectedAddress, visibilityVersion]);
+  }, [relay, selectedAddress, visibilityVersion, postsAttempt]);
 
   // Fetch profiles only for authors of posts shown on the opened club page.
   const authorKeys = useMemo(() => {
@@ -453,7 +460,8 @@ export function Clubs({
 
         <section className="club-section" aria-label="Approved posts">
           <h3>Approved posts</h3>
-          {buckets.approved.length === 0 ? (
+          {loadingPosts && <p className="muted">Loading posts...</p>}
+          {!loadingPosts && buckets.approved.length === 0 ? (
             <p className="muted">No approved posts yet.</p>
           ) : (
             buckets.approved.map((post) => (
@@ -477,7 +485,7 @@ export function Clubs({
       <div className="clubs-directory-header">
         <h2>Club pages</h2>
         {canCreateCommunity && secretKey && (
-          <button type="button" disabled={!connected} onClick={() => setCreating((open) => !open)}>
+          <button type="button" disabled={!connected || loadingList} onClick={() => setCreating((open) => !open)}>
             {creating ? "Cancel" : "Create club page"}
           </button>
         )}

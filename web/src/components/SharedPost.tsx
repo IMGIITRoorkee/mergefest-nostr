@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { verifyEvent, type Event, type Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { parseProfile, type Profile } from "../lib/posts";
@@ -68,7 +68,9 @@ export function SharedPost({ code, relay, connected, handles, secretKey, backHre
     });
   }, [relay, pubkey, connected]);
 
-  const { likesFor, toggleLike } = useLikes(relay, post ? [post] : [], secretKey);
+  const reactionPostId = post?.id;
+  const reactionPostIds = useMemo(() => (reactionPostId ? [reactionPostId] : []), [reactionPostId]);
+  const { likesFor, toggleLike } = useLikes(relay, reactionPostIds, secretKey);
   const profile =
     authorProfile?.relay === relay && authorProfile.pubkey === pubkey
       ? authorProfile.profile
