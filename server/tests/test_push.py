@@ -180,28 +180,35 @@ def test_timeout_and_lock_handover(alerts, monkeypatch):
     a = alerts
     register(a)
     publish(a, sign_event(a.key, 1, "First"))
-    monkeypatch.setattr(push, "TIMEOUT", 0.1)
 
     async def check():
         started = asyncio.Event()
+        delivered = asyncio.Event()
 
         async def slow(*args):
             started.set()
             await asyncio.sleep(60)
 
-        other = AsyncMock(return_value=(201, 0))
+        async def deliver_once(*args):
+            delivered.set()
+            return 201, 0
+
+        other = AsyncMock(side_effect=deliver_once)
         holder = asyncio.create_task(push.run_sender(a.store, slow))
         await asyncio.wait_for(started.wait(), 2)
-        publish(a, sign_event(a.key, 1, "Second"))
-        standby = asyncio.create_task(push.run_sender(a.store, other))
+        second = sign_event(a.key, 1, "Second")
+        publish(a, second)
+        standby = asyncio.create_task(push.run_sender(a.store, other, stop=delivered))
         await asyncio.sleep(0.03)
         other.assert_not_called()
         holder.cancel()
         await asyncio.gather(holder, return_exceptions=True)
-        await asyncio.sleep(1.4)
-        standby.cancel()
-        await asyncio.gather(standby, return_exceptions=True)
+        await asyncio.wait_for(standby, 5)
         other.assert_awaited_once()
+        assert other.await_args.args[1] == second["id"]
+
+        # Only shorten the timeout after the lock handover is complete.
+        monkeypatch.setattr(push, "TIMEOUT", 0.1)
         publish(a, sign_event(a.key, 1, "Third"))
         await asyncio.wait_for(push.deliver(a.store, slow), 1)
         assert not await push.deliver(a.store, other)
