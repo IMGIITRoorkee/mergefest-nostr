@@ -33,7 +33,14 @@ _HIDDEN_SLOT = (
     "EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
     " AND h.kind = events.kind AND h.key = events.replacement_key)"
 )
-
+REPOST_KIND = 6
+# A repost of a hidden post is hidden too, whether it points to it or carries it.
+_HIDDEN_REPOST = (
+    "events.kind = 6 AND EXISTS (SELECT 1 FROM hidden_posts h WHERE h.id IN"
+    " (SELECT value FROM event_tags WHERE event_id = events.id AND letter = 'e')"
+    " OR h.id = CASE WHEN json_valid(json_extract(events.raw, '$.content'))"
+    " THEN json_extract(json_extract(events.raw, '$.content'), '$.id') END)"
+)
 ROLES = ("student", "club", "bhawan", "department")
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
 HANDLE = re.compile(r"^[a-z0-9._-]{3,30}$")
@@ -497,6 +504,7 @@ class Store:
             # including the one that starts from the tag index.
             f"NOT {_HIDDEN_SLOT}",
         ]
+        where.append(f"NOT ({_HIDDEN_REPOST})")
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
         params = [REPORT_KIND, self.now()]
@@ -787,6 +795,13 @@ class Store:
         """Whether a moderator hid this post, or the slot it belongs to."""
         if event["kind"] in ID_MODERATED_KINDS:
             return self.is_hidden(event["id"])
+        if event["kind"] == REPOST_KIND:
+            ids = [t[1] for t in event["tags"] if len(t) >= 2 and t[0] == "e"]
+            try:
+                ids.append(json.loads(event["content"])["id"])
+            except (ValueError, KeyError, TypeError):
+                pass
+            return any(isinstance(i, str) and self.is_hidden(i) for i in ids)
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
         return False
