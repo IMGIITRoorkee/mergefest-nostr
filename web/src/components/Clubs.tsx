@@ -58,7 +58,7 @@ export function Clubs({
   const [postsById, setPostsById] = useState((): Map<string, Event> => new Map());
   const [approvalsById, setApprovalsById] = useState((): Map<string, Event> => new Map());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
-  const [loadingPosts, setLoadingPosts] = useState(false);
+  const [loadedPostsKey, setLoadedPostsKey] = useState<string | null>(null);
   const [postsAttempt, setPostsAttempt] = useState(0);
   const [visibilityVersion, setVisibilityVersion] = useState(0);
   const visibility = useRef<string | null>(null);
@@ -98,9 +98,11 @@ export function Clubs({
 
   const selected = selectedAddress ? (communities.get(selectedAddress) ?? null) : null;
 
+  const postsKey = selectedAddress ? `${selectedAddress}:${visibilityVersion}` : null;
+  const loadingPosts = postsKey !== null && loadedPostsKey !== postsKey;
+
   useEffect(() => {
-    if (!selectedAddress) return;
-    setLoadingPosts(true);
+    if (!selectedAddress || !postsKey) return;
     return subscribeToPosts(
       relay,
       [
@@ -126,7 +128,7 @@ export function Clubs({
           }
         },
         oneose() {
-          setLoadingPosts(false);
+          setLoadedPostsKey(postsKey);
         },
         ontimeout() {
           setPostsAttempt((n) => n + 1);
@@ -141,7 +143,7 @@ export function Clubs({
         },
       },
     );
-  }, [relay, selectedAddress, visibilityVersion, postsAttempt]);
+  }, [relay, selectedAddress, postsKey, postsAttempt]);
 
   // Fetch profiles only for authors of posts shown on the opened club page.
   const authorKeys = useMemo(() => {
@@ -485,7 +487,11 @@ export function Clubs({
       <div className="clubs-directory-header">
         <h2>Club pages</h2>
         {canCreateCommunity && secretKey && (
-          <button type="button" disabled={!connected || loadingList} onClick={() => setCreating((open) => !open)}>
+          <button
+            type="button"
+            disabled={!connected || loadingList}
+            onClick={() => setCreating((open) => !open)}
+          >
             {creating ? "Cancel" : "Create club page"}
           </button>
         )}

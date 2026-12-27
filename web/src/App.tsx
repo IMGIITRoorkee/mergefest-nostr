@@ -478,7 +478,11 @@ export default function App() {
                             connected={status === "connected"}
                           />
                         ) : (
-                          <Feed relay={relay} handles={handles} reactionsPaused={postCode !== null} />
+                          <Feed
+                            relay={relay}
+                            handles={handles}
+                            reactionsPaused={postCode !== null}
+                          />
                         )}
                       </>
                     )}
