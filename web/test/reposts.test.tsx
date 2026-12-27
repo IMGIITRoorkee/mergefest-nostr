@@ -12,10 +12,7 @@ const original = finalizeEvent(
 const good = buildRepost(original, "ws://relay.test", meera, 1765000100);
 
 function withContent(content: string) {
-  return finalizeEvent(
-    { kind: 6, created_at: 1765000100, tags: good.tags, content },
-    meera,
-  );
+  return finalizeEvent({ kind: 6, created_at: 1765000100, tags: good.tags, content }, meera);
 }
 
 describe("reposts", () => {

@@ -1338,3 +1338,8 @@ label.poll-choice {
 .tag-header a {
   color: var(--accent);
 }
+.repost-context {
+  margin: 8px 0 0;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}

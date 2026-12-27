@@ -55,6 +55,8 @@ import { Composer, type ReplyDraft } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
+import { mergeReposts, REPOST_KIND, useOriginals } from "../lib/reposts";
+import { RepostButton } from "./RepostButton";
 import { RelayStatus } from "./RelayStatus";
 import { navigate } from "../lib/route";
 
@@ -83,7 +85,7 @@ type Props = {
 };
 
 const PAGE_SIZE = 200;
-const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
+const FEED_KINDS = [1, REPOST_KIND, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
@@ -338,6 +340,8 @@ function PostList({
   const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const items = feed.shown;
+  const originals = useOriginals(relay, items);
+  const { posts, repostedBy } = useMemo(() => mergeReposts(items, originals), [items, originals]);
   const list = useRef<HTMLElement>(null);
   const bookmarksList = useRef<HTMLElement>(null);
   // Posts you're writing a reply to. They stay on the page if they expire, or the text would go too.
@@ -642,18 +646,17 @@ function PostList({
       view === "bookmarks"
         ? (() => {
             const candidateMap = new Map<string, Event>();
-            for (const item of items) candidateMap.set(item.id, item);
+            for (const item of posts) candidateMap.set(item.id, item);
             for (const extra of bookmarkedExtraItems) candidateMap.set(extra.id, extra);
             return resolveBookmarkedItems([...candidateMap.values()], activeBookmarkList);
           })()
-        : items;
+        : posts;
     const ids: string[] = [];
     for (const item of source) {
       if (item.kind === POST_KIND) ids.push(item.id);
     }
     return ids;
-  }, [view, items, bookmarkedExtraItems, activeBookmarkList]);
-
+  }, [view, posts, bookmarkedExtraItems, activeBookmarkList]);
   const effectiveVisibleIds = useMemo(() => {
     if (hasIntersectionObserver) return visiblePostIds;
     return activeKind1Ids.length <= MAX_REACTION_BATCH_IDS
@@ -762,8 +765,8 @@ function PostList({
   }, [relay, pageSize, receiveProfile]);
 
   useEffect(() => {
-    requestProfiles.current([...items, ...bookmarkedExtraItems]);
-  }, [relay, pageSize, items, bookmarkedExtraItems]);
+    requestProfiles.current([...items, ...posts, ...bookmarkedExtraItems]);
+  }, [relay, pageSize, items, posts, bookmarkedExtraItems]);
 
   function toggleThread(id: string) {
     setCollapsed((current) => {
@@ -802,7 +805,7 @@ function PostList({
       );
     }
     const candidateMap = new Map<string, Event>();
-    for (const item of items) candidateMap.set(item.id, item);
+    for (const item of posts) candidateMap.set(item.id, item);
     for (const extra of bookmarkedExtraItems) candidateMap.set(extra.id, extra);
     const bookmarkedItems = resolveBookmarkedItems([...candidateMap.values()], activeBookmarkList);
     if (bookmarksLoading && bookmarkedItems.length === 0) {
@@ -887,11 +890,11 @@ function PostList({
   if (loading) return <p className="muted">Loading posts…</p>;
   // Only notes participate in threads. Keep calendar cards in their original feed positions.
   const groups = hideExpired(
-    groupThreads(items.filter((item) => item.kind === 1)),
+    groupThreads(posts.filter((item) => item.kind === 1)),
     now,
     replyingTo,
   );
-  const others = items.filter((item) => item.kind !== 1 && !isExpired(item, now));
+  const others = posts.filter((item) => item.kind !== 1 && !isExpired(item, now));
   if (groups.length === 0 && others.length === 0 && waiting === 0 && until === null)
     return <p className="muted">{onlyAuthor ? "No posts yet." : "No posts yet. Say hello!"}</p>;
 
@@ -913,7 +916,7 @@ function PostList({
       </p>
       <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
         {/* Keep posts as keyed siblings so a late parent can move a post without remounting its composer. */}
-        {items.flatMap((event) => {
+        {posts.flatMap((event) => {
           if (event.kind === NOTICE_KIND) {
             if (isExpired(event, now)) return [];
             const expiry = expiresAt(event);
@@ -1026,6 +1029,15 @@ function PostList({
                 className={depth ? "thread-reply" : undefined}
                 style={{ marginInlineStart: Math.min(depth, 3) * 12 }}
               >
+                {!expired && repostedBy.has(event.id) && (
+                  <p className="repost-context">
+                    {repostedBy
+                      .get(event.id)!
+                      .map((key) => "@" + (handles.get(key) ?? shortKey(key)))
+                      .join(", ")}{" "}
+                    reposted
+                  </p>
+                )}
                 {expired ? (
                   <article className="post expired-post" data-id={event.id}>
                     <p>This post has expired</p>
@@ -1080,6 +1092,14 @@ function PostList({
                               (ids) => new Set([...ids].filter((id) => id !== event.id)),
                             );
                           }}
+                        />
+                      )}
+                      {secretKey && (
+                        <RepostButton
+                          post={event}
+                          relayUrl={relay.url}
+                          secretKey={secretKey}
+                          publish={publishPost ?? ((repost) => relay.publish(repost))}
                         />
                       )}
                       {showReplies}
