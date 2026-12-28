@@ -24,7 +24,8 @@ import { recordPost, usePendingPosts } from "./lib/postStatus";
 import { RELAY_URL, useRelay } from "./lib/relay";
 import { normalizeRelayUrl, readRelays, writeRelays } from "./lib/relayList";
 import { Directory } from "./components/Directory";
-import { RoleBadge, RolesContext } from "./components/RoleBadge";
+import { AuthorProfile } from "./components/AuthorProfile";
+import { RolesContext } from "./components/RoleBadge";
 import { followLink, navigate, useRoute } from "./lib/route";
 
 const OUR_URL = normalizeRelayUrl(RELAY_URL) ?? RELAY_URL;
@@ -112,11 +113,6 @@ export default function App() {
   const [pool] = useState(() => new RelayPool());
   const [view, setView] = useState<"campus" | "following" | "relays">("campus");
   const route = useRoute();
-  const memberPubkey =
-    route.page === "member"
-      ? [...handles].find(([, handle]) => handle === route.handle)?.[0]
-      : undefined;
-
   // The pool shares our relay's connection instead of opening a second one.
   useEffect(() => pool.setMain(OUR_URL, relay), [pool, relay]);
   useEffect(() => () => pool.closeAll(), [pool]);
@@ -198,36 +194,26 @@ export default function App() {
   const page =
     route.page === "directory" ? (
       <Directory handles={handles} roles={roles} />
-    ) : route.page === "member" ? (
-      <>
-        <div className="tag-header">
-          <h2>
-            @{route.handle} {memberPubkey && <RoleBadge pubkey={memberPubkey} />}
-          </h2>
-          <a href="/?view=directory" onClick={followLink}>
-            Directory
-          </a>
-        </div>
-        {relay && memberPubkey ? (
-          <Feed
-            key={memberPubkey}
-            author={memberPubkey}
-            relay={relay}
-            handles={handles}
-            secretKey={secretKey}
-            currentPubkey={pubkey}
-            connected={canPost}
-            publishPost={publishPost}
-            onRetry={retry}
-            followingPubkeys={follows}
-            onToggleFollow={handleToggleFollow}
-          />
-        ) : (
-          <p className="muted">
-            {handles.size && !memberPubkey ? "No such member." : "Loading member…"}
-          </p>
-        )}
-      </>
+    ) : route.page === "member" || route.page === "author" ? (
+      <AuthorProfile
+        key={route.page === "author" ? route.rawAuthor : route.handle}
+        route={route}
+        relay={relay}
+        handles={handles}
+        secretKey={secretKey}
+        currentPubkey={pubkey}
+        connected={canPost}
+        publishPost={publishPost}
+        onRetry={retry}
+        followingPubkeys={follows}
+        onToggleFollow={handleToggleFollow}
+        canCreateEvents={allowEvents}
+        onEditEvent={(ev) => {
+          setEditingEvent(ev);
+          navigate("/");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+      />
     ) : null;
 
   const content = (

@@ -7,6 +7,7 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import { publicKeyOf, shortKey } from "../lib/keys";
+import { authorHref, followLink } from "../lib/route";
 import type { Profile } from "../lib/posts";
 import { Registration } from "./Registration";
 import { RelativeTime } from "./RelativeTime";
@@ -91,24 +92,37 @@ export function EventCard({
     }
   }
 
+  const profileHref = authorHref(event.pubkey, handle);
+  const identity = (
+    <>
+      <strong className="post-name">{name}</strong>
+      {handle ? (
+        <span className="post-handle">
+          @{handle}
+          <span className="tick" title="Verified member of this relay" aria-label="verified">
+            ✓
+          </span>
+        </span>
+      ) : (
+        <span className="post-handle">{shortKey(event.pubkey)}</span>
+      )}
+    </>
+  );
   return (
     <article className="post" data-id={event.id}>
-      <div className="avatar" aria-hidden="true">
+      <a
+        className="avatar author-link"
+        href={profileHref}
+        aria-label={`View ${name}'s profile`}
+        onClick={followLink}
+      >
         {name.charAt(0).toUpperCase()}
-      </div>
+      </a>
       <div className="post-body">
         <header className="post-header">
-          <strong className="post-name">{name}</strong>
-          {handle ? (
-            <span className="post-handle">
-              @{handle}
-              <span className="tick" title="Verified member of this relay" aria-label="verified">
-                ✓
-              </span>
-            </span>
-          ) : (
-            <span className="post-handle">{shortKey(event.pubkey)}</span>
-          )}
+          <a className="author-link" href={profileHref} onClick={followLink}>
+            {identity}
+          </a>
           <RoleBadge pubkey={event.pubkey} />
           <RelativeTime createdAt={event.createdAt} />
         </header>

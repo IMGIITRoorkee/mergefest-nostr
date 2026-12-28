@@ -5,6 +5,7 @@ import { LongNotice, type NoticeEditor } from "./LongNotice";
 import { publishedAt } from "../lib/notices";
 import { formatFullTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { authorHref, followLink } from "../lib/route";
 import { postLink } from "../lib/post-links";
 import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
@@ -141,27 +142,51 @@ export function Post({
     }
   }
 
+  const profileHref = relayUrl ? authorHref(event.pubkey, handle) : null;
+  const avatarInner = showPicture ? (
+    <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
+  ) : (
+    name.charAt(0).toUpperCase()
+  );
+  const identity = (
+    <>
+      <strong className="post-name">{name}</strong>
+      {handle ? (
+        <span className="post-handle">
+          @{handle}
+          <span className="tick" title="Verified member of this relay" aria-label="verified">
+            ✓
+          </span>
+        </span>
+      ) : (
+        <span className="post-handle">{shortKey(event.pubkey)}</span>
+      )}
+    </>
+  );
   return (
     <article className="post" data-id={event.id}>
-      <div className="avatar" aria-hidden="true">
-        {showPicture ? (
-          <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
-        ) : (
-          name.charAt(0).toUpperCase()
-        )}
-      </div>
+      {profileHref ? (
+        <a
+          className="avatar author-link"
+          href={profileHref}
+          aria-label={`View ${name}'s profile`}
+          onClick={followLink}
+        >
+          {avatarInner}
+        </a>
+      ) : (
+        <div className="avatar" aria-hidden="true">
+          {avatarInner}
+        </div>
+      )}
       <div className="post-body">
         <header className="post-header">
-          <strong className="post-name">{name}</strong>
-          {handle ? (
-            <span className="post-handle">
-              @{handle}
-              <span className="tick" title="Verified member of this relay" aria-label="verified">
-                ✓
-              </span>
-            </span>
+          {profileHref ? (
+            <a className="author-link" href={profileHref} onClick={followLink}>
+              {identity}
+            </a>
           ) : (
-            <span className="post-handle">{shortKey(event.pubkey)}</span>
+            identity
           )}
           <RoleBadge pubkey={event.pubkey} />
           {link ? (

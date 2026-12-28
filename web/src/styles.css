@@ -1338,3 +1338,78 @@ label.poll-choice {
 .tag-header a {
   color: var(--accent);
 }
+
+.author-link {
+  color: inherit;
+  text-decoration: none;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+.author-link:hover .post-name,
+.author-link:focus-visible .post-name {
+  text-decoration: underline;
+  color: var(--accent);
+}
+.avatar.author-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.author-nav-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.author-profile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+.author-profile-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+.author-avatar {
+  width: 52px;
+  height: 52px;
+  font-size: 1.25rem;
+}
+.author-meta {
+  flex: 1;
+  min-width: 0;
+}
+.author-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.author-display-name {
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+.author-bio {
+  margin: 6px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.author-npub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 6px;
+}
+.author-npub {
+  font-size: 0.82rem;
+  color: var(--muted);
+  word-break: break-all;
+}
