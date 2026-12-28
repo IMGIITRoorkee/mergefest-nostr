@@ -46,6 +46,21 @@ def release_departed(db):
     db.execute("DELETE FROM signup_tickets WHERE member NOT IN (SELECT pubkey FROM members)")
 
 
+def delete_workshops(db, workshops):
+    """Delete registrations and tickets for expired workshop addresses."""
+    targets = sorted({w for w in workshops if w})
+    if not targets:
+        return 0, 0
+    placeholders = ", ".join("?" for _ in targets)
+    regs = db.execute(
+        f"DELETE FROM workshop_registrations WHERE workshop IN ({placeholders})", targets
+    ).rowcount
+    tickets = db.execute(
+        f"DELETE FROM signup_tickets WHERE workshop IN ({placeholders})", targets
+    ).rowcount
+    return regs, tickets
+
+
 class CapacityError(ValueError):
     pass
 

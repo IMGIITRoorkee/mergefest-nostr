@@ -7,6 +7,8 @@ NUMBER_SETTINGS = [
     ("CHAUPAL_MAX_LIMIT", "max_limit"),
     ("CHAUPAL_MAX_FUTURE_SECONDS", "max_future_seconds"),
     ("CHAUPAL_MAX_QUEUE", "max_queue"),
+    ("CHAUPAL_HOUSEKEEPING_INTERVAL", "housekeeping_interval"),
+    ("CHAUPAL_HOUSEKEEPING_BATCH_SIZE", "housekeeping_batch_size"),
 ]
 
 
@@ -17,6 +19,8 @@ NUMBER_SETTINGS = [
         ("CHAUPAL_MAX_LIMIT", "max_limit", 500),
         ("CHAUPAL_MAX_FUTURE_SECONDS", "max_future_seconds", 15 * 60),
         ("CHAUPAL_MAX_QUEUE", "max_queue", 256),
+        ("CHAUPAL_HOUSEKEEPING_INTERVAL", "housekeeping_interval", 300),
+        ("CHAUPAL_HOUSEKEEPING_BATCH_SIZE", "housekeeping_batch_size", 100),
     ],
 )
 def test_default_number_setting(monkeypatch, env_var, attr, default):

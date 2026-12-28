@@ -47,6 +47,9 @@ class Settings:
     # Subscriptions one connection can have open, and filters one REQ can have.
     max_subscriptions: int = 20
     max_filters: int = 10
+    # How often background housekeeping runs (seconds), and max events deleted per batch.
+    housekeeping_interval: int = 300
+    housekeeping_batch_size: int = 100
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
@@ -112,6 +115,12 @@ class Settings:
             ),
             max_subscriptions=_positive_int("CHAUPAL_MAX_SUBSCRIPTIONS", cls.max_subscriptions),
             max_filters=_positive_int("CHAUPAL_MAX_FILTERS", cls.max_filters),
+            housekeeping_interval=_positive_int(
+                "CHAUPAL_HOUSEKEEPING_INTERVAL", cls.housekeeping_interval
+            ),
+            housekeeping_batch_size=_positive_int(
+                "CHAUPAL_HOUSEKEEPING_BATCH_SIZE", cls.housekeeping_batch_size
+            ),
         )
 
     def check(self) -> None:

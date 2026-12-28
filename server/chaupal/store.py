@@ -13,18 +13,26 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import registrations
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
-from .polls import POLL, VOTE, Poll
+from .polls import POLL, VOTE, Poll, referenced_poll
 from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
 ID_MODERATED_KINDS = (1, POLL)
+REACTION_KIND = 7
 REPORT_KIND = 1984
+WORKSHOP_KIND = 31923
+HOUSEKEEPING_BATCH_SIZE = 100
+HOUSEKEEPING_LEASE_SECONDS = 30.0
+HOUSEKEEPING_INTERVAL_SECONDS = 300.0
+HOUSEKEEPING_VACUUM_PAGES = 100
+HOUSEKEEPING_BUSY_SECONDS = 0.25
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 # Profiles, long notices and calendar events can be replaced by a newer version, so a hide
 # covers the author's slot for them, not one event id.
@@ -191,6 +199,65 @@ def _expires_at(event: dict) -> int | None:
     return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))
 
 
+@dataclass
+class HousekeepingStats:
+    expired_events: int = 0
+    likes: int = 0
+    votes: int = 0
+    reports: int = 0
+    hidden_posts: int = 0
+    hide_reasons: int = 0
+    workshop_registrations: int = 0
+    signup_tickets: int = 0
+    vacuum_steps: int = 0
+
+    @property
+    def total_events(self) -> int:
+        return self.expired_events + self.likes + self.votes + self.reports
+
+    def add(self, other: "HousekeepingStats") -> None:
+        self.expired_events += other.expired_events
+        self.likes += other.likes
+        self.votes += other.votes
+        self.reports += other.reports
+        self.hidden_posts += other.hidden_posts
+        self.hide_reasons += other.hide_reasons
+        self.workshop_registrations += other.workshop_registrations
+        self.signup_tickets += other.signup_tickets
+        self.vacuum_steps += other.vacuum_steps
+
+
+def _reaction_target_id(event: dict) -> str | None:
+    """Per NIP-25, the target event id is the last non-empty 'e' tag."""
+    for tag in reversed(event["tags"]):
+        if len(tag) >= 2 and tag[0] == "e" and tag[1]:
+            return tag[1]
+    return None
+
+
+def _report_targets_expired(
+    conn: sqlite3.Connection,
+    report: dict,
+    expired_ids: set[str],
+    expired_slots: set[tuple[int, str, str]],
+) -> bool:
+    tags = [tag for tag in report["tags"] if len(tag) >= 2]
+    target = next((tag for tag in tags if tag[0] == "e"), None)
+    address = next((tag for tag in tags if tag[0] == "a"), None)
+    slot = parse_address(address[1]) if address else None
+    if slot:
+        if slot in expired_slots:
+            return True
+        kind, pubkey, d = slot
+        live = conn.execute(
+            "SELECT 1 FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?",
+            (pubkey, kind, d),
+        ).fetchone()
+        if live:
+            return False
+    return bool(target and target[1] in expired_ids)
+
+
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
@@ -212,6 +279,7 @@ class Store:
             self._index_tags()
             self._backfill_expirations()
             self._index_trending_tags()
+            self._index_expirations()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -222,9 +290,12 @@ class Store:
             raise
 
     def _use_wal(self) -> None:
-        """WAL lets processes read while another one writes."""
+        """Enable incremental auto-vacuum on new databases, then WAL mode."""
         for attempt in range(WAL_TRIES):
             try:
+                page_count = self.db.execute("PRAGMA page_count").fetchone()[0]
+                if page_count == 0:
+                    self.db.execute("PRAGMA auto_vacuum = INCREMENTAL")
                 self.db.execute("PRAGMA journal_mode=WAL")
                 return
             except sqlite3.OperationalError as error:
@@ -308,6 +379,17 @@ class Store:
             )
             self.db.execute("PRAGMA user_version = 4")
 
+    def _index_expirations(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+                return
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS events_expires_at"
+                " ON events (expires_at) WHERE expires_at IS NOT NULL"
+            )
+            self.db.execute("PRAGMA user_version = 5")
+
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
             "INSERT OR IGNORE INTO event_tags VALUES (?, ?, ?, ?)",
@@ -317,6 +399,300 @@ class Store:
                 if len(tag) >= 2 and is_tag_letter(tag[0])
             ),
         )
+
+    # ------------------------------------------------------------ housekeeping
+
+    @staticmethod
+    def _read_housekeeping_state(conn: sqlite3.Connection) -> dict:
+        empty = {"owner": "", "lease_until": 0.0, "last_completed": 0.0}
+        row = conn.execute("SELECT value FROM relay_state WHERE key = 'housekeeping'").fetchone()
+        if not row:
+            return empty
+        try:
+            data = json.loads(row[0])
+        except ValueError:
+            return empty
+        if not isinstance(data, dict):
+            return empty
+        return {
+            "owner": data["owner"] if isinstance(data.get("owner"), str) else "",
+            "lease_until": float(data.get("lease_until", 0.0)),
+            "last_completed": float(data.get("last_completed", 0.0)),
+        }
+
+    @staticmethod
+    def _write_housekeeping_state(
+        conn: sqlite3.Connection, owner: str, lease_until: float, last_completed: float
+    ) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO relay_state VALUES ('housekeeping', ?)",
+            (
+                json.dumps(
+                    {
+                        "owner": owner,
+                        "lease_until": lease_until,
+                        "last_completed": last_completed,
+                    }
+                ),
+            ),
+        )
+
+    def claim_housekeeping_lease(
+        self,
+        owner: str,
+        *,
+        interval: float = HOUSEKEEPING_INTERVAL_SECONDS,
+        lease_seconds: float = HOUSEKEEPING_LEASE_SECONDS,
+        db: sqlite3.Connection | None = None,
+    ) -> bool:
+        """Take the housekeeping lease if nobody holds an active one and interval elapsed."""
+        conn = db or self.db
+        now = self.now()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            state = self._read_housekeeping_state(conn)
+            if state["owner"] and state["owner"] != owner and state["lease_until"] > now:
+                return False
+            if (
+                interval > 0
+                and state["last_completed"] > 0
+                and now - state["last_completed"] < interval
+            ):
+                return False
+            self._write_housekeeping_state(
+                conn, owner, now + lease_seconds, state["last_completed"]
+            )
+            return True
+
+    def housekeep_batch(
+        self,
+        owner: str,
+        *,
+        batch_size: int = HOUSEKEEPING_BATCH_SIZE,
+        lease_seconds: float = HOUSEKEEPING_LEASE_SECONDS,
+        db: sqlite3.Connection | None = None,
+    ) -> tuple[HousekeepingStats, bool]:
+        """Delete one bounded batch of expired events and their dependent rows."""
+        conn = db or self.db
+        now = self.now()
+        stats = HousekeepingStats()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            state = self._read_housekeeping_state(conn)
+            if state["owner"] != owner:
+                return stats, False
+            self._write_housekeeping_state(
+                conn, owner, now + lease_seconds, state["last_completed"]
+            )
+            expired_rows = conn.execute(
+                "SELECT id, kind, pubkey, replacement_key FROM events"
+                " WHERE expires_at IS NOT NULL AND expires_at <= ?"
+                " ORDER BY expires_at ASC, id ASC LIMIT ?",
+                (now, batch_size),
+            ).fetchall()
+            if not expired_rows:
+                return stats, False
+
+            expired_ids = [row["id"] for row in expired_rows]
+            expired_id_set = set(expired_ids)
+            expired_slots = {
+                (row["kind"], row["pubkey"], row["replacement_key"])
+                for row in expired_rows
+                if row["kind"] in SLOT_KINDS and row["replacement_key"] is not None
+            }
+            placeholders = ", ".join("?" for _ in expired_ids)
+
+            dep_likes: list[str] = []
+            dep_votes: list[str] = []
+            dep_reports: list[str] = []
+            hit_cap = False
+
+            def total_deps() -> int:
+                return len(dep_likes) + len(dep_votes) + len(dep_reports)
+
+            if total_deps() < batch_size:
+                rows = conn.execute(
+                    "SELECT DISTINCT e.id, e.raw FROM event_tags et"
+                    " JOIN events e ON e.id = et.event_id"
+                    f" WHERE et.letter = 'e' AND et.value IN ({placeholders}) AND e.kind = ?",
+                    (*expired_ids, REACTION_KIND),
+                )
+                for row in rows:
+                    if row["id"] in expired_id_set:
+                        continue
+                    if _reaction_target_id(json.loads(row["raw"])) in expired_id_set:
+                        dep_likes.append(row["id"])
+                        if total_deps() >= batch_size:
+                            hit_cap = True
+                            break
+
+            if not hit_cap and total_deps() < batch_size:
+                rows = conn.execute(
+                    "SELECT DISTINCT e.id, e.raw FROM event_tags et"
+                    " JOIN events e ON e.id = et.event_id"
+                    f" WHERE et.letter = 'e' AND et.value IN ({placeholders}) AND e.kind = ?",
+                    (*expired_ids, VOTE),
+                )
+                for row in rows:
+                    if row["id"] in expired_id_set:
+                        continue
+                    if referenced_poll(json.loads(row["raw"])) in expired_id_set:
+                        dep_votes.append(row["id"])
+                        if total_deps() >= batch_size:
+                            hit_cap = True
+                            break
+
+            if not hit_cap and total_deps() < batch_size:
+                rows = conn.execute("SELECT id, raw FROM events WHERE kind = ?", (REPORT_KIND,))
+                for row in rows:
+                    if row["id"] in expired_id_set:
+                        continue
+                    if _report_targets_expired(
+                        conn, json.loads(row["raw"]), expired_id_set, expired_slots
+                    ):
+                        dep_reports.append(row["id"])
+                        if total_deps() >= batch_size:
+                            hit_cap = True
+                            break
+
+            dep_ids = dep_likes + dep_votes + dep_reports
+            if hit_cap or len(dep_ids) + len(expired_ids) > batch_size:
+                dep_placeholders = ", ".join("?" for _ in dep_ids)
+                conn.execute(f"DELETE FROM events WHERE id IN ({dep_placeholders})", dep_ids)
+                stats.likes = len(dep_likes)
+                stats.votes = len(dep_votes)
+                stats.reports = len(dep_reports)
+                return stats, True
+
+            if dep_ids:
+                dep_placeholders = ", ".join("?" for _ in dep_ids)
+                conn.execute(f"DELETE FROM events WHERE id IN ({dep_placeholders})", dep_ids)
+                stats.likes = len(dep_likes)
+                stats.votes = len(dep_votes)
+                stats.reports = len(dep_reports)
+
+            stats.hidden_posts = conn.execute(
+                f"DELETE FROM hidden_posts WHERE id IN ({placeholders})", expired_ids
+            ).rowcount
+            stats.hide_reasons = conn.execute(
+                f"DELETE FROM hide_reasons WHERE id IN ({placeholders})", expired_ids
+            ).rowcount
+
+            workshops = [
+                f"{row['kind']}:{row['pubkey']}:{row['replacement_key']}"
+                for row in expired_rows
+                if row["kind"] == WORKSHOP_KIND and row["replacement_key"]
+            ]
+            if workshops:
+                stats.workshop_registrations, stats.signup_tickets = registrations.delete_workshops(
+                    conn, workshops
+                )
+
+            stats.expired_events = conn.execute(
+                f"DELETE FROM events WHERE id IN ({placeholders})", expired_ids
+            ).rowcount
+            return stats, len(expired_rows) == batch_size
+
+    def vacuum_step(
+        self,
+        owner: str,
+        *,
+        pages: int = HOUSEKEEPING_VACUUM_PAGES,
+        lease_seconds: float = HOUSEKEEPING_LEASE_SECONDS,
+        db: sqlite3.Connection | None = None,
+    ) -> bool:
+        """Reclaim up to `pages` free pages when auto_vacuum is INCREMENTAL."""
+        pages = int(pages)
+        if pages <= 0:
+            raise ValueError("pages must be positive")
+        conn = db or self.db
+        if conn.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+            return False
+        freelist_before = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        if freelist_before <= 0:
+            return False
+        now = self.now()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            state = self._read_housekeeping_state(conn)
+            if state["owner"] != owner:
+                return False
+            self._write_housekeeping_state(
+                conn, owner, now + lease_seconds, state["last_completed"]
+            )
+        conn.execute(f"PRAGMA incremental_vacuum({pages})").fetchall()
+        freelist_after = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        return 0 < freelist_after < freelist_before
+
+    def checkpoint_passive(self, db: sqlite3.Connection | None = None) -> None:
+        """Passively checkpoint WAL frames so freed pages can truncate the database file."""
+        conn = db or self.db
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+
+    def finish_housekeeping_lease(
+        self,
+        owner: str,
+        *,
+        completed: bool = True,
+        db: sqlite3.Connection | None = None,
+    ) -> None:
+        conn = db or self.db
+        now = self.now()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            state = self._read_housekeeping_state(conn)
+            if state["owner"] != owner:
+                return
+            last_completed = now if completed else state["last_completed"]
+            self._write_housekeeping_state(conn, "", 0.0, last_completed)
+
+    def housekeep(
+        self,
+        *,
+        batch_size: int = HOUSEKEEPING_BATCH_SIZE,
+        vacuum_pages: int = HOUSEKEEPING_VACUUM_PAGES,
+        interval: float = 0.0,
+        lease_seconds: float = HOUSEKEEPING_LEASE_SECONDS,
+        owner: str | None = None,
+        max_vacuum_steps: int = 200,
+        db: sqlite3.Connection | None = None,
+    ) -> HousekeepingStats | None:
+        """Run one full housekeeping cycle synchronously, returning None if lease was skipped."""
+        lease_owner = owner or secrets.token_hex(8)
+        if not self.claim_housekeeping_lease(
+            lease_owner, interval=interval, lease_seconds=lease_seconds, db=db
+        ):
+            return None
+        stats = HousekeepingStats()
+        completed = False
+        try:
+            more = True
+            while more:
+                batch_stats, more = self.housekeep_batch(
+                    lease_owner, batch_size=batch_size, lease_seconds=lease_seconds, db=db
+                )
+                stats.add(batch_stats)
+            for _ in range(max_vacuum_steps):
+                had_more = self.vacuum_step(
+                    lease_owner, pages=vacuum_pages, lease_seconds=lease_seconds, db=db
+                )
+                if had_more:
+                    stats.vacuum_steps += 1
+                else:
+                    # Count the final step if it reclaimed remaining pages.
+                    conn = db or self.db
+                    if (
+                        stats.total_events > 0
+                        and conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+                    ):
+                        stats.vacuum_steps += 1
+                    break
+            if stats.vacuum_steps > 0:
+                self.checkpoint_passive(db=db)
+            completed = True
+            return stats
+        finally:
+            self.finish_housekeeping_lease(lease_owner, completed=completed, db=db)
 
     def close(self) -> None:
         self.db.close()

@@ -5,9 +5,13 @@ Run it with:
     uvicorn chaupal.app:create_app --factory --reload
 """
 
+import asyncio
 import hmac
 import json
+import logging
 import secrets
+import sqlite3
+from contextlib import asynccontextmanager, closing, suppress
 from urllib.parse import urlencode
 
 import httpx
@@ -35,9 +39,125 @@ from .signin import (
     new_verifier,
     token_hash,
 )
-from .store import Store
+from .store import HOUSEKEEPING_BUSY_SECONDS, Store
 
 TRENDING_CACHE_SECONDS = 60
+HOUSEKEEPING_BATCH_PAUSE_SECONDS = 0.02
+HOUSEKEEPING_MAX_VACUUM_STEPS = 200
+HOUSEKEEPING_BUSY_RETRIES = 5
+
+log = logging.getLogger(__name__)
+
+
+def _is_busy_error(error: sqlite3.OperationalError) -> bool:
+    message = str(error).lower()
+    return "locked" in message or "busy" in message
+
+
+async def _run_housekeeping_step(store: Store, fn):
+    if not store.path or store.path == ":memory:":
+        return fn(store.db)
+
+    def call():
+        with closing(sqlite3.connect(store.path, timeout=HOUSEKEEPING_BUSY_SECONDS)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            return fn(conn)
+
+    future = asyncio.get_running_loop().run_in_executor(None, call)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await asyncio.shield(future)
+        raise
+
+
+async def _run_housekeeping_cycle(store: Store, settings: Settings, owner: str) -> None:
+    claimed = False
+    for attempt in range(HOUSEKEEPING_BUSY_RETRIES):
+        try:
+            claimed = await _run_housekeeping_step(
+                store,
+                lambda conn: store.claim_housekeeping_lease(
+                    owner, interval=settings.housekeeping_interval, db=conn
+                ),
+            )
+            break
+        except sqlite3.OperationalError as error:
+            if not _is_busy_error(error) or attempt == HOUSEKEEPING_BUSY_RETRIES - 1:
+                return
+            await asyncio.sleep(0.1)
+    if not claimed:
+        return
+
+    completed = False
+    deleted_any = False
+    try:
+        more = True
+        while more:
+            retries = 0
+            while True:
+                try:
+                    batch_stats, more = await _run_housekeeping_step(
+                        store,
+                        lambda conn: store.housekeep_batch(
+                            owner, batch_size=settings.housekeeping_batch_size, db=conn
+                        ),
+                    )
+                    break
+                except sqlite3.OperationalError as error:
+                    retries += 1
+                    if not _is_busy_error(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
+                        return
+                    await asyncio.sleep(0.1)
+            if batch_stats.total_events > 0:
+                deleted_any = True
+            if more:
+                await asyncio.sleep(HOUSEKEEPING_BATCH_PAUSE_SECONDS)
+
+        did_vacuum = False
+        for _ in range(HOUSEKEEPING_MAX_VACUUM_STEPS):
+            retries = 0
+            while True:
+                try:
+                    had_more = await _run_housekeeping_step(
+                        store, lambda conn: store.vacuum_step(owner, db=conn)
+                    )
+                    break
+                except sqlite3.OperationalError as error:
+                    retries += 1
+                    if not _is_busy_error(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
+                        return
+                    await asyncio.sleep(0.1)
+            if had_more:
+                did_vacuum = True
+                await asyncio.sleep(HOUSEKEEPING_BATCH_PAUSE_SECONDS)
+            else:
+                break
+
+        if deleted_any or did_vacuum:
+            with suppress(sqlite3.OperationalError):
+                await _run_housekeeping_step(store, lambda conn: store.checkpoint_passive(db=conn))
+        completed = True
+    finally:
+        with suppress(sqlite3.OperationalError):
+            await _run_housekeeping_step(
+                store,
+                lambda conn: store.finish_housekeeping_lease(owner, completed=completed, db=conn),
+            )
+
+
+async def _housekeeping_loop(store: Store, settings: Settings) -> None:
+    owner = secrets.token_hex(8)
+    jitter = min(secrets.randbelow(1000) / 1000.0, settings.housekeeping_interval * 0.1)
+    await asyncio.sleep(jitter)
+    while True:
+        try:
+            await _run_housekeeping_cycle(store, settings, owner)
+        except Exception:
+            log.exception("unexpected error during housekeeping")
+        await asyncio.sleep(settings.housekeeping_interval)
 
 
 class HidePost(BaseModel):
@@ -53,7 +173,17 @@ def create_app(
     store = Store(settings.db_path)
     relay = Relay(store, settings)
 
-    app = FastAPI(title="Chaupal", version=__version__)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        task = asyncio.create_task(_housekeeping_loop(store, settings))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(title="Chaupal", version=__version__, lifespan=lifespan)
     app.include_router(feedback_router(store, settings))
     app.state.settings = settings
     app.state.store = store
