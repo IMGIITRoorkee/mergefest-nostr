@@ -242,3 +242,21 @@ def test_club_can_fix_typo_in_own_handle(store, run_members, new_key):
     r2 = run_members("rename", "maths_club", "maths-club")
     assert r2.returncode == 0, r2.stderr
     assert store.member(maths_key)["handle"] == "maths-club"
+
+
+def test_api_members_lists_handle_key_and_role(client, store, new_key):
+    expected = []
+    for handle, role in [
+        ("maths", "department"),
+        ("meera", "student"),
+        ("quizclub", "club"),
+        ("ganga", "bhawan"),
+    ]:
+        pubkey = public_key(new_key())
+        store.add_member(pubkey, handle, role)
+        expected.append({"handle": handle, "pubkey": pubkey, "role": role})
+
+    response = client.get("/api/members")
+
+    assert response.status_code == 200
+    assert response.json() == {"members": sorted(expected, key=lambda m: m["handle"])}

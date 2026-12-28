@@ -10,6 +10,7 @@ import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
 import { contentWarningReason } from "../lib/contentWarnings";
+import { RoleBadge } from "./RoleBadge";
 
 type Props = {
   event: Event;
@@ -166,6 +167,7 @@ export function Post({
           ) : (
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
+          <RoleBadge pubkey={event.pubkey} />
           {link ? (
             <a className="post-permalink" data-post-route href={link}>
               <RelativeTime createdAt={original} />

@@ -107,9 +107,10 @@ describe("tag feed", () => {
     expect(link).toHaveAttribute("href", "?tag=quiz");
     expect(link).toHaveTextContent("#Quiz");
     expect(screen.getByRole("article")).toHaveTextContent(content);
+    await waitFor(() => expect(subscribe.mock.calls[2]?.[0][0].kinds).toEqual([7]));
     fireEvent.click(link);
     expect(window.location.search).toBe("?tag=quiz");
-    expect(close).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(3));
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
     expect(subscribe.mock.calls[3][0][0]["#t"]).toEqual(["quiz"]);
 

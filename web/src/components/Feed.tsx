@@ -49,12 +49,14 @@ import {
   type Profile,
 } from "../lib/posts";
 import { POLL_KIND, parsePoll } from "../lib/polls";
+import { MAX_REACTION_BATCH_IDS } from "../lib/reactions";
 import { PollCard } from "./PollCard";
 import { Composer, type ReplyDraft } from "./Composer";
 import { EventCard } from "./EventCard";
 import { Report } from "./Report";
 import { Post } from "./Post";
 import { RelayStatus } from "./RelayStatus";
+import { navigate } from "../lib/route";
 
 const PROFILE_KIND = 0;
 const POST_KIND = 1;
@@ -69,12 +71,15 @@ type Props = {
   onEditEvent?: (event: CalendarEvent) => void;
   secretKey?: Uint8Array | null;
   connected?: boolean;
+  reactionsPaused?: boolean;
   /** Sends a post or reply to all your write relays. */
   publishPost?: (event: Event) => Promise<unknown>;
   /** Sends your post again to the relays that didn't take it. */
   onRetry?: (event: Event, urls: string[]) => void;
   followingPubkeys?: readonly string[];
   onToggleFollow?: (pubkey: string) => Promise<void> | void;
+  /** Show only this key's posts, for a member's page. */
+  author?: string;
 };
 
 const PAGE_SIZE = 200;
@@ -203,20 +208,18 @@ export function Feed(props: Props) {
     return () => window.removeEventListener("popstate", update);
   }, []);
 
-  function navigate(event: MouseEvent) {
+  function followHashtag(event: MouseEvent) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
       return;
     const link = event.target;
     if (!(link instanceof HTMLAnchorElement) || !link.classList.contains("hashtag")) return;
     event.preventDefault();
-    if (link.href === window.location.href) return;
-    window.history.pushState(null, "", link.href);
-    setTag(currentTag());
+    navigate(link.href);
   }
 
   return (
-    <div onClick={navigate}>
-      {Boolean(props.secretKey || props.currentPubkey) && (
+    <div onClick={followHashtag}>
+      {!props.author && Boolean(props.secretKey || props.currentPubkey) && (
         <div className="feed-tabs" role="tablist" aria-label="Feed view">
           <button
             type="button"
@@ -238,7 +241,7 @@ export function Feed(props: Props) {
           </button>
         </div>
       )}
-      {view === "all" && !tag && trending.length > 0 && (
+      {!props.author && view === "all" && !tag && trending.length > 0 && (
         <nav className="trending" aria-label="Trending hashtags">
           <span className="trending-label">Trending:</span>
           {trending.map((item) => (
@@ -256,7 +259,7 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      {view === "all" && props.secretKey && !tag && (
+      {!props.author && view === "all" && props.secretKey && !tag && (
         <ModerationNotices
           key={publicKeyOf(props.secretKey) + ":" + revision}
           secretKey={props.secretKey}
@@ -312,6 +315,7 @@ function PostList({
   onEditEvent,
   secretKey,
   connected,
+  reactionsPaused,
   publishPost,
   onRetry,
   followingPubkeys,
@@ -323,6 +327,7 @@ function PostList({
   save,
   discard,
   restore,
+  author: onlyAuthor,
 }: ListProps & {
   save: (id: string, draft: ReplyDraft) => void;
   discard: (id: string) => void;
@@ -334,6 +339,7 @@ function PostList({
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const items = feed.shown;
   const list = useRef<HTMLElement>(null);
+  const bookmarksList = useRef<HTMLElement>(null);
   // Posts you're writing a reply to. They stay on the page if they expire, or the text would go too.
   const [restored] = useState(restore);
   const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(() => new Set(restored.keys()));
@@ -435,6 +441,11 @@ function PostList({
   const syncedTo = useRef(0);
   const visibility = useRef<string | null>(null);
 
+  const visibleIdsRef = useRef<Set<string>>(new Set());
+  const [visiblePostIds, setVisiblePostIds] = useState<string[]>([]);
+  const hasIntersectionObserver =
+    typeof window !== "undefined" && typeof window.IntersectionObserver === "function";
+
   const receiveProfile = useCallback((event: Event) => {
     if (event.kind !== PROFILE_KIND) return;
     const profile = parseProfile(event);
@@ -464,6 +475,7 @@ function PostList({
     // Live edits only. The saved profiles are fetched by author below.
     const profileFilter: Filter = { kinds: [PROFILE_KIND], limit: 0 };
     if (tag) filter["#t"] = [tag];
+    if (onlyAuthor) filter.authors = profileFilter.authors = [onlyAuthor];
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
       const since = Math.max(0, syncedTo.current - OVERLAP_SECONDS);
@@ -513,7 +525,7 @@ function PostList({
         setLoading(false);
       },
     });
-  }, [relay, tag, attempt, refresh, receiveProfile]);
+  }, [relay, tag, onlyAuthor, attempt, refresh, receiveProfile]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -534,6 +546,7 @@ function PostList({
     // Fetch the entire boundary second separately so ties cannot fill the older page.
     const filter: Filter = { kinds: FEED_KINDS, until };
     if (tag) filter["#t"] = [tag];
+    if (onlyAuthor) filter.authors = [onlyAuthor];
     const filters: Filter[] = [{ ...filter, since: until }];
     if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
 
@@ -552,7 +565,7 @@ function PostList({
         setPaging("idle");
       },
     });
-  }, [relay, tag, until, paging, pageSize]);
+  }, [relay, tag, onlyAuthor, until, paging, pageSize]);
 
   useEffect(() => {
     if (!viewerPubkey || (loading && view !== "bookmarks")) return;
@@ -568,9 +581,10 @@ function PostList({
     return () => sub.close();
   }, [relay, viewerPubkey, loading, view]);
 
-  const activeBookmarkList = viewerPubkey
-    ? selectNewestBookmarkList(bookmarkEvents, viewerPubkey)
-    : null;
+  const activeBookmarkList = useMemo(
+    () => (viewerPubkey ? selectNewestBookmarkList(bookmarkEvents, viewerPubkey) : null),
+    [bookmarkEvents, viewerPubkey],
+  );
   const { refs: bookmarkRefs, keys: bookmarkedKeys } = parseBookmarkList(activeBookmarkList);
   const bookmarkRefsSignature = bookmarkRefs.map(bookmarkKey).join("|");
   const bookmarksLoading =
@@ -623,12 +637,89 @@ function PostList({
     };
   }, [relay, view, viewerPubkey, bookmarkRefsSignature]);
 
-  const likeItems = useMemo(() => {
-    const combined = new Map(items.map((item) => [item.id, item]));
-    for (const item of bookmarkedExtraItems) combined.set(item.id, item);
-    return [...combined.values()];
-  }, [items, bookmarkedExtraItems]);
-  const { likesFor, toggleLike } = useLikes(relay, likeItems, secretKey);
+  const activeKind1Ids = useMemo(() => {
+    const source =
+      view === "bookmarks"
+        ? (() => {
+            const candidateMap = new Map<string, Event>();
+            for (const item of items) candidateMap.set(item.id, item);
+            for (const extra of bookmarkedExtraItems) candidateMap.set(extra.id, extra);
+            return resolveBookmarkedItems([...candidateMap.values()], activeBookmarkList);
+          })()
+        : items;
+    const ids: string[] = [];
+    for (const item of source) {
+      if (item.kind === POST_KIND) ids.push(item.id);
+    }
+    return ids;
+  }, [view, items, bookmarkedExtraItems, activeBookmarkList]);
+
+  const effectiveVisibleIds = useMemo(() => {
+    if (hasIntersectionObserver) return visiblePostIds;
+    return activeKind1Ids.length <= MAX_REACTION_BATCH_IDS
+      ? activeKind1Ids
+      : activeKind1Ids.slice(-MAX_REACTION_BATCH_IDS);
+  }, [hasIntersectionObserver, visiblePostIds, activeKind1Ids]);
+
+  useEffect(() => {
+    if (!hasIntersectionObserver) return;
+    const container = view === "bookmarks" ? bookmarksList.current : list.current;
+    if (!container) {
+      visibleIdsRef.current = new Set();
+      setVisiblePostIds((current) => (current.length === 0 ? current : []));
+      return;
+    }
+
+    const allowed = new Set(activeKind1Ids);
+    const intersecting = new Set<string>();
+    for (const id of visibleIdsRef.current) {
+      if (allowed.has(id)) intersecting.add(id);
+    }
+    visibleIdsRef.current = intersecting;
+    setVisiblePostIds((current) => {
+      const next = [...intersecting];
+      if (current.length === next.length && current.every((id, i) => id === next[i])) {
+        return current;
+      }
+      return next;
+    });
+
+    const observer = new window.IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement | undefined)?.dataset?.id;
+          if (!id || !allowed.has(id)) continue;
+          if (entry.isIntersecting) {
+            if (!intersecting.has(id)) {
+              intersecting.add(id);
+              changed = true;
+            }
+          } else if (intersecting.delete(id)) {
+            changed = true;
+          }
+        }
+        if (changed) {
+          visibleIdsRef.current = intersecting;
+          setVisiblePostIds([...intersecting]);
+        }
+      },
+      { rootMargin: "300px 0px 300px 0px" },
+    );
+
+    for (const el of postElements(container)) {
+      const id = el.dataset.id;
+      if (id && allowed.has(id)) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [view, loading, bookmarksLoading, activeKind1Ids, hasIntersectionObserver]);
+
+  const { likesFor, toggleLike } = useLikes(
+    reactionsPaused ? null : relay,
+    activeKind1Ids,
+    secretKey,
+    effectiveVisibleIds,
+  );
 
   // A kind-0 profile is replaceable, so one author takes at most one result.
   // Keep only one history lookup open, even when paging through a large feed.
@@ -731,7 +822,7 @@ function PostList({
       );
     }
     return (
-      <section className="feed" aria-label="Bookmarks">
+      <section className="feed" aria-label="Bookmarks" ref={bookmarksList}>
         {publicNote}
         {bookmarkedItems.map((event) => {
           const calendarEvent = parseCalendarEvent(event);
@@ -802,7 +893,7 @@ function PostList({
   );
   const others = items.filter((item) => item.kind !== 1 && !isExpired(item, now));
   if (groups.length === 0 && others.length === 0 && waiting === 0 && until === null)
-    return <p className="muted">No posts yet. Say hello!</p>;
+    return <p className="muted">{onlyAuthor ? "No posts yet." : "No posts yet. Say hello!"}</p>;
 
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 

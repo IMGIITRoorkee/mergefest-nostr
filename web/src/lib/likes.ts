@@ -1,12 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { Event, Filter, Relay } from "nostr-tools";
-import { EOSE_TIMEOUT_MS } from "./relay";
+import type { Event, Relay } from "nostr-tools";
 import { publicKeyOf } from "./keys";
 import { buildLikeEvent, countLikes } from "./posts";
+import { createReactionManager, type ReactionManager } from "./reactions";
 
-const POST_KIND = 1;
-const REACTION_KIND = 7;
-const RELAY_PAGE_LIMIT = 500;
 const HIDDEN_LIKES_KEY = "chaupal:hidden-likes";
 
 function readHiddenLikes(): Set<string> {
@@ -18,7 +15,12 @@ function readHiddenLikes(): Set<string> {
   }
 }
 
-export function useLikes(relay: Relay | null, items: Event[], secretKey?: Uint8Array | null) {
+export function useLikes(
+  relay: Relay | null,
+  postIds: readonly string[],
+  secretKey?: Uint8Array | null,
+  visiblePostIds = postIds,
+) {
   const [likesById, setLikesById] = useState<Record<string, Event>>({});
   const [hiddenLikes, setHiddenLikes] = useState<Set<string>>(readHiddenLikes);
   useEffect(() => {
@@ -28,65 +30,23 @@ export function useLikes(relay: Relay | null, items: Event[], secretKey?: Uint8A
   }, []);
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : null;
-  // Track which post IDs already have an active reaction subscription on this relay so
-  // arriving posts only subscribe for new IDs without reopening existing subscriptions.
-  const subscribedLikeIds = useRef<Set<string>>(new Set());
-  const likeSubs = useRef<Array<{ close: () => void }>>([]);
-  const likesClosed = useRef(false);
+  const reactionManager = useRef<ReactionManager | null>(null);
 
   useEffect(() => {
-    likesClosed.current = false;
-    subscribedLikeIds.current = new Set();
-    likeSubs.current = [];
+    if (!relay) return;
+    const manager = createReactionManager(relay, (event) => {
+      setLikesById((current) => (current[event.id] ? current : { ...current, [event.id]: event }));
+    });
+    reactionManager.current = manager;
     return () => {
-      likesClosed.current = true;
-      for (const sub of likeSubs.current) sub.close();
-      likeSubs.current = [];
-      subscribedLikeIds.current = new Set();
+      reactionManager.current = null;
+      manager.close();
     };
   }, [relay]);
 
   useEffect(() => {
-    if (!relay) return;
-    const activeRelay = relay;
-    const newIds = items
-      .filter((item) => item.kind === POST_KIND)
-      .map((p) => p.id)
-      .filter((id) => !subscribedLikeIds.current.has(id));
-    if (newIds.length === 0) return;
-    for (const id of newIds) subscribedLikeIds.current.add(id);
-
-    function subscribeLikesBatch(ids: string[], until?: number) {
-      if (likesClosed.current) return;
-      const batch: Event[] = [];
-      const filter: Filter =
-        until === undefined
-          ? { kinds: [REACTION_KIND], "#e": ids, limit: RELAY_PAGE_LIMIT }
-          : { kinds: [REACTION_KIND], "#e": ids, until, limit: RELAY_PAGE_LIMIT };
-
-      const sub = activeRelay.subscribe([filter], {
-        eoseTimeout: EOSE_TIMEOUT_MS,
-        onevent(event) {
-          if (event.kind !== REACTION_KIND) return;
-          batch.push(event);
-          setLikesById((current) =>
-            current[event.id] ? current : { ...current, [event.id]: event },
-          );
-        },
-        oneose() {
-          if (likesClosed.current || batch.length < RELAY_PAGE_LIMIT) return;
-          const oldest = batch.reduce((min, e) => Math.min(min, e.created_at), Infinity);
-          if (until !== undefined) sub.close();
-          if (!Number.isFinite(oldest)) return;
-          const nextUntil = until !== undefined && oldest >= until ? oldest - 1 : oldest;
-          subscribeLikesBatch(ids, nextUntil);
-        },
-      });
-      likeSubs.current.push(sub);
-    }
-
-    subscribeLikesBatch(newIds);
-  }, [relay, items]);
+    reactionManager.current?.sync(postIds, visiblePostIds);
+  }, [relay, postIds, visiblePostIds]);
 
   function setHidden(key: string, hide: boolean) {
     const next = readHiddenLikes();
