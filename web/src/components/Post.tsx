@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { Event } from "nostr-tools";
 import { NOTICE_KIND } from "../lib/events";
 import { LongNotice, type NoticeEditor } from "./LongNotice";
@@ -9,6 +9,7 @@ import { postLink } from "../lib/post-links";
 import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
+import { contentWarningReason } from "../lib/contentWarnings";
 
 type Props = {
   event: Event;
@@ -75,7 +76,10 @@ export function Post({
   const [bookmarking, setBookmarking] = useState(false);
   const [bookmarkError, setBookmarkError] = useState("");
   const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
+  const [warningRevealed, setWarningRevealed] = useState(false);
+  const warningContentId = useId();
   const link = event.kind === 1 && relayUrl ? postLink(event, relayUrl) : null;
+  const warning = contentWarningReason(event.tags);
 
   useEffect(() => {
     if (copyStatus !== "copied") return;
@@ -189,12 +193,28 @@ export function Post({
           )}
         </header>
         {context && <div className="reply-context">{context}</div>}
-        {notice ? (
-          <LongNotice event={event} editor={noticeEditor} />
-        ) : (
-          <TextContent content={event.content} />
+        {warning !== null && (
+          <div className="content-warning">
+            <p>{warning || "Content warning"}</p>
+            <button
+              type="button"
+              className="link"
+              aria-controls={warningContentId}
+              aria-expanded={warningRevealed}
+              onClick={() => setWarningRevealed((revealed) => !revealed)}
+            >
+              {warningRevealed ? "Hide post" : "Show post"}
+            </button>
+          </div>
         )}
-        {pollContent}
+        <div id={warningContentId} hidden={warning !== null && !warningRevealed}>
+          {notice ? (
+            <LongNotice event={event} editor={noticeEditor} />
+          ) : (
+            <TextContent content={event.content} />
+          )}
+          {pollContent}
+        </div>
         <footer className="post-actions">
           {event.kind === 1 && (
             <button
@@ -211,7 +231,7 @@ export function Post({
               <span>{likeCount}</span>
             </button>
           )}
-          {event.kind === 1 && (
+          {event.kind === 1 && (warning === null || warningRevealed) && (
             <button type="button" className="link" onClick={() => setPrinting(true)}>
               Print
             </button>

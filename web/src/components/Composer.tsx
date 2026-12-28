@@ -14,8 +14,15 @@ import { NoticeForm } from "./LongNotice";
 import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
+import { contentWarningReason } from "../lib/contentWarnings";
 
-export type ReplyDraft = { text: string; removeAfter: RemoveAfter; removeAt: string };
+export type ReplyDraft = {
+  text: string;
+  removeAfter: RemoveAfter;
+  removeAt: string;
+  contentWarning?: boolean;
+  warningReason?: string;
+};
 
 type Props = {
   relay: Relay;
@@ -125,11 +132,20 @@ export function Composer({
     reply?.initial?.removeAfter ?? "never",
   );
   const [removeAt, setRemoveAt] = useState(reply?.initial?.removeAt ?? "");
+  const inheritedWarningReason = reply ? contentWarningReason(reply.parent.tags) : null;
+  const [contentWarning, setContentWarning] = useState(
+    () =>
+      reply?.initial?.contentWarning ??
+      (inheritedWarningReason !== null),
+  );
+  const [warningReason, setWarningReason] = useState(
+    () => reply?.initial?.warningReason ?? inheritedWarningReason ?? "",
+  );
 
   const saveReply = reply?.save;
   useEffect(() => {
-    saveReply?.({ text, removeAfter, removeAt });
-  }, [text, removeAfter, removeAt, saveReply]);
+    saveReply?.({ text, removeAfter, removeAt, contentWarning, warningReason });
+  }, [text, removeAfter, removeAt, contentWarning, warningReason, saveReply]);
   const removeAfterId = useId();
   const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
   if (loadedDraftKey !== draftKey) {
@@ -212,7 +228,18 @@ export function Composer({
         {
           kind: 1,
           created_at: now,
-          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
+          tags: [
+            ...(reply ? replyTags(reply.parent) : []),
+            ...(contentWarning
+              ? [
+                  warningReason.trim()
+                    ? ["content-warning", warningReason.trim()]
+                    : ["content-warning"],
+                ]
+              : []),
+            ...hashtagTags(content),
+            ...expiration,
+          ],
           content,
         },
         secretKey,
@@ -224,6 +251,8 @@ export function Composer({
       // The next post stays unless you ask again, so nothing disappears by surprise.
       setRemoveAfter("never");
       setRemoveAt("");
+      setContentWarning(false);
+      setWarningReason("");
       reply?.close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -414,6 +443,31 @@ export function Composer({
             readOnly={sending}
             rows={3}
           />
+          <div className="content-warning-composer">
+            <label>
+              <input
+                type="checkbox"
+                checked={contentWarning}
+                onChange={(e) => setContentWarning(e.target.checked)}
+                disabled={sending}
+              />
+              {reply && inheritedWarningReason !== null
+                ? "Inherit content warning from parent"
+                : "Add content warning"}
+            </label>
+            {contentWarning && (
+              <label>
+                Warning reason (optional)
+                <input
+                  type="text"
+                  aria-label="Content warning reason"
+                  value={warningReason}
+                  onChange={(e) => setWarningReason(e.target.value)}
+                  readOnly={sending}
+                />
+              </label>
+            )}
+          </div>
           {!connected && (
             <p className="composer-offline">
               You're offline. You can post again once you're reconnected.

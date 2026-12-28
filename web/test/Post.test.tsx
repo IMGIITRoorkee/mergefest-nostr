@@ -73,6 +73,38 @@ describe("Post", () => {
     expect(screen.getByText("<b>bold</b>")).toBeInTheDocument();
   });
 
+  it("hides warned content until the accessible Show post control is activated", () => {
+    render(
+      <Post
+        event={{
+          ...event,
+          tags: [["content-warning", "Spoilers"]],
+          content: "The ending",
+        }}
+      />,
+    );
+    expect(screen.getByText("Spoilers")).toBeVisible();
+    expect(screen.getByText("The ending")).not.toBeVisible();
+    expect(screen.queryByRole("button", { name: "Print" })).not.toBeInTheDocument();
+
+    const reveal = screen.getByRole("button", { name: "Show post" });
+    expect(reveal).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(reveal);
+
+    expect(screen.getByText("The ending")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Print" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Hide post" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  it("uses a generic label when the warning has no reason", () => {
+    render(<Post event={{ ...event, tags: [["content-warning"]] }} />);
+    expect(screen.getByText("Content warning")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Show post" })).toBeVisible();
+  });
+
   it("keeps the like button read-only when logged out", () => {
     const onLike = vi.fn();
     render(<Post event={event} likeCount={5} canLike={false} onLike={onLike} />);

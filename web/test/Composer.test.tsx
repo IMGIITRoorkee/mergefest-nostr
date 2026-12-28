@@ -35,6 +35,70 @@ describe("Composer", () => {
     expect(box).toHaveValue("");
   });
 
+  it("publishes an optional NIP-36 content warning reason", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    render(
+      <Composer relay={relay as unknown as Relay} secretKey={newSecretKey()} connected />,
+    );
+
+    await user.type(screen.getByLabelText("New post"), "Spoiler inside");
+    await user.click(screen.getByRole("checkbox", { name: "Add content warning" }));
+    await user.type(screen.getByLabelText("Content warning reason"), "Spoilers");
+    await user.click(screen.getByRole("button", { name: "Post" }));
+
+    expect(relay.published[0].tags).toContainEqual(["content-warning", "Spoilers"]);
+  });
+
+  it("omits the reason element when a content warning has no reason", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    render(
+      <Composer relay={relay as unknown as Relay} secretKey={newSecretKey()} connected />,
+    );
+
+    await user.type(screen.getByLabelText("New post"), "Sensitive content");
+    await user.click(screen.getByRole("checkbox", { name: "Add content warning" }));
+    await user.click(screen.getByRole("button", { name: "Post" }));
+
+    expect(relay.published[0].tags).toContainEqual(["content-warning"]);
+  });
+
+  it("inherits a reply warning by default and lets the author opt out", async () => {
+    const user = userEvent.setup();
+    const relay = new FakeRelay();
+    const parent = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1,
+        tags: [["content-warning", "Spoilers"]],
+        content: "parent",
+      },
+      newSecretKey(),
+    );
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={newSecretKey()}
+        connected
+        reply={{ parent, close: () => {} }}
+      />,
+    );
+    const warning = screen.getByRole("checkbox", {
+      name: "Inherit content warning from parent",
+    });
+    expect(warning).toBeChecked();
+    expect(screen.getByLabelText("Content warning reason")).toHaveValue("Spoilers");
+
+    await user.type(screen.getByLabelText("New reply"), "My reply");
+    await user.click(warning);
+    await user.click(screen.getByRole("button", { name: "Send reply" }));
+
+    expect(relay.published[0].tags).not.toContainEqual(
+      expect.arrayContaining(["content-warning"]),
+    );
+  });
+
   describe("drafts", () => {
     function setup(relay = new FakeRelay(), secretKey = newSecretKey()) {
       const user = userEvent.setup();
