@@ -104,6 +104,22 @@ def test_access_and_visibility(alerts, new_key):
     assert a.client.put(PATH, json={**a.body, "auth": "bad"}).status_code == 400
 
 
+def test_registration_limit_is_per_ip_and_expires(alerts):
+    now = time.time()
+    alerts.store.now = lambda: now
+    client = TestClient(
+        alerts.client.app, headers=alerts.client.headers, client=("192.0.2.1", 4000)
+    )
+    bogus = {**alerts.body, "endpoint": "https://example.invalid/abc"}
+    for _ in range(120):
+        assert client.put(PATH, json=bogus).status_code == 400
+    client.headers["X-Forwarded-For"] = "192.0.2.2"
+    assert client.put(PATH, json=alerts.body).status_code == 429
+    register(alerts)
+    now += 60
+    assert client.put(PATH, json=alerts.body).status_code == 204
+
+
 @pytest.mark.parametrize(
     "endpoint",
     [
@@ -115,6 +131,9 @@ def test_access_and_visibility(alerts, new_key):
         "https://fcm.googleapis.com/wp/x?redirect=bad",
         "https://web.push.apple.com.evil.example/abc",
         "https://updates.push.services.mozilla.com/x",
+        "https://wns2-db5p.notify.windows.com.evil.example/w/?token=abc",
+        "https://wns2-db5p.notify.windows.com/w/?token=abc&redirect=bad",
+        "https://wns2-db5p.notify.windows.com:444/w/?token=abc",
     ],
 )
 def test_reject_outside_provider(alerts, endpoint):
@@ -216,8 +235,16 @@ def test_timeout_and_lock_handover(alerts, monkeypatch):
     asyncio.run(check())
 
 
-def test_encrypted_id_and_checked_destination(alerts, settings, monkeypatch):
+@pytest.mark.parametrize(
+    ("host", "path"),
+    [
+        ("fcm.googleapis.com", "/fcm/send/abc"),
+        ("wns2-db5p.notify.windows.com", "/w/?token=abc%2Bdef%2Fghi%3D"),
+    ],
+)
+def test_encrypted_id_and_checked_destination(alerts, settings, monkeypatch, host, path):
     a = alerts
+    a.body["endpoint"] = "https://" + host + path
     register(a)
     event = sign_event(a.key, 1, "Private preview")
     row = a.store.db.execute("SELECT * FROM push_subscriptions").fetchone()
@@ -225,7 +252,8 @@ def test_encrypted_id_and_checked_destination(alerts, settings, monkeypatch):
     @asynccontextmanager
     async def stream(pool, method, target, *, headers, content, extensions):
         assert target.host == b"8.8.8.8"
-        assert extensions["sni_hostname"] == headers["Host"] == "fcm.googleapis.com"
+        assert target.target == path.encode()
+        assert extensions["sni_hostname"] == headers["Host"] == host
         assert headers["Authorization"].startswith("vapid t=")
         assert (
             http_ece.decrypt(content, private_key=a.private, auth_secret=row["auth"])

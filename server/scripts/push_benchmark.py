@@ -1,4 +1,4 @@
-"""Measure publish-to-OK during a controlled push fan-out, with no external network."""
+"""Measure publish-to-OK with real Web Push encryption and simulated HTTP responses."""
 
 import argparse
 import asyncio
@@ -9,16 +9,20 @@ import statistics
 import tempfile
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import httpcore
 import uvicorn
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from websockets.sync.client import connect
 
 from chaupal.app import create_app
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
-from chaupal.webpush import WebPush
+from chaupal.webpush import signing_keys
 
 
 def measure(path, author, student, notice, posts, count, delay):
@@ -32,10 +36,23 @@ def measure(path, author, student, notice, posts, count, delay):
     store = app.state.store
     store.add_member(author, "maths", "department")
     store.add_member(student, "student")
+    vapid = next(iter(signing_keys(settings)))
+
+    def subscriptions():
+        for i in range(count):
+            key = ec.generate_private_key(ec.SECP256R1()).public_key()
+            dh = key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+            yield (
+                str(i),
+                f"https://fcm.googleapis.com/fcm/send/{i}",
+                dh,
+                secrets.token_bytes(16),
+                vapid,
+            )
+
     with store.db:
         store.db.executemany(
-            "INSERT INTO push_subscriptions VALUES (?, ?, X'', X'', '', NULL)",
-            ((str(i), f"https://example.invalid/{i}") for i in range(count)),
+            "INSERT INTO push_subscriptions VALUES (?, ?, ?, ?, ?, NULL)", subscriptions()
         )
         store.db.executemany(
             "INSERT INTO push_choices(token,author) VALUES (?,?)",
@@ -46,14 +63,15 @@ def measure(path, author, student, notice, posts, count, delay):
     received = set()
     last = []
 
-    async def send(service, row, event_id):
+    @asynccontextmanager
+    async def stream(pool, method, target, *, headers, content, extensions):
         started.set()
         await asyncio.sleep(delay / 1000)
-        received.add((event_id, row["id"]))
+        received.add(target.target)
         if len(received) == count:
             last.append(time.perf_counter())
             done.set()
-        return 201, 0
+        yield httpcore.Response(201)
 
     def publish(ws, message):
         start = time.perf_counter()
@@ -64,7 +82,7 @@ def measure(path, author, student, notice, posts, count, delay):
             raise RuntimeError(ack)
         return elapsed
 
-    with patch.object(WebPush, "send", send), socket.socket() as sock:
+    with patch.object(httpcore.AsyncConnectionPool, "stream", stream), socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         url = f"ws://127.0.0.1:{sock.getsockname()[1]}"
         server = uvicorn.Server(uvicorn.Config(app, log_level="error"))

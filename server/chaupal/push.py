@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import logging
 import sqlite3
-from collections import deque
+from collections import Counter, deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from threading import Event
@@ -198,6 +198,7 @@ def router(store, settings):
     db.executescript(SCHEMA)
     keys = signing_keys(settings)
     registrations = deque()
+    registrations_by_ip = Counter()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -248,11 +249,16 @@ def router(store, settings):
     async def subscribe(request: Request, sub: Subscription):
         token = owner(request)
         now = store.now()
-        while registrations and registrations[0] <= now - 60:
-            registrations.popleft()
-        if len(registrations) >= 120:
+        ip = request.client.host if request.client else None
+        while registrations and registrations[0][0] <= now - 60:
+            _, expired = registrations.popleft()
+            registrations_by_ip[expired] -= 1
+            if not registrations_by_ip[expired]:
+                del registrations_by_ip[expired]
+        if registrations_by_ip[ip] >= 120:
             raise HTTPException(429, "Too many registrations", headers={"Retry-After": "60"})
-        registrations.append(now)
+        registrations.append((now, ip))
+        registrations_by_ip[ip] += 1
         if not keys:
             raise HTTPException(503, "Push disabled")
         expires = sub.expirationTime / 1000 if sub.expirationTime is not None else None

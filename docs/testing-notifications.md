@@ -20,6 +20,9 @@ Build the web app with `npm run build` and serve `web/dist` over HTTPS.
 Set `VITE_RELAY_URL` to the secure WebSocket address before building.
 Serve `/sw.js` and `/push-sw.js` as revalidated JavaScript at the site root.
 Proxy `/api` to the relay with the original scheme and Host intact.
+Each worker limits registration attempts to 120 per client IP per minute.
+Behind a proxy, configure the server to trust forwarded addresses only
+from that proxy so readers keep separate limits.
 The Vite development server does not install the worker. For desktop
 testing on localhost, run the relay on port 8000 and use `npm run preview`
 after building with the default relay URL.
@@ -77,7 +80,10 @@ visible alerts so that replacing a notification cannot mask a duplicate.
 
 Run `python -m scripts.push_benchmark --delay 20` from `server/` with the
 development dependencies installed. This starts a local relay per run.
-The fake replaces the outbound send, including encryption and networking.
+Each subscription has its own browser key and authentication secret.
+The sender resolves the provider hostname, signs the request and encrypts
+the event ID. Only the outbound HTTP request is simulated, so DNS must
+work but no push is sent to the provider.
 The separate transport test decrypts a real encrypted payload in memory.
 The benchmark aborts if any control post misses its acknowledgement or
 if the loaded run finishes delivering before the controls complete.

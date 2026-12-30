@@ -17,9 +17,11 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from py_vapid import Vapid02
 
 ENDPOINT = re.compile(
-    r"https://(?:fcm\.googleapis\.com(?::443)?/(?:fcm/send|wp)"
+    r"https://(?:(?:fcm\.googleapis\.com(?::443)?/(?:fcm/send|wp)"
     r"|updates\.push\.services\.mozilla\.com(?::443)?/wpush/v[12]"
     r"|web\.push\.apple\.com(?::443)?)/[A-Za-z0-9_:-]+={0,2}"
+    r"|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.notify\.windows\.com(?::443)?"
+    r"/w/\?token=(?:[A-Za-z0-9_+./=-]|%[0-9A-Fa-f]{2})+)"
 )
 TTL = 3600
 
@@ -92,7 +94,9 @@ class WebPush(AsyncExitStack):
             dh=row["p256dh"],
             auth_secret=row["auth"],
         )
-        target = httpcore.URL(scheme="https", host=address, target=url.path)
+        # Windows push channels identify the subscription in the query string.
+        path = url.path + ("?" + url.query if url.query else "")
+        target = httpcore.URL(scheme="https", host=address, target=path)
         async with self.pools[host].stream(
             "POST",
             target,
