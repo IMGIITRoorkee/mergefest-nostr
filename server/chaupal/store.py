@@ -129,6 +129,15 @@ CREATE TABLE IF NOT EXISTS banned_keys (
     role TEXT NOT NULL DEFAULT '',
     banned_at INTEGER NOT NULL
 );
+
+-- Dismissed report targets: keeps the reporter pubkeys present at dismissal so a new report
+-- from a different user brings the item back to pending review without losing history.
+CREATE TABLE IF NOT EXISTS dismissed_reports (
+    target_key TEXT PRIMARY KEY,
+    reporters TEXT NOT NULL,
+    event_id TEXT NOT NULL DEFAULT ''
+);
+
 """
 
 # How long to wait for another process that is writing, before giving up.
@@ -887,13 +896,8 @@ class Store:
         self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
         self._add_to_feed(visibility=version)
 
-    def reported_posts(self) -> list[dict]:
-        """Newest reports first. Count a reporter once even across different reasons.
-
-        A report on a post names its id. A report on a replaceable event also names
-        its slot with an "a" tag (kind:pubkey:d), so it still counts after the author edits it,
-        and the admin sees the latest version.
-        """
+    def _group_reports(self) -> tuple[dict, dict, dict]:
+        """Group valid reports by target key in one pass."""
         targets = {}
         reporters = {}
         reasons = {}
@@ -928,19 +932,84 @@ class Store:
             targets[key] = event
             reporters.setdefault(key, set()).add(report["pubkey"])
             reasons.setdefault(key, set()).add(reason)
+        return targets, reporters, reasons
 
-        return [
-            {
-                "post": targets[key],
-                "hidden": self.is_event_hidden(targets[key]),
-                "reporter_count": len(keys),
-                "reasons": sorted(reasons[key]),
-                # Replaceable events are hidden by this address, so a hide still
-                # works after the author publishes a new version.
-                **({"address": f"{key[2]}:{key[1]}:{key[3]}"} if key[0] == "slot" else {}),
-            }
-            for key, keys in reporters.items()
-        ]
+    def reported_posts(self) -> list[dict]:
+        """Newest reports first. Count a reporter once even across different reasons.
+
+        A report on a post names its id. A report on a replaceable event also names
+        its slot with an "a" tag (kind:pubkey:d), so it still counts after the author edits it,
+        and the admin sees the latest version.
+        """
+        targets, reporters, reasons = self._group_reports()
+        dismissed_rows = {
+            row["target_key"]: (set(json.loads(row["reporters"])), row["event_id"])
+            for row in self.db.execute(
+                "SELECT target_key, reporters, event_id FROM dismissed_reports"
+            )
+        }
+        results = []
+        for key, keys in reporters.items():
+            target_str = (
+                f"slot:{key[2]}:{key[1]}:{key[3]}" if key[0] == "slot" else f"post:{key[1]}"
+            )
+            hidden = self.is_event_hidden(targets[key])
+            dismissed_by, dismissed_event_id = dismissed_rows.get(target_str, (set(), ""))
+            is_dismissed = (
+                not hidden
+                and bool(dismissed_by)
+                and keys.issubset(dismissed_by)
+                and dismissed_event_id == targets[key]["id"]
+            )
+            results.append(
+                {
+                    "post": targets[key],
+                    "hidden": hidden,
+                    "reporter_count": len(keys),
+                    "reasons": sorted(reasons[key]),
+                    **({"dismissed": True} if is_dismissed else {}),
+                    # Replaceable events are hidden by this address, so a hide still
+                    # works after the author publishes a new version.
+                    **({"address": f"{key[2]}:{key[1]}:{key[3]}"} if key[0] == "slot" else {}),
+                }
+            )
+        return results
+
+    def dismiss_post(self, post_id: str) -> bool:
+        return self._dismiss_target(("post", post_id))
+
+    def dismiss_slot(self, address: str) -> bool:
+        slot = parse_address(address)
+        if not slot:
+            return False
+        kind, pubkey, d = slot
+        return self._dismiss_target(("slot", pubkey, kind, d))
+
+    def _dismiss_target(self, target_key: tuple) -> bool:
+        targets, reporters, _ = self._group_reports()
+        if target_key not in reporters:
+            return False
+        target_str = (
+            f"slot:{target_key[2]}:{target_key[1]}:{target_key[3]}"
+            if target_key[0] == "slot"
+            else f"post:{target_key[1]}"
+        )
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO dismissed_reports (target_key, reporters, event_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT(target_key) DO UPDATE SET
+                   reporters = excluded.reporters,
+                   event_id = excluded.event_id
+                """,
+                (
+                    target_str,
+                    json.dumps(sorted(reporters[target_key])),
+                    targets[target_key]["id"],
+                ),
+            )
+        return True
 
     def _report_target(self, target, address) -> tuple[tuple, dict] | None:
         """The reported event, as it is now, and a key that's the same for every version.
