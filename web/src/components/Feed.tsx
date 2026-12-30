@@ -31,6 +31,7 @@ import {
   type CalendarEvent,
 } from "../lib/events";
 import { expiresAt, expiryLabel, hideExpired, isExpired, useExpiryClock } from "../lib/expiry";
+import { nowSeconds } from "../lib/clock";
 import type { Handles } from "../lib/handles";
 import { useLikes } from "../lib/likes";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
@@ -63,7 +64,7 @@ import { navigate } from "../lib/route";
 const PROFILE_KIND = 0;
 const POST_KIND = 1;
 
-type FeedTab = "all" | "bookmarks";
+type FeedTab = "all" | "bookmarks" | "mentions";
 
 type Props = {
   relay: Relay;
@@ -241,6 +242,15 @@ export function Feed(props: Props) {
           >
             Bookmarks
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "mentions"}
+            className={view === "mentions" ? "pill active" : "pill"}
+            onClick={() => setView("mentions")}
+          >
+            Mentions
+          </button>
         </div>
       )}
       {!props.author && view === "all" && !tag && trending.length > 0 && (
@@ -270,11 +280,12 @@ export function Feed(props: Props) {
       <FeedSession
         key={JSON.stringify([
           tag,
+          view === "mentions",
           props.secretKey ? publicKeyOf(props.secretKey) : props.currentPubkey,
         ])}
         revision={revision}
         {...props}
-        tag={view === "bookmarks" ? "" : tag}
+        tag={view !== "all" ? "" : tag}
         view={view}
         pageSize={pageSize}
         refresh={refresh}
@@ -360,6 +371,7 @@ function PostList({
   const loadButton = useRef<HTMLButtonElement>(null);
 
   const viewerPubkey = secretKey ? publicKeyOf(secretKey) : (currentPubkey ?? null);
+  const mentionedKey = view === "mentions" ? viewerPubkey : null;
   const canBookmark = Boolean(secretKey);
   const followSet = new Set(followingPubkeys ?? []);
 
@@ -479,6 +491,10 @@ function PostList({
     // Live edits only. The saved profiles are fetched by author below.
     const profileFilter: Filter = { kinds: [PROFILE_KIND], limit: 0 };
     if (tag) filter["#t"] = [tag];
+    if (mentionedKey) {
+      filter.kinds = [1];
+      filter["#p"] = [mentionedKey];
+    }
     if (onlyAuthor) filter.authors = profileFilter.authors = [onlyAuthor];
     if (syncedTo.current > 0) {
       // Catching up has no limit of 200, so we get as many missed posts as the relay allows.
@@ -503,8 +519,7 @@ function PostList({
         }
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
         // would skip everything posted between now and then, so never go past the present.
-        const now = Math.floor(Date.now() / 1000);
-        newest = Math.max(newest, Math.min(event.created_at, now));
+        newest = Math.max(newest, Math.min(event.created_at, nowSeconds()));
         if (caughtUp) syncedTo.current = newest;
 
         if (!caughtUp) {
@@ -529,7 +544,7 @@ function PostList({
         setLoading(false);
       },
     });
-  }, [relay, tag, onlyAuthor, attempt, refresh, receiveProfile]);
+  }, [relay, tag, mentionedKey, onlyAuthor, attempt, refresh, receiveProfile]);
 
   useEffect(() => {
     const button = loadButton.current;
@@ -550,6 +565,10 @@ function PostList({
     // Fetch the entire boundary second separately so ties cannot fill the older page.
     const filter: Filter = { kinds: FEED_KINDS, until };
     if (tag) filter["#t"] = [tag];
+    if (mentionedKey) {
+      filter.kinds = [1];
+      filter["#p"] = [mentionedKey];
+    }
     if (onlyAuthor) filter.authors = [onlyAuthor];
     const filters: Filter[] = [{ ...filter, since: until }];
     if (until > 0) filters.push({ ...filter, until: until - 1, limit: pageSize ?? PAGE_SIZE });
@@ -569,7 +588,7 @@ function PostList({
         setPaging("idle");
       },
     });
-  }, [relay, tag, onlyAuthor, until, paging, pageSize]);
+  }, [relay, tag, mentionedKey, onlyAuthor, until, paging, pageSize]);
 
   useEffect(() => {
     if (!viewerPubkey || (loading && view !== "bookmarks")) return;
@@ -863,6 +882,7 @@ function PostList({
           return (
             <div key={`${event.id}:${viewerPubkey ?? ""}`}>
               <Post
+                handles={handles}
                 event={event}
                 relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
@@ -896,7 +916,15 @@ function PostList({
   );
   const others = posts.filter((item) => item.kind !== 1 && !isExpired(item, now));
   if (groups.length === 0 && others.length === 0 && waiting === 0 && until === null)
-    return <p className="muted">{onlyAuthor ? "No posts yet." : "No posts yet. Say hello!"}</p>;
+    return (
+      <p className="muted">
+        {mentionedKey
+          ? "No mentions yet."
+          : onlyAuthor
+            ? "No posts yet."
+            : "No posts yet. Say hello!"}
+      </p>
+    );
 
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
@@ -922,6 +950,7 @@ function PostList({
             const expiry = expiresAt(event);
             return (
               <Post
+                handles={handles}
                 key={replacementAddress(event)}
                 event={event}
                 profile={profiles[event.pubkey]}
@@ -947,6 +976,7 @@ function PostList({
             const expiry = expiresAt(event);
             return (
               <Post
+                handles={handles}
                 key={event.id}
                 event={event}
                 profile={profiles[event.pubkey]}
@@ -1045,6 +1075,7 @@ function PostList({
                   </article>
                 ) : (
                   <Post
+                    handles={handles}
                     event={event}
                     relayUrl={relay.url}
                     expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
@@ -1075,6 +1106,7 @@ function PostList({
                     <div className="reply-actions">
                       {secretKey && (
                         <Reply
+                          handles={handles}
                           relay={relay}
                           connected={connected ?? relay.connected}
                           publishPost={publishPost}
