@@ -106,6 +106,25 @@ They behave like one relay: a post sent to any of them reaches subscribers on al
 
 From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
 
+## Members-only posts
+
+Set `CHAUPAL_PUBLIC_URL` to the WebSocket URL browsers use, for example
+`ws://localhost:8000` locally. Behind a proxy, use the public `wss://` URL
+and point the web app's `VITE_RELAY_URL` at the same address. Without a
+configured URL the relay refuses AUTH and only public posts can be read.
+
+Select **Members only** when writing a post. Chaupal signs in automatically
+using NIP-42, sends the post only to the campus relay and keeps replies in
+that thread members-only. The signed tags are `["members-only", "1"]` and
+`["-"]` (NIP-70). Other authenticated clients may display these like
+ordinary notes. This is a delivery restriction, not encryption. Any member
+can copy the text. A reply already delivered before its parent arrived
+cannot be recalled.
+
+**Restoring from the NIP-77 backup loses members-only posts.** They are
+excluded from relay sync. A direct copy of the primary SQLite database
+still contains them and must be protected accordingly.
+
 ## Monitoring the relay
 
 `GET /metrics` is off by default (404). Set `CHAUPAL_METRICS_TOKEN` to a private random

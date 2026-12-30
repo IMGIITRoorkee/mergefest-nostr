@@ -93,7 +93,7 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
   const [showKey, setShowKey] = useState(false);
-  const { relay, status, error } = useRelay(RELAY_URL);
+  const { relay, status, error } = useRelay(RELAY_URL, secretKey);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
   const [hash, setHash] = useState(() => window.location.hash);

@@ -307,6 +307,18 @@ button.tab.active {
   color: var(--muted);
 }
 
+.members-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.members-only input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .remove-after {
   display: flex;
   flex-wrap: wrap;

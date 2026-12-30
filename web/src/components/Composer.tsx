@@ -12,6 +12,7 @@ import { expirationTags, type RemoveAfter } from "../lib/expiry";
 import { hashtagTags } from "../lib/hashtags";
 import { NoticeForm } from "./LongNotice";
 import { PollComposer } from "./PollComposer";
+import { isMembersOnly } from "../lib/relay";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
 
@@ -24,6 +25,7 @@ type Props = {
   connected: boolean;
   /** Sends a post to all your write relays. Without it, posts go to `relay` only. */
   publishPost?: (event: Event) => Promise<unknown>;
+  protectedThread?: boolean;
   reply?: {
     parent: Event;
     close: () => void;
@@ -109,6 +111,7 @@ export function Composer({
   secretKey,
   connected,
   publishPost,
+  protectedThread = false,
   reply,
   canCreateEvents = false,
   isClub = false,
@@ -117,6 +120,9 @@ export function Composer({
 }: Props) {
   const initial = initialEventFields(editingEvent);
   const [mode, setMode] = useState<"post" | "event" | "poll" | "notice">(initial.mode);
+  const locked = protectedThread || Boolean(reply && isMembersOnly(reply.parent));
+  const [restricted, setRestricted] = useState(false);
+  const membersOnly = locked || restricted;
   const draftKey = draftStorageKey(publicKeyOf(secretKey));
   const [text, setText] = useState(() =>
     reply ? (reply.initial?.text ?? "") : readDraft(draftKey),
@@ -135,6 +141,7 @@ export function Composer({
   if (loadedDraftKey !== draftKey) {
     // Switched accounts: show that account's draft, not the previous one's.
     setLoadedDraftKey(draftKey);
+    setRestricted(false);
     if (!reply) setText(readDraft(draftKey));
     setRemoveAfter("never");
     setRemoveAt("");
@@ -145,7 +152,7 @@ export function Composer({
   useEffect(() => {
     // A reply is its own short-lived box: it neither loads nor overwrites the post draft.
     if (reply || loadedDraftKey !== draftKey) return;
-    if (text) {
+    if (text && !membersOnly) {
       writeDraft(draftKey, text);
     } else {
       // Emptying the box removes the draft only if it is still the one this tab saved, so
@@ -154,7 +161,7 @@ export function Composer({
       if (stored === "" || stored === savedRef.current) writeDraft(draftKey, "");
     }
     savedRef.current = text;
-  }, [draftKey, loadedDraftKey, reply, text]);
+  }, [draftKey, loadedDraftKey, reply, text, membersOnly]);
 
   // Event fields (NIP-52)
   const [eventKind, setEventKind] = useState<CalendarKind>(initial.eventKind);
@@ -212,12 +219,17 @@ export function Composer({
         {
           kind: 1,
           created_at: now,
-          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
+          tags: [
+            ...(membersOnly ? [["members-only", "1"], ["-"]] : []),
+            ...(reply ? replyTags(reply.parent) : []),
+            ...hashtagTags(content),
+            ...expiration,
+          ],
           content,
         },
         secretKey,
       );
-      await (publishPost ? publishPost(event) : relay.publish(event));
+      await (publishPost && !membersOnly ? publishPost(event) : relay.publish(event));
       // Only forget the draft once the relay has accepted the post, and only if the box still
       // holds what was posted: text typed while waiting is a newer draft and stays.
       setText((current) => (current === submitted ? "" : current));
@@ -414,6 +426,21 @@ export function Composer({
             readOnly={sending}
             rows={3}
           />
+          <label className="members-only">
+            <input
+              type="checkbox"
+              checked={membersOnly}
+              disabled={locked || sending}
+              onChange={(e) => setRestricted(e.target.checked)}
+            />{" "}
+            Members only
+          </label>
+          {membersOnly && (
+            <p>
+              Only signed-in Chaupal members receive this post. It stays off other relays, but any
+              member can copy or share it.
+            </p>
+          )}
           {!connected && (
             <p className="composer-offline">
               You're offline. You can post again once you're reconnected.

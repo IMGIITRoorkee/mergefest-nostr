@@ -1,11 +1,42 @@
 import { useEffect, useState } from "react";
-import { Relay, type Event, type Filter } from "nostr-tools";
+import { finalizeEvent, Relay, type Event, type Filter } from "nostr-tools";
 
 // The relay is the Python server in server/. On your own computer it runs on port 8000.
 // Using the page's own host name means it also works when you open the app from your
 // phone over Wi-Fi.
 export const RELAY_URL: string =
   import.meta.env.VITE_RELAY_URL || `ws://${window.location.hostname}:8000`;
+
+export function isMembersOnly(event: Event) {
+  return event.tags.some(([key, value]) => key === "members-only" && value === "1");
+}
+
+const authenticated = new WeakSet<Relay>();
+
+// nostr-tools starts AUTH when the challenge arrives. Its auth() shares
+// the in-flight promise, so wait for the relay's OK before opening the feed.
+export function authenticate(relay: Relay, key: Uint8Array) {
+  return new Promise<void>((ready) => {
+    // A relay without a configured public URL offers public reads only.
+    const fallback = setTimeout(ready, 500);
+    relay.onauth = async (template) => {
+      clearTimeout(fallback);
+      queueMicrotask(async () => {
+        try {
+          await relay.auth(async (event) => finalizeEvent(event, key));
+          authenticated.add(relay);
+          // A late challenge may have followed the public fallback.
+          for (const subscription of relay.openSubs.values()) subscription.fire();
+        } catch {
+          // A refused key can still read the public feed.
+        } finally {
+          ready();
+        }
+      });
+      return finalizeEvent(template, key);
+    };
+  });
+}
 
 export type Status = "connected" | "connecting" | "disconnected";
 
@@ -26,8 +57,12 @@ function retryDelay(failures: number): number {
  * relay until a new one is connected, because the feed and composer are only on the page
  * while there is a relay: going back to null would lose the posts and any draft.
  */
-export function useRelay(url: string): { relay: Relay | null; status: Status; error: string } {
-  const [relay, setRelay] = useState<Relay | null>(null);
+export function useRelay(
+  url: string,
+  key: Uint8Array | null = null,
+): { relay: Relay | null; status: Status; error: string } {
+  const [session, setSession] = useState<{ relay: Relay; key: Uint8Array | null } | null>(null);
+  const relay = session?.key === key ? session.relay : null;
   const [status, setStatus] = useState<Status>("connecting");
   const [error, setError] = useState("");
 
@@ -48,6 +83,7 @@ export function useRelay(url: string): { relay: Relay | null; status: Status; er
         // but an unanswered ping closes the connection within about 50 s.
         const next = new Relay(url, { enablePing: true });
         current = next;
+        const ready = key && "auth" in next ? authenticate(next, key) : null;
         await next.connect({ timeout: CONNECT_TIMEOUT_MS });
         if (cancelled) return;
         // Set only now, because a failed attempt calls onclose as well as throwing, and
@@ -55,7 +91,9 @@ export function useRelay(url: string): { relay: Relay | null; status: Status; er
         next.onclose = retryLater;
         failures = 0;
         everConnected = true;
-        setRelay(next);
+        if (ready) await ready;
+        if (cancelled || !next.connected) return;
+        setSession({ relay: next, key });
         setStatus("connected");
         setError("");
       } catch {
@@ -86,7 +124,7 @@ export function useRelay(url: string): { relay: Relay | null; status: Status; er
       clearTimeout(retryTimer);
       current?.close();
     };
-  }, [url]);
+  }, [url, key]);
 
   return { relay, status, error };
 }
@@ -117,7 +155,7 @@ export function subscribeToPosts(
     label: handlers.onvisibility ? "chaupal-feed" : undefined,
     eoseTimeout: EOSE_TIMEOUT_MS + 1000,
     onevent(event) {
-      if (active) handlers.onevent(event);
+      if (active && (!isMembersOnly(event) || authenticated.has(relay))) handlers.onevent(event);
     },
     oneose() {
       if (!active || !relay.connected) return;

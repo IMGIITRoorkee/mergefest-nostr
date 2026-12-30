@@ -129,7 +129,13 @@ def create_app(
     async def trending():
         now = store.now()
         cached_at = trending_cache["at"]
-        if cached_at is None or abs(now - cached_at) >= TRENDING_CACHE_SECONDS:
+        version = store.visibility_version()
+        if (
+            cached_at is None
+            or abs(now - cached_at) >= TRENDING_CACHE_SECONDS
+            or trending_cache.get("version") != version
+        ):
+            trending_cache["version"] = version
             trending_cache["tags"] = store.trending_tags()
             trending_cache["at"] = now
         return {"tags": trending_cache["tags"]}
@@ -401,7 +407,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 40, 45, 52, 77, 88, 98],
+        "supported_nips": [1, 5, 11, 40, 42, 45, 52, 70, 77, 88, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,

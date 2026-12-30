@@ -216,6 +216,7 @@ class Store:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            self._init_access()
             registrations.initialize(self.db)
             self._index_replacements()
             self._index_tags()
@@ -229,6 +230,105 @@ class Store:
         except Exception:
             self.db.close()
             raise
+
+    def _init_access(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("INSERT OR IGNORE INTO relay_state VALUES ('membership', '0')")
+            # Cover every roster writer, including joins and backup imports.
+            for table in ("members", "banned_keys"):
+                for action in ("INSERT", "DELETE", "UPDATE"):
+                    self.db.execute(f"""
+                        CREATE TRIGGER IF NOT EXISTS membership_{table}_{action}
+                        AFTER {action} ON {table} BEGIN
+                            UPDATE relay_state SET value = value + 1 WHERE key = 'membership';
+                        END
+                    """)
+            if any(
+                row[1] == "members_only" for row in self.db.execute("PRAGMA table_info(events)")
+            ):
+                return
+            self.db.execute("ALTER TABLE events ADD COLUMN members_only INTEGER NOT NULL DEFAULT 0")
+            # Embedded reposts can reference a parent absent from the outer tags.
+            self.db.execute("""
+                CREATE TABLE member_refs (
+                    parent TEXT, child TEXT, PRIMARY KEY(parent, child)
+                )
+            """)
+            for row in self.db.execute("SELECT raw FROM events"):
+                self._index_access(json.loads(row[0]))
+
+    def active_members(self) -> set[str]:
+        return {
+            row[0]
+            for row in self.db.execute(
+                "SELECT pubkey FROM members EXCEPT SELECT pubkey FROM banned_keys"
+            )
+        }
+
+    def membership_version(self) -> str:
+        return self.db.execute("SELECT value FROM relay_state WHERE key='membership'").fetchone()[0]
+
+    def members_only(self, event: dict) -> bool:
+        if ["members-only", "1"] in event["tags"]:
+            return True
+        row = self.db.execute(
+            "SELECT members_only FROM events WHERE id=?", (event["id"],)
+        ).fetchone()
+        return bool(row and row[0])
+
+    def _index_access(self, event: dict) -> None:
+        child = event["id"]
+        protected = False
+        parents = set()
+        while True:
+            tags = event.get("tags", [])
+            if not isinstance(tags, list):
+                break
+            protected |= ["members-only", "1"] in tags
+            if event.get("kind") in (1, 6, 16, 7, 1018):
+                for tag in tags:
+                    if (
+                        isinstance(tag, list)
+                        and len(tag) >= 2
+                        and tag[0] in ("e", "q")
+                        and is_text(tag[1])
+                    ):
+                        parents.add(tag[1])
+            if event.get("kind") not in (6, 16):
+                break
+            try:
+                event = json.loads(event.get("content", ""))
+            except (ValueError, TypeError, RecursionError):
+                break
+            if not isinstance(event, dict):
+                break
+            if is_text(event.get("id")):
+                parents.add(event["id"])
+        for parent in parents:
+            self.db.execute("INSERT OR IGNORE INTO member_refs VALUES (?,?)", (parent, child))
+            if self.db.execute(
+                "SELECT 1 FROM events WHERE id=? AND members_only=1", (parent,)
+            ).fetchone():
+                protected = True
+        if not protected:
+            return
+        # Propagate through earlier replies before committing the parent. UNION
+        # visits each descendant once even when multiple paths lead to it.
+        self.db.execute("UPDATE events SET members_only=1 WHERE id=?", (child,))
+        self.db.execute(
+            """
+            WITH RECURSIVE descendants(id) AS (
+                SELECT child FROM member_refs WHERE parent=?
+                UNION
+                SELECT child FROM member_refs JOIN descendants ON parent=descendants.id
+            )
+            UPDATE events SET members_only=1 WHERE members_only=0 AND id IN descendants
+        """,
+            (child,),
+        )
+        if self.db.execute("SELECT changes()").fetchone()[0]:
+            self._visibility_changed()
 
     def _use_wal(self) -> None:
         """WAL lets processes read while another one writes."""
@@ -370,7 +470,7 @@ class Store:
                 VALUES (:id, :pubkey, :created_at, :kind, :raw, :key, :expires_at)
                 ON CONFLICT(pubkey, kind, replacement_key) WHERE replacement_key IS NOT NULL
                 DO UPDATE SET id = excluded.id, created_at = excluded.created_at,
-                              raw = excluded.raw, expires_at = excluded.expires_at
+                              raw = excluded.raw, expires_at = excluded.expires_at, members_only = 0
                 WHERE excluded.created_at > events.created_at
                    OR (excluded.created_at = events.created_at AND excluded.id < events.id)
                 """,
@@ -386,6 +486,7 @@ class Store:
             if key is not None:
                 # ON UPDATE moved the previous version's tags to the new ID.
                 self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
+            self._index_access(event)
             if event["kind"] != REPORT_KIND:
                 self._insert_tags(event)
                 self._add_to_feed(event=event)
@@ -437,7 +538,9 @@ class Store:
         row = self.db.execute("SELECT value FROM relay_state WHERE key = 'pruned'").fetchone()
         return int(row[0]) if row else 0
 
-    def snapshot(self, filters: list[dict], max_limit: int) -> tuple[int, str, list[dict]]:
+    def snapshot(
+        self, filters: list[dict], max_limit: int, *, member: bool = False
+    ) -> tuple[int, str, list[dict]]:
         """Saved events matching the filters, and the feed's newest row and the visibility
         version at that same moment. Events in the feed after that row aren't in the results,
         so a new subscription sends each event once: saved, or live from the feed."""
@@ -447,13 +550,13 @@ class Store:
         try:
             seq = self.latest_seq()
             version = self.visibility_version()
-            events = self.query(filters, max_limit)
+            events = self.query(filters, max_limit, member=member)
         finally:
             self.db.commit()
         return seq, version, events
 
-    def poll(self, poll_id: str) -> Poll | None:
-        events = self.query([{"ids": [poll_id], "kinds": [POLL]}], 1)
+    def poll(self, poll_id: str, *, member: bool = False) -> Poll | None:
+        events = self.query([{"ids": [poll_id], "kinds": [POLL]}], 1, member=member)
         if not events:
             return None
         try:
@@ -465,7 +568,7 @@ class Store:
     def poll_votes(self, poll_id: str):
         # Narrow the scan before decoding. Poll.choices checks the actual e tag.
         rows = self.db.execute(
-            "SELECT raw FROM events WHERE kind = ? AND instr(raw, ?) > 0 "
+            "SELECT raw FROM events WHERE members_only=0 AND kind = ? AND instr(raw, ?) > 0 "
             "AND id NOT IN (SELECT id FROM hidden_posts) ORDER BY created_at DESC, id ASC",
             (VOTE, poll_id),
         )
@@ -476,23 +579,34 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
-    def query(self, filters: list[dict], max_limit: int) -> list[dict]:
+    def query(self, filters: list[dict], max_limit: int, *, member: bool = False) -> list[dict]:
         """Events matching any of the filters, newest first."""
         found: dict[str, dict] = {}
         for filter_ in filters:
-            for row in self._query_rows(self.db, filter_, max_limit):
+            for row in self._query_rows(self.db, filter_, max_limit, member=member):
                 event = json.loads(row["raw"])
                 found[event["id"]] = event
         return sorted(found.values(), key=lambda e: (-e["created_at"], e["id"]))
 
     def _query_rows(
-        self, db: sqlite3.Connection, filter_: dict, max_limit: int, *, ids_only: bool = False
+        self,
+        db: sqlite3.Connection,
+        filter_: dict,
+        max_limit: int,
+        *,
+        ids_only: bool = False,
+        member: bool = False,
     ) -> Iterable[sqlite3.Row]:
-        sql, params = self._filter_sql(filter_, max_limit, ids_only=ids_only)
+        sql, params = self._filter_sql(filter_, max_limit, ids_only=ids_only, member=member)
         return db.execute(sql, params)
 
     def _filter_sql(
-        self, filter_: dict, max_limit: int | None = None, *, ids_only: bool = False
+        self,
+        filter_: dict,
+        max_limit: int | None = None,
+        *,
+        ids_only: bool = False,
+        member: bool = False,
     ) -> tuple[str, list]:
         """Build a SELECT for REQ, negentropy or COUNT. Only REQ needs the event JSON."""
         limit = filter_.get("limit")
@@ -506,6 +620,8 @@ class Store:
             # including the one that starts from the tag index.
             f"NOT {_HIDDEN_SLOT}",
         ]
+        if not member:
+            where.append("members_only = 0")
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
         params = [REPORT_KIND, self.now()]
@@ -568,7 +684,7 @@ class Store:
             params.append(limit)
         return sql, params
 
-    def count(self, filters: list[dict]) -> int:
+    def count(self, filters: list[dict], *, member: bool = False) -> int:
         """Count distinct visible events without the relay's delivery cap."""
         if not filters:
             return 0
@@ -576,7 +692,7 @@ class Store:
         queries = []
         params = []
         for filter_ in filters:
-            query, args = self._filter_sql(filter_, ids_only=True)
+            query, args = self._filter_sql(filter_, ids_only=True, member=member)
             # Each explicit limit applies before combining overlapping filters.
             queries.append(f"SELECT id FROM ({query})")
             params.extend(args)
@@ -640,7 +756,8 @@ class Store:
             key = "instance" if primary else "source"
             source = self.db.execute("SELECT value FROM relay_state WHERE key=?", (key,)).fetchone()
             private = self.db.execute(
-                "SELECT raw FROM events WHERE (kind = ? OR id IN (SELECT id FROM hidden_posts)"
+                "SELECT raw FROM events WHERE members_only=0 AND (kind = ?"
+                " OR id IN (SELECT id FROM hidden_posts)"
                 f" OR {_HIDDEN_SLOT})"
                 " AND (expires_at IS NULL OR expires_at > ?)"
                 " ORDER BY id",
@@ -657,7 +774,11 @@ class Store:
                 ],
                 "reserved": self.reserved_handles(),
                 "hidden": [
-                    row[0] for row in self.db.execute("SELECT id FROM hidden_posts ORDER BY id")
+                    row[0]
+                    for row in self.db.execute(
+                        "SELECT id FROM hidden_posts WHERE id NOT IN "
+                        "(SELECT id FROM events WHERE members_only=1) ORDER BY id"
+                    )
                 ],
                 "hidden_slots": self._hidden_slots(),
                 "private": [json.loads(row[0]) for row in private],
@@ -766,7 +887,7 @@ class Store:
             SELECT LOWER(et.value) AS tag, COUNT(DISTINCT e.pubkey) AS count
             FROM event_tags et INDEXED BY tags_recent
             CROSS JOIN events e ON e.id = et.event_id
-            WHERE et.letter = 't'
+            WHERE e.members_only=0 AND et.letter = 't'
               AND et.tagged_at >= ?
               AND e.kind IN (1, 1068, 30023, 31922, 31923)
               AND e.id NOT IN (SELECT id FROM hidden_posts)

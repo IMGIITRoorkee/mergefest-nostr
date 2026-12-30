@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { useRelay } from "../src/lib/relay";
+import { generateSecretKey, verifyEvent, type Relay } from "nostr-tools";
+import { authenticate, useRelay } from "../src/lib/relay";
 import { FakeRelay } from "./fakeRelay";
 
 vi.mock("nostr-tools", async (importOriginal) => ({
@@ -30,6 +31,34 @@ describe("useRelay", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("signs the challenge and waits for AUTH acceptance", async () => {
+    let accept!: (message: string) => void;
+    const relay = Object.assign(new FakeRelay(), {
+      openSubs: new Map(),
+      auth: () =>
+        new Promise<string>((resolve) => {
+          accept = resolve;
+        }),
+    }) as unknown as Relay;
+    const ready = vi.fn();
+    const pending = authenticate(relay, generateSecretKey()).then(ready);
+    const event = await relay.onauth!({
+      kind: 22242,
+      created_at: 123,
+      content: "",
+      tags: [
+        ["challenge", "test"],
+        ["relay", relay.url],
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(verifyEvent(event)).toBe(true);
+    expect(ready).not.toHaveBeenCalled();
+    accept("");
+    await pending;
+    expect(ready).toHaveBeenCalledOnce();
   });
 
   it("goes from connecting to connected, disconnected and back", async () => {

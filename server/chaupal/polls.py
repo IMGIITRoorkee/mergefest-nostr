@@ -94,7 +94,7 @@ def validate(event: dict, store) -> None:
         poll_id = referenced_poll(event)
         if not poll_id:
             raise ValueError("vote must reference one poll")
-        poll = store.poll(poll_id)
+        poll = store.poll(poll_id, member=True)
         if poll is None:
             raise ValueError("unknown poll")
         # The signer controls created_at, so check receipt time independently.

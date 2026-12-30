@@ -35,6 +35,53 @@ describe("Composer", () => {
     expect(box).toHaveValue("");
   });
 
+  it("keeps members-only drafts out of storage and posts only to Chaupal", async () => {
+    const relay = new FakeRelay();
+    const secretKey = newSecretKey();
+    const publishPost = vi.fn();
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={secretKey}
+        connected
+        publishPost={publishPost}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Members only"));
+    await user.type(screen.getByLabelText("New post"), "Residents");
+    expect(localStorage.getItem(draftStorageKey(publicKeyOf(secretKey)))).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    expect(publishPost).not.toHaveBeenCalled();
+    expect(relay.published[0].tags).toEqual([["members-only", "1"], ["-"]]);
+  });
+
+  it("locks replies to a members-only post to the campus relay", async () => {
+    const relay = new FakeRelay();
+    const parent = finalizeEvent(
+      { kind: 1, content: "Residents", created_at: 100, tags: [["members-only", "1"]] },
+      newSecretKey(),
+    );
+    const publishPost = vi.fn();
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={newSecretKey()}
+        connected
+        publishPost={publishPost}
+        reply={{ parent, close: vi.fn() }}
+      />,
+    );
+    const user = userEvent.setup();
+    expect(screen.getByLabelText("Members only")).toBeChecked();
+    expect(screen.getByLabelText("Members only")).toBeDisabled();
+    await user.type(screen.getByLabelText("New reply"), "Thanks");
+    await user.click(screen.getByRole("button", { name: "Send reply" }));
+    expect(publishPost).not.toHaveBeenCalled();
+    expect(relay.published[0].tags).toContainEqual(["members-only", "1"]);
+    expect(relay.published[0].tags).toContainEqual(["-"]);
+  });
+
   describe("drafts", () => {
     function setup(relay = new FakeRelay(), secretKey = newSecretKey()) {
       const user = userEvent.setup();

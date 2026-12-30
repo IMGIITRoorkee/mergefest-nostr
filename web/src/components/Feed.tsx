@@ -35,7 +35,7 @@ import type { Handles } from "../lib/handles";
 import { useLikes } from "../lib/likes";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
 import { groupThreads } from "../lib/threads";
-import { subscribeToPosts } from "../lib/relay";
+import { isMembersOnly, subscribeToPosts } from "../lib/relay";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import {
   emptyFeed,
@@ -1063,6 +1063,9 @@ function PostList({
                     <div className="reply-actions">
                       {secretKey && (
                         <Reply
+                          protectedThread={
+                            isMembersOnly(rows[0].event) || Boolean(parent && isMembersOnly(parent))
+                          }
                           relay={relay}
                           connected={connected ?? relay.connected}
                           publishPost={publishPost}

@@ -260,6 +260,27 @@ def test_disconnecting_while_loading_leaves_no_tasks(relay, store, member_key):
     asyncio.run(run())
 
 
+def test_queued_reply_is_rechecked_when_parent_arrives(relay, store, member_key):
+    parent = sign_event(member_key, 1, "campus", [["members-only", "1"]])
+    reply = sign_event(member_key, 1, "reply", [["e", parent["id"]]])
+    public = sign_event(member_key, 1, "public")
+
+    async def run():
+        reader = FakeSocket()
+        async with connected(relay, reader):
+            reader.say("REQ", "feed", {})
+            await until(lambda: reader.got == [["EOSE", "feed"]])
+            # No await between queueing the reply and committing its parent.
+            store.add_event(reply)
+            relay.broadcast(reply)
+            store.add_event(parent)
+            store.add_event(public)
+            await until(lambda: len(reader.got) > 1)
+            assert reader.got[1] == ["EVENT", "feed", public]
+
+    asyncio.run(run())
+
+
 def test_event_becomes_json_once_per_broadcast(relay, member_key, monkeypatch):
     event = sign_event(member_key, 1, "नमस्ते")
     made = []
