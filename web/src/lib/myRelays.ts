@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { finalizeEvent, type Event } from "nostr-tools";
+import { nowSeconds } from "./clock";
 import type { RelayPool } from "./pool";
 import { recordResult } from "./postStatus";
 import {
@@ -117,7 +118,7 @@ export function useMyRelays(pool: RelayPool, ourUrl: string, pubkey: string | nu
       const signed = finalizeEvent(
         {
           kind: RELAY_LIST_KIND,
-          created_at: Math.max(Math.floor(Date.now() / 1000), (event?.created_at ?? 0) + 1),
+          created_at: Math.max(nowSeconds(), (event?.created_at ?? 0) + 1),
           tags: relayListTags(list),
           content: "",
         },

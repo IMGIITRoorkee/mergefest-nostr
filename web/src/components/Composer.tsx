@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { finalizeEvent, type Event, type Relay } from "nostr-tools";
+import { nowSeconds } from "../lib/clock";
 import {
   addDaysToIsoDate,
   istDateTimeToUnix,
@@ -15,9 +16,14 @@ import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
 
+import type { Handles } from "../lib/handles";
+import { mentionTags } from "../lib/mentions";
+import { MentionInput } from "./MentionInput";
+
 export type ReplyDraft = { text: string; removeAfter: RemoveAfter; removeAt: string };
 
 type Props = {
+  handles?: Handles;
   relay: Relay;
   secretKey: Uint8Array;
   /** Whether there's a relay to post to. Without one you can write, but not post. */
@@ -106,6 +112,7 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 
 export function Composer({
   relay,
+  handles,
   secretKey,
   connected,
   publishPost,
@@ -197,7 +204,7 @@ export function Composer({
     const submitted = text;
     const content = submitted.trim();
     if (!content || !connected || sendingRef.current) return;
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     const expiration = expirationTags(removeAfter, removeAt, now);
     if (!expiration) {
       setError("Pick a time in the future for the post to be removed.");
@@ -212,7 +219,11 @@ export function Composer({
         {
           kind: 1,
           created_at: now,
-          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
+          tags: [
+            ...mentionTags(content, reply ? replyTags(reply.parent) : []),
+            ...hashtagTags(content),
+            ...expiration,
+          ],
           content,
         },
         secretKey,
@@ -340,7 +351,7 @@ export function Composer({
       const event = finalizeEvent(
         {
           kind: activeKind,
-          created_at: Math.floor(Date.now() / 1000),
+          created_at: nowSeconds(),
           tags,
           content: description.trim(),
         },
@@ -405,9 +416,11 @@ export function Composer({
 
       {(mode === "poll" || mode === "notice") && !editingEvent ? null : !showEventForm ? (
         <form onSubmit={submitPost}>
-          <textarea
+          <MentionInput
+            relay={relay}
+            handles={handles}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={setText}
             onKeyDown={handlePostKeyDown}
             placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
             aria-label={reply ? "New reply" : "New post"}
