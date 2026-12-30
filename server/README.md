@@ -86,8 +86,13 @@ from growing indefinitely.
     whose `e` tag targets an expired event (when no live slot replaces it), because
     the reported event can no longer be served to moderators
   - Workshop registrations and pending signup tickets for expired `kind 31923`
-    events
+    events. If a club extends the workshop after cleanup, attendees must sign
+    up again. Extending it before cleanup preserves their seats.
 - **Kept:**
+  - Each relay keeps expired IDs and the last expired timestamp and ID per
+    replaceable slot. These small records grow over time. They prevent late writes
+    and backup uploads from restoring dependent rows or older versions, while
+    allowing newer edits (lowest ID wins a timestamp tie).
   - Non-expired events and events without an `expiration` tag
   - Replies (`kind 1` with an `e` tag referencing an expired post), because replies
     are standalone posts that remain readable and may still hold their own context

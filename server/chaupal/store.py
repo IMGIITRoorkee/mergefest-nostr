@@ -58,6 +58,12 @@ CREATE INDEX IF NOT EXISTS events_created_at ON events (created_at);
 CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
 
+CREATE TABLE IF NOT EXISTS expired_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS expired_slots (
+    kind INTEGER, pubkey TEXT, replacement_key TEXT, created_at INTEGER, id TEXT,
+    PRIMARY KEY (kind, pubkey, replacement_key)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
 -- Reasons stay on this server, outside public events and peer snapshots.
 CREATE TABLE IF NOT EXISTS hide_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
@@ -235,18 +241,24 @@ def _reaction_target_id(event: dict) -> str | None:
     return None
 
 
+def _was_expired(conn: sqlite3.Connection, target: str | None) -> bool:
+    return bool(
+        target and conn.execute("SELECT 1 FROM expired_ids WHERE id = ?", (target,)).fetchone()
+    )
+
+
 def _report_targets_expired(
     conn: sqlite3.Connection,
     report: dict,
-    expired_ids: set[str],
-    expired_slots: set[tuple[int, str, str]],
+    expired_ids: set[str] | None = None,
+    expired_slots: set[tuple[int, str, str]] | None = None,
 ) -> bool:
     tags = [tag for tag in report["tags"] if len(tag) >= 2]
     target = next((tag for tag in tags if tag[0] == "e"), None)
     address = next((tag for tag in tags if tag[0] == "a"), None)
     slot = parse_address(address[1]) if address else None
     if slot:
-        if slot in expired_slots:
+        if expired_slots is not None and slot in expired_slots:
             return True
         kind, pubkey, d = slot
         live = conn.execute(
@@ -255,7 +267,16 @@ def _report_targets_expired(
         ).fetchone()
         if live:
             return False
-    return bool(target and target[1] in expired_ids)
+        if (
+            expired_slots is None
+            and conn.execute(
+                "SELECT 1 FROM expired_slots WHERE kind=? AND pubkey=? AND replacement_key=?", slot
+            ).fetchone()
+        ):
+            return True
+    if not target:
+        return False
+    return target[1] in expired_ids if expired_ids is not None else _was_expired(conn, target[1])
 
 
 class Store:
@@ -485,7 +506,7 @@ class Store:
                 conn, owner, now + lease_seconds, state["last_completed"]
             )
             expired_rows = conn.execute(
-                "SELECT id, kind, pubkey, replacement_key FROM events"
+                "SELECT id, kind, pubkey, replacement_key, created_at FROM events"
                 " WHERE expires_at IS NOT NULL AND expires_at <= ?"
                 " ORDER BY expires_at ASC, id ASC LIMIT ?",
                 (now, batch_size),
@@ -588,6 +609,15 @@ class Store:
                     conn, workshops
                 )
 
+            # Remember targets and replacement order atomically with the deletion.
+            conn.executemany(
+                "INSERT OR IGNORE INTO expired_ids VALUES (?)", [(i,) for i in expired_ids]
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO expired_slots VALUES "
+                "(:kind, :pubkey, :replacement_key, :created_at, :id)",
+                [dict(row) for row in expired_rows if row["replacement_key"] is not None],
+            )
             stats.expired_events = conn.execute(
                 f"DELETE FROM events WHERE id IN ({placeholders})", expired_ids
             ).rowcount
@@ -729,6 +759,28 @@ class Store:
                 self._add_to_feed(event=event)
                 return True
             key = _replacement_key(event)
+            # Both peer imports and local writes pass through this transaction.
+            kind = event["kind"]
+            if kind == REACTION_KIND and _was_expired(self.db, _reaction_target_id(event)):
+                return False
+            if kind == VOTE and _was_expired(self.db, referenced_poll(event)):
+                return False
+            if kind == REPORT_KIND and _report_targets_expired(self.db, event):
+                return False
+            if key is not None:
+                previous = self.db.execute(
+                    "SELECT created_at, id FROM expired_slots"
+                    " WHERE kind=? AND pubkey=? AND replacement_key=?",
+                    (kind, event["pubkey"], key),
+                ).fetchone()
+                if previous and (
+                    event["created_at"] < previous["created_at"]
+                    or (
+                        event["created_at"] == previous["created_at"]
+                        and event["id"] >= previous["id"]
+                    )
+                ):
+                    return False
             registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
                 """

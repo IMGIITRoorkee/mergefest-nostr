@@ -49,9 +49,11 @@ HOUSEKEEPING_BUSY_RETRIES = 5
 log = logging.getLogger(__name__)
 
 
-def _is_busy_error(error: sqlite3.OperationalError) -> bool:
-    message = str(error).lower()
-    return "locked" in message or "busy" in message
+def _log_unless_locked(error: sqlite3.OperationalError) -> bool:
+    locked = str(error).lower() == "database is locked"
+    if not locked:
+        log.exception("SQLite error during housekeeping")
+    return locked
 
 
 async def _run_housekeeping_step(store: Store, fn):
@@ -85,7 +87,7 @@ async def _run_housekeeping_cycle(store: Store, settings: Settings, owner: str) 
             )
             break
         except sqlite3.OperationalError as error:
-            if not _is_busy_error(error) or attempt == HOUSEKEEPING_BUSY_RETRIES - 1:
+            if not _log_unless_locked(error) or attempt == HOUSEKEEPING_BUSY_RETRIES - 1:
                 return
             await asyncio.sleep(0.1)
     if not claimed:
@@ -108,7 +110,7 @@ async def _run_housekeeping_cycle(store: Store, settings: Settings, owner: str) 
                     break
                 except sqlite3.OperationalError as error:
                     retries += 1
-                    if not _is_busy_error(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
+                    if not _log_unless_locked(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
                         return
                     await asyncio.sleep(0.1)
             if batch_stats.total_events > 0:
@@ -127,7 +129,7 @@ async def _run_housekeeping_cycle(store: Store, settings: Settings, owner: str) 
                     break
                 except sqlite3.OperationalError as error:
                     retries += 1
-                    if not _is_busy_error(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
+                    if not _log_unless_locked(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
                         return
                     await asyncio.sleep(0.1)
             if had_more:
@@ -137,15 +139,19 @@ async def _run_housekeeping_cycle(store: Store, settings: Settings, owner: str) 
                 break
 
         if deleted_any or did_vacuum:
-            with suppress(sqlite3.OperationalError):
+            try:
                 await _run_housekeeping_step(store, lambda conn: store.checkpoint_passive(db=conn))
+            except sqlite3.OperationalError as error:
+                _log_unless_locked(error)
         completed = True
     finally:
-        with suppress(sqlite3.OperationalError):
+        try:
             await _run_housekeeping_step(
                 store,
                 lambda conn: store.finish_housekeeping_lease(owner, completed=completed, db=conn),
             )
+        except sqlite3.OperationalError as error:
+            _log_unless_locked(error)
 
 
 async def _housekeeping_loop(store: Store, settings: Settings) -> None:

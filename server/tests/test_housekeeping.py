@@ -393,3 +393,36 @@ def test_lifespan_runs_background_housekeeping(tmp_path, new_key):
             time.sleep(0.05)
         assert app.state.store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
     app.state.store.close()
+
+
+def test_expired_notice_rejects_replay_but_accepts_new_edit(store, clock, new_key):
+    author = new_key()
+    tags = [["d", "notice"]]
+    original = sign_event(author, 30023, "original", tags, 100)
+    edit = sign_event(author, 30023, "edit", tags + [["expiration", str(int(clock()))]], 101)
+    assert store.add_event(original)
+    assert store.add_event(edit)
+    store.housekeep()
+    assert not store.has_event(edit["id"])
+    assert not store.add_event(original)
+    assert not store.add_event(edit)
+    address = [["a", f"30023:{public_key(author)}:notice"]]
+    report = sign_event(new_key(), REPORT_KIND, "", address, 102)
+    assert not store.add_event(report)
+    assert store.add_event(sign_event(author, 30023, "extended", tags, 103))
+    assert store.add_event(report)
+
+
+@pytest.mark.parametrize("message", ["database is locked", "database or disk is full"])
+def test_housekeeping_logs_non_lock_errors(store, settings, monkeypatch, caplog, message):
+    import asyncio
+
+    from chaupal import app
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError(message)
+
+    monkeypatch.setattr(store, "claim_housekeeping_lease", fail)
+    monkeypatch.setattr(app, "HOUSEKEEPING_BUSY_RETRIES", 1)
+    asyncio.run(app._run_housekeeping_cycle(store, settings, "worker"))
+    assert (message in caplog.text) == (message != "database is locked")
