@@ -167,6 +167,13 @@ label textarea {
   color: var(--error);
 }
 
+.clock-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--connecting);
+  border-radius: 8px;
+  background: var(--card);
+}
+
 .join,
 .composer {
   background: var(--card);
@@ -1304,6 +1311,42 @@ label.poll-choice {
   .print-footer {
     break-inside: avoid;
   }
+}
+
+.mention-input {
+  position: relative;
+}
+.mention-options {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px #0002;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.mention-options button {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+  background: transparent;
+  color: inherit;
+  border-radius: 0;
+}
+.mention-options button[aria-selected="true"] {
+  background: var(--bg);
+}
+.mention {
+  font-weight: 600;
+}
+.mention.unknown {
+  color: var(--muted);
+  font-weight: normal;
+  text-decoration-style: dotted;
 }
 
 .role-badge {
