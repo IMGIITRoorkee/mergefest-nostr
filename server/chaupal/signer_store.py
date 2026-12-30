@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import time
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .events import HEX_64, public_key
@@ -28,6 +29,7 @@ class SignerStore:
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._init_schema()
+        self.verify_master_key()
         if os.name != "nt" and db_path != ":memory:":
             os.chmod(db_path, 0o600)
 
@@ -62,6 +64,20 @@ class SignerStore:
                 );
                 """
             )
+
+    def verify_master_key(self) -> None:
+        """Refuse to open an existing DB if CHAUPAL_SIGNER_KEY cannot decrypt its clubs."""
+        rows = self.conn.execute("SELECT pubkey, encrypted_secret, nonce FROM clubs").fetchall()
+        aes = AESGCM(self._aes_key)
+        for row in rows:
+            try:
+                aes.decrypt(row["nonce"], row["encrypted_secret"], row["pubkey"].encode("ascii"))
+            except InvalidTag as exc:
+                self.conn.close()
+                raise ValueError(
+                    "CHAUPAL_SIGNER_KEY does not match the existing signer database "
+                    f"({self.db_path}); restore the original key before starting the signer"
+                ) from exc
 
     def close(self) -> None:
         self.conn.close()
@@ -160,15 +176,34 @@ class SignerStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def add_member(self, club_pubkey: str, member_pubkey: str, role: str, added_by: str) -> dict:
+    def add_member(
+        self,
+        club_pubkey: str,
+        member_pubkey: str,
+        role: str,
+        added_by: str,
+        *,
+        is_relay_admin: bool = False,
+    ) -> dict:
         club_pk = club_pubkey.lower()
         member_pk = member_pubkey.lower()
+        actor_pk = added_by.lower()
         if role not in VALID_ROLES:
             raise ValueError(f"role must be one of {sorted(VALID_ROLES)}")
         if not HEX_64.match(member_pk):
             raise ValueError("member pubkey must be 64 lowercase hex characters")
         if not self.get_club(club_pk):
             raise KeyError("club not found")
+        existing_role = self.member_role(club_pk, member_pk)
+        if existing_role == "admin" and role != "admin":
+            admin_count = self.conn.execute(
+                "SELECT COUNT(*) FROM club_members WHERE club_pubkey = ? AND role = 'admin'",
+                (club_pk,),
+            ).fetchone()[0]
+            if admin_count <= 1:
+                raise ValueError("cannot demote the last remaining admin of a club")
+            if not is_relay_admin and actor_pk != member_pk:
+                raise PermissionError("only a relay admin can demote another club admin")
         now = int(time.time())
         with self.conn:
             self.conn.execute(
@@ -179,9 +214,9 @@ class SignerStore:
                 DO UPDATE SET role = excluded.role, added_by = excluded.added_by,
                               added_at = excluded.added_at
                 """,
-                (club_pk, member_pk, role, added_by.lower(), now),
+                (club_pk, member_pk, role, actor_pk, now),
             )
-        return {"pubkey": member_pk, "role": role, "added_by": added_by.lower(), "added_at": now}
+        return {"pubkey": member_pk, "role": role, "added_by": actor_pk, "added_at": now}
 
     def remove_member(
         self,

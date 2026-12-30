@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { finalizeEvent, type Event } from "nostr-tools";
 import { followsOf } from "../components/FollowingFeed";
+import { nowSeconds } from "./clock";
 import { publishToRelays } from "./myRelays";
 import type { RelayPool } from "./pool";
 import { newer } from "./relayList";
@@ -154,7 +155,7 @@ export function publishFollowUpdate(options: {
     const signed = finalizeEvent(
       {
         kind: FOLLOW_LIST_KIND,
-        created_at: Math.max(Math.floor(Date.now() / 1000), (baseEvent?.created_at ?? 0) + 1),
+        created_at: Math.max(nowSeconds(), (baseEvent?.created_at ?? 0) + 1),
         tags: nextTags,
         content: baseEvent?.content ?? "",
       },

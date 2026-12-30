@@ -141,16 +141,21 @@ If you run a reverse proxy, preserve the public host and scheme for signed admin
 
 Clubs can share posting access without sharing a secret key by running the separate NIP-46 remote signer process (`chaupal.signer`). Club secret keys are encrypted at rest in a separate SQLite database (`CHAUPAL_SIGNER_DB`) using a 32-byte hex master key (`CHAUPAL_SIGNER_KEY`) and never leave the signer.
 
+Generate `CHAUPAL_SIGNER_KEY` **once** and save it (for example in a `.env` file or secret store). Running the generator again creates a different key that cannot decrypt clubs already in `CHAUPAL_SIGNER_DB`, and the signer will refuse to start if the key does not match the database.
+
 From `server/`:
 
 ```sh
-export CHAUPAL_SIGNER_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+# Generate once and save the output:
+python -c 'import secrets; print(secrets.token_hex(32))'
+
+export CHAUPAL_SIGNER_KEY="<saved-64-char-hex-key>"
 export CHAUPAL_SIGNER_DB="signer.db"
 export CHAUPAL_RELAY_URL="ws://127.0.0.1:8000"
 export CHAUPAL_ADMINS="<relay-admin-pubkey-hex>"
 
 # Create a club key with an initial secretary as admin, then add its pubkey to the relay allowlist
-python -m chaupal.signer create-club "Robotics Club" --admin <secretary-pubkey-hex>
+python -m chaupal.signer create-club --name "Robotics Club" --admin <secretary-pubkey-hex>
 
 # Add or remove members from the CLI (or via the "Clubs" panel in the web app)
 python -m chaupal.signer add-member <club-pubkey-hex> <member-pubkey-hex> --role member

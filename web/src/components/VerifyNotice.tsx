@@ -187,6 +187,19 @@ function Result({
 
   if (check.verdict === "real") {
     const signer = signerLine(check.handle, check.role);
+    // Before the relay's answer: it no longer sends an expired notice, which looks like a removal.
+    if (check.expiredAt !== undefined) {
+      return (
+        <div className="verdict verdict-warn" role="status">
+          <h2>
+            <span aria-hidden="true">! </span>Real, but expired
+          </h2>
+          <p>
+            Signed by {signer}. This notice expired on {formatFullTime(check.expiredAt)}.
+          </p>
+        </div>
+      );
+    }
     if (status.state === "deleted") {
       return (
         <div className="verdict verdict-warn" role="status">
@@ -243,7 +256,7 @@ function Result({
       break;
     case "needs-internet":
       detail = missingFromRelay
-        ? "This notice isn't on Chaupal. It may have been deleted or removed by moderators."
+        ? "This notice isn't on Chaupal. It may have expired, or been deleted or removed by moderators."
         : "This notice was too long to fit in the code, so checking it needs internet. Connect and scan again.";
       break;
   }

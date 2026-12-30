@@ -9,6 +9,7 @@ import json
 import secrets
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from chaupal.auth import HTTP_AUTH_KIND
@@ -37,11 +38,19 @@ def _nip98_header(secret_hex: str, url: str, method: str, body: bytes | None = N
 
 
 def _nip46_request(
-    member_sk: str, club_pk: str, method: str, params: list, req_id: str = "req-1"
+    member_sk: str,
+    club_pk: str,
+    method: str,
+    params: list,
+    req_id: str = "req-1",
+    *,
+    created_at: int | None = None,
 ) -> dict:
     conv = get_conversation_key(member_sk, club_pk)
-    payload = encrypt(json.dumps({"id": req_id, "method": method, "params": params}), conv)
-    return sign_event(member_sk, NIP46_KIND, payload, tags=[["p", club_pk]])
+    payload = json.dumps({"id": req_id, "method": method, "params": params}, separators=(",", ":"))
+    ct = encrypt(payload, conv)
+    kwargs = {"created_at": created_at} if created_at is not None else {}
+    return sign_event(member_sk, NIP46_KIND, ct, tags=[["p", club_pk]], **kwargs)
 
 
 def _decode_nip46_reply(member_sk: str, club_pk: str, reply_event: dict) -> dict:
@@ -319,3 +328,121 @@ def test_http_api_auth_and_handover_rules(tmp_path):
     )
     assert r.status_code == 400
     store.close()
+
+
+def test_add_member_blocks_admin_demotion_and_last_admin_self_demotion(tmp_path):
+    relay_admin_sk, relay_admin_pk = _make_key()
+    sec1_sk, sec1_pk = _make_key()
+    sec2_sk, sec2_pk = _make_key()
+
+    store = SignerStore(str(tmp_path / "signer.db"), secrets.token_hex(32))
+    club = store.create_club("Robotics", relay_admin_pk, [sec1_pk, sec2_pk])
+    club_pk = club["pubkey"]
+    app = create_signer_app(store, relay_admins=frozenset({relay_admin_pk}))
+    client = TestClient(app)
+
+    # Club admin sec1 CANNOT demote another admin sec2 to member (403).
+    url = f"http://testserver/api/clubs/{club_pk}/members"
+    body = json.dumps({"pubkey": sec2_pk, "role": "member"}).encode()
+    r = client.post(
+        f"/api/clubs/{club_pk}/members",
+        content=body,
+        headers={"Authorization": _nip98_header(sec1_sk, url, "POST", body)},
+    )
+    assert r.status_code == 403
+    assert store.member_role(club_pk, sec2_pk) == "admin"
+
+    # Relay admin CAN demote sec2 while sec1 remains admin.
+    r = client.post(
+        f"/api/clubs/{club_pk}/members",
+        content=body,
+        headers={"Authorization": _nip98_header(relay_admin_sk, url, "POST", body)},
+    )
+    assert r.status_code == 201
+    assert store.member_role(club_pk, sec2_pk) == "member"
+
+    # Last remaining admin sec1 CANNOT demote themselves to member (400).
+    self_demote = json.dumps({"pubkey": sec1_pk, "role": "member"}).encode()
+    r = client.post(
+        f"/api/clubs/{club_pk}/members",
+        content=self_demote,
+        headers={"Authorization": _nip98_header(sec1_sk, url, "POST", self_demote)},
+    )
+    assert r.status_code == 400
+    assert store.member_role(club_pk, sec1_pk) == "admin"
+    store.close()
+
+
+def test_stale_and_replayed_nip46_events_are_dropped_without_burning_limit(tmp_path):
+    _, admin_pk = _make_key()
+    member_sk, member_pk = _make_key()
+
+    store = SignerStore(str(tmp_path / "signer.db"), secrets.token_hex(32))
+    club = store.create_club("Robotics", admin_pk, [admin_pk])
+    club_pk = club["pubkey"]
+    store.add_member(club_pk, member_pk, "member", admin_pk)
+
+    now_val = 1_700_000_000
+    signer = ClubSigner(
+        store,
+        max_requests_per_member_per_minute=2,
+        clock=lambda: 100.0,
+        now=lambda: float(now_val),
+    )
+
+    published: list[dict] = []
+
+    async def fake_publish(ev: dict) -> tuple[bool, str]:
+        published.append(ev)
+        return True, ""
+
+    # 1. Stale kind 24133 request (older than MAX_TIMESTAMP_SKEW) is silently dropped.
+    stale_req = _nip46_request(
+        member_sk,
+        club_pk,
+        "connect",
+        [],
+        "stale-1",
+        created_at=now_val - 120,
+    )
+    assert asyncio.run(signer.handle_event(stale_req, fake_publish)) is None
+
+    # 2. First delivery of a valid request succeeds; replaying the exact same event is dropped
+    #    and does NOT burn the member's per-minute rate limit.
+    fresh_req = _nip46_request(
+        member_sk,
+        club_pk,
+        "connect",
+        [],
+        "fresh-1",
+        created_at=now_val,
+    )
+    assert asyncio.run(signer.handle_event(fresh_req, fake_publish)) is not None
+    for _ in range(5):
+        assert asyncio.run(signer.handle_event(fresh_req, fake_publish)) is None
+
+    # Member still has their 2nd slot available because replays were ignored before rate-limiting.
+    second_req = _nip46_request(
+        member_sk,
+        club_pk,
+        "connect",
+        [],
+        "fresh-2",
+        created_at=now_val,
+    )
+    assert asyncio.run(signer.handle_event(second_req, fake_publish)) is not None
+    store.close()
+
+
+def test_wrong_master_key_refuses_to_open_existing_db(tmp_path):
+    db_file = str(tmp_path / "signer.db")
+    _, admin_pk = _make_key()
+    key1 = secrets.token_hex(32)
+    key2 = secrets.token_hex(32)
+
+    store = SignerStore(db_file, key1)
+    store.create_club("Robotics", admin_pk, [admin_pk])
+    store.close()
+
+    with pytest.raises(ValueError, match="does not match"):
+        SignerStore(db_file, key2)

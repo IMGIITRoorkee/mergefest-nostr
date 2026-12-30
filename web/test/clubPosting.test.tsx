@@ -12,6 +12,7 @@ import {
 import { v2 as nip44 } from "nostr-tools/nip44";
 import { Composer } from "../src/components/Composer";
 import { Post } from "../src/components/Post";
+import { RolesContext } from "../src/components/RoleBadge";
 import { ClubMembersPanel } from "../src/components/ClubMembersPanel";
 import {
   fetchMyClubs,
@@ -189,10 +190,13 @@ describe("club posting via NIP-46 remote signer", () => {
     ).rejects.toThrow(/No reply from the club signer/i);
   });
 
-  it("displays posted by @handle (or shortKey fallback) on club-signed posts", () => {
+  it("displays posted by @handle (or shortKey fallback) only on club posts", () => {
     const clubSk = generateSecretKey();
+    const clubPk = getPublicKey(clubSk);
+    const studentSk = generateSecretKey();
+    const studentPk = getPublicKey(studentSk);
     const memberPk = getPublicKey(generateSecretKey());
-    const event = finalizeEvent(
+    const clubEvent = finalizeEvent(
       {
         kind: 1,
         created_at: Math.floor(Date.now() / 1000),
@@ -201,12 +205,41 @@ describe("club posting via NIP-46 remote signer", () => {
       },
       clubSk,
     );
+    const roles = new Map<string, "student" | "club" | "bhawan" | "department">([
+      [clubPk, "club"],
+      [studentPk, "student"],
+    ]);
 
-    const { rerender } = render(<Post event={event} handle="robotics" postedByHandle="meera" />);
+    const { rerender } = render(
+      <RolesContext.Provider value={roles}>
+        <Post event={clubEvent} handle="robotics" postedByHandle="meera" />
+      </RolesContext.Provider>,
+    );
     expect(screen.getByText("posted by @meera")).toBeInTheDocument();
 
-    rerender(<Post event={event} handle="robotics" />);
+    rerender(
+      <RolesContext.Provider value={roles}>
+        <Post event={clubEvent} handle="robotics" />
+      </RolesContext.Provider>,
+    );
     expect(screen.getByText(`posted by ${shortKey(memberPk)}`)).toBeInTheDocument();
+
+    // A student tagging their own post with someone else's key must not show "posted by".
+    const spoofedEvent = finalizeEvent(
+      {
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [["posted-by", memberPk]],
+        content: "Spoofed attribution",
+      },
+      studentSk,
+    );
+    rerender(
+      <RolesContext.Provider value={roles}>
+        <Post event={spoofedEvent} handle="alice" postedByHandle="meera" />
+      </RolesContext.Provider>,
+    );
+    expect(screen.queryByText(/posted by/i)).not.toBeInTheDocument();
   });
 
   it("falls back to an empty list if the optional signer service is unavailable", async () => {

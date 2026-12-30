@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
 import { NOTICE_KIND } from "../lib/events";
 import { LongNotice, type NoticeEditor } from "./LongNotice";
@@ -9,9 +9,12 @@ import { postLink } from "../lib/post-links";
 import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
-import { RoleBadge } from "./RoleBadge";
+import { RoleBadge, RolesContext } from "./RoleBadge";
+
+import type { Handles } from "../lib/handles";
 
 type Props = {
+  handles?: Handles;
   event: Event;
   relayUrl?: string;
   children?: React.ReactNode;
@@ -51,6 +54,7 @@ function validHttpsUrl(raw?: string): string | undefined {
 
 export function Post({
   event,
+  handles,
   relayUrl,
   profile,
   handle,
@@ -80,9 +84,13 @@ export function Post({
   const [bookmarkError, setBookmarkError] = useState("");
   const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
   const link = event.kind === 1 && relayUrl ? postLink(event, relayUrl) : null;
-  const postedBy = event.tags.find(
-    (t) => t[0] === "posted-by" && typeof t[1] === "string" && t[1] && t[1] !== event.pubkey,
-  )?.[1];
+  const authorRole = useContext(RolesContext).get(event.pubkey);
+  const postedBy =
+    authorRole === "club"
+      ? event.tags.find(
+          (t) => t[0] === "posted-by" && typeof t[1] === "string" && t[1] && t[1] !== event.pubkey,
+        )?.[1]
+      : undefined;
 
   useEffect(() => {
     if (copyStatus !== "copied") return;
@@ -205,7 +213,7 @@ export function Post({
         {notice ? (
           <LongNotice event={event} editor={noticeEditor} />
         ) : (
-          <TextContent content={event.content} />
+          <TextContent content={event.content} handles={handles} />
         )}
         {pollContent}
         <footer className="post-actions">

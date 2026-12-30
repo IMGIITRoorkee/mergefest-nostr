@@ -62,6 +62,7 @@ class ClubSigner:
         self.clock = clock
         self.now = now
         self._member_windows: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._seen_events: dict[str, int] = {}
 
     def _within_member_limit(self, club_pubkey: str, member_pubkey: str) -> bool:
         now_mono = self.clock()
@@ -81,9 +82,23 @@ class ClubSigner:
                     return candidate
         return None
 
+    def _is_seen_event(self, event_id: str, now_ts: int) -> bool:
+        cutoff = now_ts - (2 * MAX_TIMESTAMP_SKEW)
+        stale = [eid for eid, seen_at in self._seen_events.items() if seen_at < cutoff]
+        for eid in stale:
+            del self._seen_events[eid]
+        if event_id in self._seen_events:
+            return True
+        self._seen_events[event_id] = now_ts
+        return False
+
     async def handle_event(self, event: dict, publish_fn: PublishFn) -> dict | None:
         """Process one incoming kind 24133 event. Returns a signed reply event, or None to drop."""
         if check_event(event) is not None or event.get("kind") != NIP46_KIND:
+            return None
+
+        now_ts = int(self.now())
+        if abs(event["created_at"] - now_ts) > MAX_TIMESTAMP_SKEW:
             return None
 
         club_pubkey = self._target_club(event)
@@ -95,6 +110,10 @@ class ClubSigner:
         # so junk requests never burn the club key's relay rate-limit slots.
         role = self.store.member_role(club_pubkey, requester)
         if role is None:
+            return None
+
+        # Drop replayed kind 24133 events before counting them against the member's limit.
+        if self._is_seen_event(event["id"], now_ts):
             return None
 
         if not self._within_member_limit(club_pubkey, requester):
@@ -389,7 +408,7 @@ def create_signer_app(
         caller = _require_auth(request, body=body)
         if store.get_club(club_pubkey) is None:
             raise HTTPException(status_code=404, detail="club not found")
-        _require_club_admin_or_relay_admin(caller, club_pubkey)
+        is_relay_admin = _require_club_admin_or_relay_admin(caller, club_pubkey)
         try:
             payload = json.loads(body) if body else {}
         except json.JSONDecodeError as exc:
@@ -397,9 +416,13 @@ def create_signer_app(
         member_pk = str(payload.get("pubkey", "")).strip().lower()
         role = str(payload.get("role", "member")).strip().lower()
         try:
-            added = store.add_member(club_pubkey, member_pk, role, caller)
+            added = store.add_member(
+                club_pubkey, member_pk, role, caller, is_relay_admin=is_relay_admin
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return added
@@ -431,7 +454,10 @@ def _store_from_env() -> SignerStore:
             "CHAUPAL_SIGNER_KEY must be set to at least 32 characters. "
             'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
         )
-    return SignerStore(db_path, master_key)
+    try:
+        return SignerStore(db_path, master_key)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -461,7 +487,9 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(created, indent=2))
         return
     if args.cmd == "add-member":
-        added = store.add_member(args.club_pubkey, args.member_pubkey, args.role, "cli")
+        added = store.add_member(
+            args.club_pubkey, args.member_pubkey, args.role, "cli", is_relay_admin=True
+        )
         print(json.dumps(added, indent=2))
         return
     if args.cmd == "remove-member":

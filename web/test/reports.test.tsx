@@ -101,7 +101,9 @@ it("loads the admin queue and signs the hide request for the selected post", asy
     target: { value: "  Off topic  " },
   });
   fireEvent.click(screen.getByText("Hide"));
-  await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
+  await waitFor(() => expect(screen.getByText("No reported posts.")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("tab", { name: /^Hidden/ }));
+  expect(screen.getByText("Unhide")).toBeEnabled();
   const [url, options] = request.mock.calls[2];
   expect(url).toBe(window.location.origin + "/api/admin/posts/" + post.id + "/hide");
   expect(JSON.parse(options.body)).toEqual({ reason: "Off topic" });
@@ -174,6 +176,7 @@ it("shows admins the options of a hidden poll without fetching its results", asy
     </Admin>,
   );
   fireEvent.click(await screen.findByText("Review reports"));
+  fireEvent.click(await screen.findByRole("tab", { name: /^Hidden/ }));
   expect(await screen.findByText("Paneer")).toBeVisible();
   expect(screen.getByText("Rice")).toBeVisible();
   expect(screen.getByText("Unhide")).toBeEnabled();
@@ -317,7 +320,9 @@ it("shows a reported profile in the admin queue and hides it by its id", async (
   expect(await screen.findByText("Name: Rude Name")).toBeInTheDocument();
   expect(screen.getByText("rude bio")).toBeInTheDocument();
   fireEvent.click(screen.getByText("Hide"));
-  await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
+  await waitFor(() => expect(screen.getByText("No reported posts.")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("tab", { name: /^Hidden/ }));
+  expect(screen.getByText("Unhide")).toBeEnabled();
   expect(request.mock.calls[2][0]).toBe(
     window.location.origin + "/api/admin/posts/" + profileEvent.id + "/hide",
   );
@@ -400,7 +405,9 @@ it("hides a reported profile by its address, so an edit doesn't break the hide",
   fireEvent.click(await screen.findByText("Review reports"));
   await screen.findByText("Name: Rude Name");
   fireEvent.click(screen.getByText("Hide"));
-  await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
+  await waitFor(() => expect(screen.getByText("No reported posts.")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("tab", { name: /^Hidden/ }));
+  expect(screen.getByText("Unhide")).toBeEnabled();
   expect(request.mock.calls[2][0]).toBe(
     window.location.origin + "/api/admin/slots/hide?address=" + encodeURIComponent(address),
   );
@@ -553,4 +560,52 @@ it("does not keep a moderated parent visible to show its reply draft", () => {
   act(() => current.oneose());
   expect(screen.queryByText("Example")).toBeNull();
   expect(screen.queryByLabelText("New reply")).toBeNull();
+});
+
+it("opens on Pending, clears dismissed reports, and filters by status", async () => {
+  const hiddenPost = finalizeEvent(
+    { kind: 1, content: "Hidden item", tags: [], created_at: 2 },
+    newSecretKey(),
+  );
+  const pendingSummary = {
+    post,
+    reporter_count: 1,
+    reasons: ["spam"],
+    hidden: false,
+  };
+  const hiddenSummary = {
+    post: hiddenPost,
+    reporter_count: 1,
+    reasons: ["profanity"],
+    hidden: true,
+  };
+  const dismissedSummary = { ...pendingSummary, dismissed: true };
+
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([pendingSummary, hiddenSummary]))
+    .mockResolvedValueOnce(Response.json({ id: post.id, dismissed: true }))
+    .mockResolvedValueOnce(Response.json([dismissedSummary, hiddenSummary]));
+  vi.stubGlobal("fetch", request);
+
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+
+  expect(await screen.findByText("Example")).toBeInTheDocument();
+  expect(screen.queryByText("Hidden item")).toBeNull();
+
+  fireEvent.click(screen.getByText("Dismiss"));
+  await waitFor(() => expect(screen.getByText("No reported posts.")).toBeInTheDocument());
+
+  fireEvent.click(screen.getByRole("tab", { name: /^Dismissed/ }));
+  expect(screen.getByText("Example")).toBeInTheDocument();
+
+  const [url, options] = request.mock.calls[2];
+  expect(url).toBe(window.location.origin + "/api/admin/posts/" + post.id + "/dismiss");
+  expect(options.method).toBe("POST");
 });
