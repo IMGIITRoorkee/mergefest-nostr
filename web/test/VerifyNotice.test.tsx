@@ -6,6 +6,7 @@ import { noticeLink, packEvent, toBase64Url } from "../src/lib/noticeCode";
 import { saveHandles, saveRoles } from "../src/lib/savedMembers";
 import { FakeRelay } from "./fakeRelay";
 import { sampleText, secretKey, signedPost } from "./noticeText";
+import { formatFullTime } from "../src/lib/posts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const post = signedPost("गणित की मध्य सत्र परीक्षा सोमवार, 10 am, LHC.");
@@ -93,6 +94,23 @@ describe("VerifyNotice offline", () => {
     expect(await show(`#v1.${toBase64Url(bytes)}`)).toHaveTextContent("Don't trust this notice");
     expect(screen.getByRole("heading")).toHaveTextContent("✕ Not valid");
     expect(screen.queryByText(/Real/)).not.toBeInTheDocument();
+  });
+
+  it("warns that an expired notice has expired", async () => {
+    saveList(0);
+    const at = Math.floor(Date.now() / 1000) - 60;
+    const old = signedPost("Mess closed tonight", [["expiration", String(at)]]);
+    expect(await show(await hashFor(old))).toHaveTextContent(
+      `This notice expired on ${formatFullTime(at)}`,
+    );
+    expect(screen.getByRole("heading")).toHaveTextContent("! Real, but expired");
+  });
+
+  it("is still plain Real before the expiry", async () => {
+    saveList(0);
+    const at = Math.floor(Date.now() / 1000) + 3600;
+    await show(await hashFor(signedPost("Mess closed tonight", [["expiration", String(at)]])));
+    expect(screen.getByRole("heading")).toHaveTextContent(/^✓ Real$/);
   });
 
   it("needs internet for a notice too long to fit", async () => {
@@ -194,6 +212,27 @@ describe("VerifyNotice online", () => {
     await answer(relay, []);
     await waitFor(() =>
       expect(screen.getByRole("heading")).toHaveTextContent("Real, but no longer on Chaupal"),
+    );
+  });
+
+  it("says expired, not removed, when the relay no longer sends an expired notice", async () => {
+    saveList(0);
+    const old = signedPost("Mess closed tonight", [["expiration", "1765000100"]]);
+    const relay = new FakeRelay();
+    await show(await hashFor(old), relay);
+    await answer(relay, []);
+    expect(screen.getByRole("heading")).toHaveTextContent("Real, but expired");
+    expect(screen.queryByText(/removed by moderators/)).not.toBeInTheDocument();
+  });
+
+  it("allows for expiry when the relay doesn't have a too-long notice", async () => {
+    saveList(0);
+    const long = signedPost(sampleText("en", 1500));
+    const relay = new FakeRelay();
+    await show(await hashFor(long), relay).catch(() => null);
+    await answer(relay, []);
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(/It may have expired, or been deleted/),
     );
   });
 
