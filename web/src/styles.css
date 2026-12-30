@@ -307,6 +307,38 @@ button.tab.active {
   color: var(--muted);
 }
 
+.content-warning-composer {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.content-warning-composer label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.content-warning-composer input[type="text"] {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+}
+
+.content-warning {
+  margin-top: 8px;
+  color: var(--muted);
+}
+
+.content-warning p {
+  margin: 0 0 4px;
+}
+
 .remove-after {
   display: flex;
   flex-wrap: wrap;
