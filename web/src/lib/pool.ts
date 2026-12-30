@@ -6,6 +6,7 @@
 // again once nothing has used them for a minute.
 
 import { Relay, type Event, type Filter } from "nostr-tools";
+import { nowSeconds } from "./clock";
 import { normalizeRelayUrl } from "./relayList";
 
 export type PublishStatus = "sending" | "accepted" | "refused" | "timeout" | "offline";
@@ -282,7 +283,7 @@ export class RelayPool {
       sub = relay.subscribe(current, {
         eoseTimeout: this.eoseTimeoutMs,
         onevent: (event) => {
-          newest = Math.max(newest, Math.min(event.created_at, Math.floor(Date.now() / 1000)));
+          newest = Math.max(newest, Math.min(event.created_at, nowSeconds()));
           handlers.onevent(event);
         },
         oneose: settle,
