@@ -360,6 +360,7 @@ export default function App() {
                           ) : (
                             <>
                               <Composer
+                                handles={handles}
                                 key={editingEvent ? editingEvent.id : "new"}
                                 relay={relay}
                                 secretKey={secretKey}
