@@ -1,4 +1,5 @@
 import type { Event, EventTemplate } from "nostr-tools";
+import { nowSeconds } from "./clock";
 import { MAX_UNIX_SECONDS, NOTICE_KIND } from "./events";
 import { hashtagTags } from "./hashtags";
 
@@ -24,10 +25,7 @@ export function noticeTemplate(
   previous?: Event,
 ): EventTemplate {
   // Even a second save in the same second must win the relay's replacement rule.
-  const created_at = Math.max(
-    Math.floor(Date.now() / 1000),
-    previous ? previous.created_at + 1 : 0,
-  );
+  const created_at = Math.max(nowSeconds(), previous ? previous.created_at + 1 : 0);
   const title = draft.title.trim();
   const summary = draft.summary.trim();
   return {

@@ -1,4 +1,5 @@
 import { finalizeEvent, type Event } from "nostr-tools";
+import { nowSeconds } from "./clock";
 
 export const DELETION_KIND = 5;
 
@@ -7,7 +8,7 @@ export function signDeletion(post: Event, key: Uint8Array): Event {
   return finalizeEvent(
     {
       kind: DELETION_KIND,
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: nowSeconds(),
       // "k" says what kind of event is being deleted, as NIP-09 suggests.
       tags: [
         ["e", post.id],
