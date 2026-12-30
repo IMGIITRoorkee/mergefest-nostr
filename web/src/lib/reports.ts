@@ -39,6 +39,7 @@ export type Summary = {
   reporter_count: number;
   reasons: string[];
   hidden: boolean;
+  dismissed?: boolean;
   /** For a profile, notice or calendar event: its slot (kind:pubkey:d). Hiding by it survives edits. */
   address?: string;
 };
