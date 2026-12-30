@@ -1,4 +1,39 @@
-# Chaupal relay backups
+# Chaupal relay upgrades and backups
+
+## Upgrade the relay
+
+Run the commands from `server/` with the virtual environment active. Set
+`CHAUPAL_DB` to the same absolute path for the command and all workers. For
+a fresh installation, run `python -m chaupal.migrations` before starting the relay.
+For local development, `python -m chaupal.seed` also prepares a new database.
+
+If a release changes the schema, use this order.
+
+1. [Back up the database](#back-up-a-running-relay) and keep the old release.
+2. Stop all workers, the supervisor and sync jobs. If writes continued during
+   the backup, take a final snapshot before changing the database.
+3. Install the new release and run `python -m chaupal.migrations` once. It
+   reports the previous and current versions. A second command waits for the
+   SQLite writer lock, then checks the version again. If the upgrade fails,
+   leave workers stopped, correct the error and rerun the command.
+4. Start the workers, check a known post and member, then resume sync.
+   A backup relay has its own database. Upgrade it separately and keep sync
+   paused until both ends can read the same snapshot format.
+
+Restart workers one at a time only for releases with the same schema version.
+Code released before the version check cannot detect a newer database.
+To roll back a schema change, restore the pre-upgrade snapshot with the
+matching release. Writes after that snapshot will be lost.
+
+| Process | Database older than code | Database newer than code |
+| --- | --- | --- |
+| Relay, `members`, `sync` | Stop and request migration | Stop and request matching code or an older backup |
+| `python -m chaupal.migrations` | Apply pending changes | Refuse to downgrade |
+| `python -m chaupal.backup` | Copy as-is | Copy as-is |
+
+A missing database counts as version 0. Workers never create it on startup.
+Run the upgrade before launching a supervisor so it cannot repeatedly restart
+workers that refused a mismatched database.
 
 ## Back up a running relay
 
@@ -18,7 +53,8 @@ writes in the `-wal` file. SQLite's online backup reads a single snapshot while 
 continue. Later posts will be in the next backup. Allow space for the copy and for
 the live WAL to grow until the snapshot finishes.
 
-The command opens the snapshot with `Store` and runs `PRAGMA integrity_check`.
+The command checks the snapshot with SQLite’s `PRAGMA integrity_check` and reports
+its schema version without upgrading it.
 It publishes the verified file with a hard link when possible. On drives such as
 FAT32 or exFAT it exclusively creates a new file and copies the snapshot into it.
 Allow space for two copies on those drives. Neither method overwrites an existing file.
@@ -61,7 +97,11 @@ Retry with a fresh filename.
    counts differ, keep the relay stopped. Move the attempted restore and its sidecars
    aside, then return the original database and its own sidecars from the rollback
    directory. Leave `restore-check.db` there.
-4. On success, restart the relay with its original `CHAUPAL_DB` and worker settings.
+4. Run `CHAUPAL_DB="$db" python -m chaupal.migrations` on the restored copy with
+   the release you plan to start. This upgrades an older snapshot and leaves
+   the saved backup untouched. If the version is newer, install matching code
+   or restore an older snapshot. Keep workers stopped on failure.
+5. On success, restart the relay with its original `CHAUPAL_DB` and worker settings.
    SQLite recreates the WAL and shared-memory files. Check a known post and member
    before resuming sync jobs. If replacing the primary from a secondary, follow the
    [sync recovery instructions](../CONTRIBUTING.md#keeping-a-backup-relay-in-sync).

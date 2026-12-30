@@ -11,9 +11,12 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
 import time
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 
+from . import migrations
 from .config import Settings
 from .events import sign_event
 from .polls import POLL, VOTE
@@ -165,10 +168,18 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings.from_env()
-    if args.reset and os.path.exists(settings.db_path):
-        os.remove(settings.db_path)
-
-    store = Store(settings.db_path)
+    path = settings.db_path
+    try:
+        if os.path.exists(path) and os.path.getsize(path):
+            with closing(sqlite3.connect(path)) as db:
+                migrations.check_version(migrations.version(db))
+            if args.reset:
+                os.remove(path)
+        if not os.path.exists(path) or not os.path.getsize(path):
+            migrations.migrate(path)
+        store = Store(path)
+    except (migrations.SchemaError, sqlite3.Error) as error:
+        raise SystemExit(str(error)) from None
     if store.members():
         raise SystemExit(
             f"{settings.db_path} already has members. Run with --reset to start again."

@@ -22,6 +22,7 @@ from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .events import HEX_64
 from .feedback import router as feedback_router
+from .migrations import SchemaError
 from .peer import router as peer_router
 from .relay import Relay
 from .signin import (
@@ -50,7 +51,10 @@ def create_app(
     """`oauth_transport` lets tests answer the provider's requests in-process."""
     settings = settings or Settings.from_env()
     settings.check()
-    store = Store(settings.db_path)
+    try:
+        store = Store(settings.db_path)
+    except SchemaError as error:
+        raise SystemExit(str(error)) from None
     relay = Relay(store, settings)
 
     app = FastAPI(title="Chaupal", version=__version__)

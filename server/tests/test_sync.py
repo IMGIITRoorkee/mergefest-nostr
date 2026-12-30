@@ -9,6 +9,7 @@ import uvicorn
 
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.peer import encode
 from chaupal.store import REPORT_KIND, Store
 from chaupal.sync import Sync, authorization
@@ -23,7 +24,9 @@ def peer(settings, new_key):
 
 @pytest.fixture
 def backup(tmp_path):
-    with closing(Store(str(tmp_path / "backup.db"))) as store:
+    path = str(tmp_path / "backup.db")
+    migrate(path)
+    with closing(Store(path)) as store:
         yield store
 
 

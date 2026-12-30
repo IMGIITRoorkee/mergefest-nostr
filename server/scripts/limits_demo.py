@@ -19,6 +19,7 @@ from pathlib import Path
 from websockets.sync.client import connect
 
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.store import Store
 
 SERVER = Path(__file__).resolve().parent.parent
@@ -40,6 +41,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as folder:
         db = os.path.join(folder, "demo.db")
         secret = secrets.token_hex(32)
+        migrate(db)
         store = Store(db)
         store.add_member(public_key(secret), "demo")
         store.close()

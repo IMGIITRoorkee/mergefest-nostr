@@ -35,7 +35,9 @@ If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope 
 In Command Prompt, use `.venv\Scripts\activate.bat`.
 
 `python -m chaupal.seed` fills `chaupal.db` with made-up clubs, students and posts, and prints each one's secret key, so you can post as them from the web app's "I have a key" box.
-Run `python -m chaupal.seed --reset` to start again from scratch.
+Run `python -m chaupal.seed --reset` to start again from scratch on the current version.
+To start without sample data, run `python -m chaupal.migrations` first.
+For an existing database, follow the [upgrade steps](server/README.md#upgrade-the-relay).
 
 Check it's working: <http://127.0.0.1:8000/.well-known/nostr.json> should list six handles.
 
@@ -101,7 +103,7 @@ Give only the backup's sync job the matching hex secret in `CHAUPAL_SYNC_SECRET`
 Keep it out of the checkout and command history.
 
 On the backup, point `CHAUPAL_DB` at the backup relay's own SQLite file.
-Start with an empty database and set `CHAUPAL_OPEN_JOIN=0` on that relay.
+Run `python -m chaupal.migrations` on an empty database and set `CHAUPAL_OPEN_JOIN=0` on that relay.
 The primary controls members, roles, banned keys, reserved handles and which posts, profiles
 and calendar events are hidden. Each sync copies these settings, reports and hidden events
 privately. Hidden profiles and calendar events stay hidden across edits until restored.
@@ -158,7 +160,9 @@ To try that without public relays, run more copies of our relay, each with its o
 In two more terminals in `server/`, with the venv active:
 
 ```sh
+CHAUPAL_DB=relay-b.db python -m chaupal.migrations
 CHAUPAL_DB=relay-b.db CHAUPAL_NAME="Relay B" uvicorn chaupal.app:create_app --factory --port 8001
+CHAUPAL_DB=relay-c.db python -m chaupal.migrations
 CHAUPAL_DB=relay-c.db CHAUPAL_NAME="Relay C" uvicorn chaupal.app:create_app --factory --port 8002
 ```
 
@@ -176,6 +180,24 @@ With all three running, `npm run test:relays` in `web/` checks posting and readi
 You don't need to know Nostr before starting.
 Read the "How it works" part of the [README](README.md), then [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md), which is short and covers almost everything the relay does.
 Many issues link the NIP they're about; read it before you start.
+
+## Adding a migration
+
+1. Put the schema change and any required backfill in a function in
+   `server/chaupal/migrations.py`. Append it to `MIGRATIONS`. Its position,
+   starting at 1, is the new SQLite `user_version`. Leave released entries
+   in place. If two branches add the same next version, the second to merge
+   rebases on `main` and appends its function after the first.
+2. Use `db.execute` or `db.executemany` on the supplied connection. The runner
+   holds the writer lock and commits the changes and version together.
+   Avoid `executescript`, commits and nested connection context managers
+   because they can commit part of the upgrade early.
+3. Test upgrades with existing rows, a fresh database and a second run.
+   Add a small fixture from the last release if needed. From `server/`,
+   `python scripts/migration_fixtures.py` rebuilds the checked-in SQL dumps
+   from local Git history. Tests use those dumps offline.
+4. Update the [deployment instructions](server/README.md#upgrade-the-relay)
+   and describe the rollback risk in the pull request.
 
 ## Checks
 
