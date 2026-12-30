@@ -61,7 +61,10 @@ def create_app(
     app.state.relay = relay
 
     # Nostr apps on other sites need to read nostr.json and the relay info (NIP-05, NIP-11).
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])
+    # Date is exposed so the web app can compare its clock with ours and warn when it's wrong.
+    app.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], expose_headers=["Date"]
+    )
 
     @app.websocket("/")
     async def websocket(websocket: WebSocket):

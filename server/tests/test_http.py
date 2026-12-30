@@ -28,6 +28,15 @@ def test_relay_info(client):
     assert info["limitation"]["restricted_writes"] is True
 
 
+def test_relay_info_lets_other_sites_read_the_date(client):
+    # The web app is on another origin and reads Date to check the computer's clock.
+    response = client.get(
+        "/", headers={"Accept": "application/nostr+json", "Origin": "http://localhost:5173"}
+    )
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert response.headers["access-control-expose-headers"] == "Date"
+
+
 def test_home_page_without_the_nostr_header(client):
     assert "Nostr relay" in client.get("/").text
 

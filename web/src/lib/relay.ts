@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { finalizeEvent, Relay, type Event, type Filter } from "nostr-tools";
+import { watchClock } from "./clock";
 
 // The relay is the Python server in server/. On your own computer it runs on port 8000.
 // Using the page's own host name means it also works when you open the app from your
@@ -72,6 +73,7 @@ export function useRelay(
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
     let everConnected = false;
+    let stopClock = () => {};
 
     async function connect() {
       try {
@@ -93,6 +95,7 @@ export function useRelay(
         everConnected = true;
         if (ready) await ready;
         if (cancelled || !next.connected) return;
+        stopClock = watchClock(url);
         setSession({ relay: next, key });
         setStatus("connected");
         setError("");
@@ -109,6 +112,7 @@ export function useRelay(
     function retryLater() {
       // Closing the relay ourselves also calls onclose.
       if (cancelled) return;
+      stopClock();
       setStatus("disconnected");
       retryTimer = setTimeout(() => {
         setStatus("connecting");
@@ -122,6 +126,7 @@ export function useRelay(
     return () => {
       cancelled = true;
       clearTimeout(retryTimer);
+      stopClock();
       current?.close();
     };
   }, [url, key]);

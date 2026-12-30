@@ -1,5 +1,6 @@
 import { finalizeEvent, nip98 } from "nostr-tools";
 import { useEffect, useState } from "react";
+import { nowSeconds } from "../lib/clock";
 
 type Status = {
   revision: number;
@@ -16,7 +17,7 @@ async function request(secret: Uint8Array, workshop: string, action: string, rev
   const authorization = await nip98.getToken(
     url.href,
     "POST",
-    (event) => finalizeEvent(event, secret),
+    (event) => finalizeEvent({ ...event, created_at: nowSeconds() }, secret),
     true,
     payload,
   );
