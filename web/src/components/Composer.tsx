@@ -15,9 +15,14 @@ import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
 
+import type { Handles } from "../lib/handles";
+import { mentionTags } from "../lib/mentions";
+import { MentionInput } from "./MentionInput";
+
 export type ReplyDraft = { text: string; removeAfter: RemoveAfter; removeAt: string };
 
 type Props = {
+  handles?: Handles;
   relay: Relay;
   secretKey: Uint8Array;
   /** Whether there's a relay to post to. Without one you can write, but not post. */
@@ -106,6 +111,7 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 
 export function Composer({
   relay,
+  handles,
   secretKey,
   connected,
   publishPost,
@@ -212,7 +218,11 @@ export function Composer({
         {
           kind: 1,
           created_at: now,
-          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
+          tags: [
+            ...mentionTags(content, reply ? replyTags(reply.parent) : []),
+            ...hashtagTags(content),
+            ...expiration,
+          ],
           content,
         },
         secretKey,
@@ -405,9 +415,11 @@ export function Composer({
 
       {(mode === "poll" || mode === "notice") && !editingEvent ? null : !showEventForm ? (
         <form onSubmit={submitPost}>
-          <textarea
+          <MentionInput
+            relay={relay}
+            handles={handles}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={setText}
             onKeyDown={handlePostKeyDown}
             placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
             aria-label={reply ? "New reply" : "New post"}
