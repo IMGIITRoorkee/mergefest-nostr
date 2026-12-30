@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { finalizeEvent, verifyEvent, type Event, type Relay } from "nostr-tools";
+import { nowSeconds } from "./clock";
 
 export const REPOST_KIND = 6;
 const HEX = /^[0-9a-f]{64}$/;
@@ -25,7 +26,7 @@ export function buildRepost(
   post: Event,
   relayUrl: string,
   secretKey: Uint8Array,
-  createdAt = Math.floor(Date.now() / 1000),
+  createdAt = nowSeconds(),
 ): Event {
   // Reposting a repost reposts the original.
   const original = post.kind === REPOST_KIND ? embeddedOriginal(post) : post;
@@ -50,15 +51,22 @@ export function mergeReposts(items: Event[], fetched: ReadonlyMap<string, Event>
   const originals = new Map<string, Event>();
   for (const item of items) if (item.kind !== REPOST_KIND) originals.set(item.id, item);
 
+  // Only a member's first repost of a post moves it up, so reposting it again
+  // and again can't keep it at the top. Items are newest first.
+  const first = new Map<string, Event>();
+  for (const item of items) {
+    if (item.kind === REPOST_KIND) first.set(`${item.pubkey}:${repostedId(item)}`, item);
+  }
+
   const repostedBy = new Map<string, string[]>();
   const seen = new Set<string>();
   const posts: Event[] = [];
-  // Items are newest first, so a post sits where its latest repost is.
+  // A post sits where its newest first-time repost is.
   for (const item of items) {
     let post = item;
     if (item.kind === REPOST_KIND) {
       const id = repostedId(item);
-      if (!id) continue;
+      if (!id || first.get(`${item.pubkey}:${id}`) !== item) continue;
       const original = originals.get(id) ?? fetched.get(id) ?? embeddedOriginal(item);
       if (!original) continue;
       post = original;

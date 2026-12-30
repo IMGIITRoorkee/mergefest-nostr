@@ -22,6 +22,16 @@ describe("reposts", () => {
     expect(repostedBy.get(original.id)).toEqual([good.pubkey]);
   });
 
+  it("doesn't move a post up when the same member reposts it again", () => {
+    const newer = finalizeEvent(
+      { kind: 1, created_at: 1765000200, tags: [], content: "Mess closed" },
+      author,
+    );
+    const again = buildRepost(original, "ws://relay.test", meera, 1765000300);
+    const { posts } = mergeReposts([again, newer, good, original]);
+    expect(posts.map((p) => p.id)).toEqual([newer.id, original.id]);
+  });
+
   it("rejects forged content", () => {
     const forged = withContent(JSON.stringify({ ...original, content: "Fake notice" }));
     expect(embeddedOriginal(forged)).toBeNull();
