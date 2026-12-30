@@ -204,6 +204,7 @@ export function Clubs({
     setSelectedAddress(address);
     setPostsById(new Map());
     setApprovalsById(new Map());
+    setLoadedPostsKey(null);
     setPostError(null);
     setModError(null);
   }

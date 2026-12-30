@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { finalizeEvent, type Relay } from "nostr-tools";
+import { nowSeconds } from "../lib/clock";
 import { canHostEvents, fetchHandles, fetchRoles, type Handles, type Roles } from "../lib/handles";
 import { join } from "../lib/join";
 import { decryptSecretKey, newSecretKey, parseSecretKey, publicKeyOf } from "../lib/keys";
@@ -61,7 +62,7 @@ export function Join({ relay, onReady }: Props) {
         const profile = finalizeEvent(
           {
             kind: 0,
-            created_at: Math.floor(Date.now() / 1000),
+            created_at: nowSeconds(),
             tags: [],
             content: JSON.stringify({ name: cleanHandle }),
           },

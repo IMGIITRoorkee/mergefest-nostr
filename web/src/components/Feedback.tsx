@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { finalizeEvent, verifyEvent, type Event } from "nostr-tools";
 import { encrypt, decrypt } from "nostr-tools/nip49";
 import { bytesToHex } from "nostr-tools/utils";
+import { nowSeconds } from "../lib/clock";
 import { loadSecretKey, publicKeyOf } from "../lib/keys";
 import { Group, Identity, prove, verifyProof, type Proof } from "../lib/feedback";
 
@@ -137,7 +138,7 @@ export default function Feedback() {
   function sign(kind: number, data: unknown) {
     if (!key) throw Error("Sign in first.");
     return finalizeEvent(
-      { kind, tags: [], created_at: Math.floor(Date.now() / 1000), content: JSON.stringify(data) },
+      { kind, tags: [], created_at: nowSeconds(), content: JSON.stringify(data) },
       key,
     );
   }
