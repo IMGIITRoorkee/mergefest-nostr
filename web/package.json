@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --config vite.push.config.ts",
     "preview": "vite preview",
     "test": "vitest run",
     "test:relays": "vitest run test/multiRelay.e2e.test.ts",
@@ -39,6 +39,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "fake-indexeddb": "^6.2.9",
     "globals": "^17.15.0",
     "jsdom": "^31.2.0",
     "jsqr": "1.4.0",

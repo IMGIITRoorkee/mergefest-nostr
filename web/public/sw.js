@@ -1,3 +1,5 @@
+importScripts("/push-sw.js");
+
 // Lets a phone that has opened Chaupal before open it again with no network, so a printed
 // notice's QR code can still be checked (#39).
 //

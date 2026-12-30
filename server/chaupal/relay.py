@@ -40,7 +40,7 @@ from threading import Lock
 
 from fastapi import WebSocket
 
-from . import polls
+from . import polls, push
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, check_expiration, is_text
@@ -400,7 +400,14 @@ class Relay:
                 problem = self.rate_limit(client, event["pubkey"])
                 if problem:
                     return False, f"rate-limited: {problem}"
-            if not self.store.add_event(event):
+            if client and self.settings.vapid_keys and push.is_notice(event, member):
+                with self.store.event_transaction():
+                    saved = self.store.insert_event(event)
+                    if saved:
+                        push.enqueue(self.store, event)
+            else:
+                saved = self.store.add_event(event)
+            if not saved:
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"
