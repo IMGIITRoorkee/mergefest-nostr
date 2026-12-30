@@ -5,6 +5,8 @@ import { noticeLink, shortCode, type NoticeLink } from "../lib/noticeCode";
 import { formatFullTime } from "../lib/posts";
 import { loadSavedRoles } from "../lib/savedMembers";
 import { shortKey } from "../lib/keys";
+import { MAX_UNIX_SECONDS } from "../lib/events";
+import { expiresAt, isExpired } from "../lib/expiry";
 import { roleLabel } from "../lib/roleLabel";
 import { QrCode } from "./QrCode";
 
@@ -53,6 +55,8 @@ export function PrintNotice({ event, handle, name, onClose }: Props) {
   }, [onClose]);
 
   const signer = handle ? `@${handle}` : shortKey(event.pubkey);
+  const expires = expiresAt(event);
+  const [openedAt] = useState(() => Date.now() / 1000);
 
   return createPortal(
     <div className="print-overlay" role="dialog" aria-modal="true" aria-label="Print this notice">
@@ -89,6 +93,11 @@ export function PrintNotice({ event, handle, name, onClose }: Props) {
           </time>
         </header>
         <p className="print-content">{event.content}</p>
+        {expires !== null && expires <= MAX_UNIX_SECONDS && (
+          <p className="print-expiry">
+            {isExpired(event, openedAt) ? "Expired" : "Expires"} on {formatFullTime(expires)}
+          </p>
+        )}
         <footer className="print-footer">
           {link && (
             <QrCode
