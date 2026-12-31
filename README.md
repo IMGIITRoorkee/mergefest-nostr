@@ -144,3 +144,10 @@ Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBU
 ## License
 
 The `/feedback` page uses GPL-3.0 libraries (snarkjs and its dependencies). The rest of the app remains MIT-licensed.
+
+## Relay authentication
+
+Set `CHAUPAL_PUBLIC_URL` to the WebSocket URL browsers use, for example
+`ws://localhost:8000` locally. Behind a proxy, use the public `wss://` URL
+and point the web app's `VITE_RELAY_URL` at the same address. Without a
+configured URL the relay refuses AUTH.
