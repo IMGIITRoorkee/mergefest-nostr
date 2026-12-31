@@ -82,9 +82,10 @@ from growing indefinitely.
     the target can no longer be fetched or displayed
   - Poll votes (`kind 1018`) targeting an expired poll, because the poll and its
     results are no longer available
-  - Reports (`kind 1984`) whose `a` tag resolves to an expired replaceable slot, or
-    whose `e` tag targets an expired event (when no live slot replaces it), because
-    the reported event can no longer be served to moderators
+  - Reports and dismissal records when their target is removed. A report keeps
+    its target available to admins for 30 days after expiry. An address with
+    a report and a hide stays available until unhidden so later edits still
+    have a moderation control. Public queries still enforce expiry immediately.
   - Workshop registrations and pending signup tickets for expired `kind 31923`
     events. If a club extends the workshop after cleanup, attendees must sign
     up again. Extending it before cleanup preserves their seats.
@@ -100,41 +101,16 @@ from growing indefinitely.
     must stay in effect if the author later publishes a new version
   - `p`-only user reports and reports pointing at a slot that has a live newer event
 
-### Multi-process coordination and batching
+### Coordination and disk usage
 
-When running multiple relay workers (`uvicorn --workers 4`), they share a lease in
-the `relay_state` table (`key = 'housekeeping'`). Only one process sweeps at a time,
-and each delete batch and vacuum step runs in a short transaction with a short busy
-timeout (`0.25s`) and a pause between batches so live writes are not held up behind
-`BUSY_SECONDS`. If a worker crashes while holding the lease, another worker takes
-over once the lease expires.
+One conditional update of the last start time lets one worker begin per
+interval (CHAUPAL_HOUSEKEEPING_INTERVAL, default 300 seconds). It scans
+reports once outside the write transaction. A new report stops the sweep
+before the next deletion. A later run can safely repeat unfinished work.
+Each batch deletes up to CHAUPAL_HOUSEKEEPING_BATCH_SIZE events (default
+100), then releases the write lock for at least 150 ms between batches.
 
-Housekeeping is controlled by two optional environment variables:
-
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `CHAUPAL_HOUSEKEEPING_INTERVAL` | `300` | Seconds between completed housekeeping sweeps |
-| `CHAUPAL_HOUSEKEEPING_BATCH_SIZE` | `100` | Maximum events deleted in one write transaction |
-
-### Reclaiming disk space
-
-Deleting rows in SQLite marks pages as free rather than shrinking the file immediately.
-Running a full online `VACUUM` is avoided because it takes an exclusive write lock
-across the entire database (blocking all posts) and requires roughly twice the
-database size in free disk space.
-
-- **New databases** are created with `PRAGMA auto_vacuum = INCREMENTAL` before WAL
-  mode is initialized. After deleting expired rows, housekeeping frees pages in small
-  batches with `PRAGMA incremental_vacuum(100)` followed by a non-blocking
-  `PRAGMA wal_checkpoint(PASSIVE)` so the file shrinks on disk without blocking writes.
-- **Existing databases** created before this change have `auto_vacuum = NONE`.
-  Housekeeping still deletes expired rows and SQLite reuses those freed pages for
-  future writes (halting unbounded growth). To shrink an existing database file and
-  switch it to incremental auto-vacuum, take a backup first, stop **all** relay
-  workers, and run:
-
-  ```sh
-  sqlite3 /srv/chaupal/chaupal.db "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;"
-  ```
-
-  Then restart the relay as usual.
+SQLite reuses freed pages for later writes. The relay does not run VACUUM
+or force checkpoints. The file can stay the same size. Keep expired IDs
+while peers or clients can replay dependent events. There is no time limit
+on such replays, so the ID table grows with cumulative expirations.

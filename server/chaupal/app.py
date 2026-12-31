@@ -39,11 +39,10 @@ from .signin import (
     new_verifier,
     token_hash,
 )
-from .store import HOUSEKEEPING_BUSY_SECONDS, Store
+from .store import HOUSEKEEPING_BUSY_SECONDS, HousekeepingStats, Store
 
 TRENDING_CACHE_SECONDS = 60
-HOUSEKEEPING_BATCH_PAUSE_SECONDS = 0.02
-HOUSEKEEPING_MAX_VACUUM_STEPS = 200
+HOUSEKEEPING_BATCH_PAUSE_SECONDS = 0.15
 HOUSEKEEPING_BUSY_RETRIES = 5
 
 log = logging.getLogger(__name__)
@@ -75,92 +74,39 @@ async def _run_housekeeping_step(store: Store, fn):
         raise
 
 
-async def _run_housekeeping_cycle(store: Store, settings: Settings, owner: str) -> None:
-    claimed = False
-    for attempt in range(HOUSEKEEPING_BUSY_RETRIES):
-        try:
-            claimed = await _run_housekeeping_step(
-                store,
-                lambda conn: store.claim_housekeeping_lease(
-                    owner, interval=settings.housekeeping_interval, db=conn
-                ),
-            )
-            break
-        except sqlite3.OperationalError as error:
-            if not _log_unless_locked(error) or attempt == HOUSEKEEPING_BUSY_RETRIES - 1:
-                return
-            await asyncio.sleep(0.1)
-    if not claimed:
-        return
-
-    completed = False
-    deleted_any = False
-    try:
-        more = True
-        while more:
-            retries = 0
-            while True:
-                try:
-                    batch_stats, more = await _run_housekeeping_step(
-                        store,
-                        lambda conn: store.housekeep_batch(
-                            owner, batch_size=settings.housekeeping_batch_size, db=conn
-                        ),
-                    )
-                    break
-                except sqlite3.OperationalError as error:
-                    retries += 1
-                    if not _log_unless_locked(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
-                        return
-                    await asyncio.sleep(0.1)
-            if batch_stats.total_events > 0:
-                deleted_any = True
-            if more:
-                await asyncio.sleep(HOUSEKEEPING_BATCH_PAUSE_SECONDS)
-
-        did_vacuum = False
-        for _ in range(HOUSEKEEPING_MAX_VACUUM_STEPS):
-            retries = 0
-            while True:
-                try:
-                    had_more = await _run_housekeeping_step(
-                        store, lambda conn: store.vacuum_step(owner, db=conn)
-                    )
-                    break
-                except sqlite3.OperationalError as error:
-                    retries += 1
-                    if not _log_unless_locked(error) or retries >= HOUSEKEEPING_BUSY_RETRIES:
-                        return
-                    await asyncio.sleep(0.1)
-            if had_more:
-                did_vacuum = True
-                await asyncio.sleep(HOUSEKEEPING_BATCH_PAUSE_SECONDS)
-            else:
-                break
-
-        if deleted_any or did_vacuum:
+async def _run_housekeeping_cycle(store: Store, settings: Settings):
+    async def step(fn):
+        for attempt in range(HOUSEKEEPING_BUSY_RETRIES):
             try:
-                await _run_housekeeping_step(store, lambda conn: store.checkpoint_passive(db=conn))
+                return await _run_housekeeping_step(store, fn)
             except sqlite3.OperationalError as error:
-                _log_unless_locked(error)
-        completed = True
-    finally:
-        try:
-            await _run_housekeeping_step(
-                store,
-                lambda conn: store.finish_housekeeping_lease(owner, completed=completed, db=conn),
-            )
-        except sqlite3.OperationalError as error:
-            _log_unless_locked(error)
+                if not _log_unless_locked(error) or attempt == HOUSEKEEPING_BUSY_RETRIES - 1:
+                    return None
+                await asyncio.sleep(0.1)
+
+    plan = await step(lambda conn: store.start_housekeeping(conn, settings.housekeeping_interval))
+    if plan is None:
+        return None
+    stats = HousekeepingStats()
+    while True:
+        result = await step(
+            lambda conn: store.housekeep_batch(conn, plan, settings.housekeeping_batch_size)
+        )
+        if result is None:
+            return None
+        batch, more = result
+        stats.add(batch)
+        if not more:
+            return stats
+        await asyncio.sleep(HOUSEKEEPING_BATCH_PAUSE_SECONDS)
 
 
 async def _housekeeping_loop(store: Store, settings: Settings) -> None:
-    owner = secrets.token_hex(8)
     jitter = min(secrets.randbelow(1000) / 1000.0, settings.housekeeping_interval * 0.1)
     await asyncio.sleep(jitter)
     while True:
         try:
-            await _run_housekeeping_cycle(store, settings, owner)
+            await _run_housekeeping_cycle(store, settings)
         except Exception:
             log.exception("unexpected error during housekeeping")
         await asyncio.sleep(settings.housekeeping_interval)

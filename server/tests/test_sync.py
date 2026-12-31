@@ -401,7 +401,11 @@ def test_backup_cannot_restore_dependents_after_primary_cleanup(
     for relay in (store, backup):
         for event in [poll, *dependents]:
             assert relay.add_event(event)
-    store.housekeep()
+    import asyncio
+
+    from chaupal.app import _run_housekeeping_cycle
+
+    asyncio.run(_run_housekeeping_cycle(store, Settings(housekeeping_interval=0)))
     assert all(backup.has_event(e["id"]) for e in dependents)
     sync = Sync(backup, settings, peer)
     sync.run(primary)

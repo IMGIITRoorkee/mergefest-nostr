@@ -358,8 +358,8 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
             member,
             1,
             f"expired post {i} " + ("x" * 120),
-            [["t", f"old{i % 5}"], ["expiration", str(now - 60)]],
-            created_at=now - 3600 + i,
+            [["t", f"old{i % 5}"], ["expiration", str(now - 31 * 86400)]],
+            created_at=now - 32 * 86400 + i,
         )
         store.add_event(post)
         expired_ids.append(post["id"])
@@ -401,6 +401,18 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
     for port, _ in started:
         relays.wait_ready(port)
 
+    def remaining():
+        sql = "SELECT count(*) FROM events WHERE expires_at IS NOT NULL"
+        return observer.db.execute(sql).fetchone()[0]
+
+    observer = Store(relays.db)
+    deadline = time.monotonic() + 10
+    while remaining() == 501 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert 0 < remaining() < 501
+    first_posts = threading.Barrier(5, timeout=10)
+    resume = threading.Event()
+
     new_ids: set[str] = set()
     latencies: list[float] = []
     errors: list[str] = []
@@ -411,6 +423,9 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
         try:
             for i in range(50):
                 event = sign_event(member, 1, f"concurrent w{worker_index}-{i}", created_at=now)
+                if i == 1:
+                    first_posts.wait()
+                    assert resume.wait(10)
                 t0 = time.monotonic()
                 ok = publish(ws, event)
                 dt = time.monotonic() - t0
@@ -429,12 +444,21 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
     ]
     for thread in threads:
         thread.start()
+    first_posts.wait()
+    before = remaining()
+    deadline = time.monotonic() + 5
+    while remaining() == before and time.monotonic() < deadline:
+        time.sleep(0.02)
+    after = remaining()
+    resume.set()
     for thread in threads:
         thread.join()
 
     assert not errors
     assert len(new_ids) == 200
-    assert max(latencies) < 3.0
+    assert max(latencies) < 0.5
+    assert 0 < after < before
+    observer.close()
 
     # Wait for background housekeeping to finish clearing expired events and dependents.
     check = Store(relays.db)

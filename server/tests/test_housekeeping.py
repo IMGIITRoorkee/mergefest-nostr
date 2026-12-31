@@ -1,5 +1,6 @@
-"""Tests for expired-event housekeeping, lease coordination, and disk reclamation."""
+"""Tests for expired-event housekeeping, moderation, and coordination."""
 
+import asyncio
 import sqlite3
 import time
 
@@ -7,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chaupal import registrations
-from chaupal.app import create_app
+from chaupal.app import _run_housekeeping_cycle, create_app
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
 from chaupal.polls import POLL, VOTE
@@ -37,6 +38,10 @@ def store(tmp_path, clock):
     s.close()
 
 
+def sweep(store):
+    return asyncio.run(_run_housekeeping_cycle(store, Settings(housekeeping_interval=0)))
+
+
 def test_deletes_expired_events_and_tags_only(store, clock, new_key):
     author = new_key()
     exact = sign_event(
@@ -52,7 +57,7 @@ def test_deletes_expired_events_and_tags_only(store, clock, new_key):
     for ev in (exact, past, future, permanent):
         store.add_event(ev)
 
-    stats = store.housekeep()
+    stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 2
 
@@ -81,7 +86,7 @@ def test_hidden_posts_and_reasons_deleted_but_hidden_slots_kept(store, clock, ne
     assert store.set_hidden(live_post["id"], True, "bad live post")
     assert store.set_hidden(exp_notice["id"], True)
 
-    stats = store.housekeep()
+    stats = sweep(store)
     assert stats is not None
     assert stats.hidden_posts == 1
     assert stats.hide_reasons == 1
@@ -115,7 +120,7 @@ def test_likes_follow_nip25_last_e_tag_and_replies_are_kept(store, clock, new_ke
     for ev in (like_expired, like_live_last, reply):
         store.add_event(ev)
 
-    stats = store.housekeep()
+    stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
     assert stats.likes == 1
@@ -153,7 +158,7 @@ def test_votes_on_expired_polls_deleted_and_live_poll_votes_kept(store, clock, n
     store.add_event(exp_vote)
     store.add_event(live_vote)
 
-    stats = store.housekeep()
+    stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
     assert stats.votes == 1
@@ -205,8 +210,12 @@ def test_reports_follow_expired_posts_and_slots(store, clock, new_key):
     for ev in (rep_exp_e, rep_live_e, rep_exp_a, rep_live_a, rep_p_only):
         store.add_event(ev)
 
-    stats = store.housekeep()
-    assert stats is not None
+    assert sweep(store).expired_events == 0
+    assert exp_post in [r["post"] for r in store.reported_posts()]
+    assert store.dismiss_post(exp_post["id"])
+    clock.advance(31 * 86400)
+    stats = sweep(store)
+    assert not store.db.execute("SELECT 1 FROM dismissed_reports").fetchone()
     assert stats.expired_events == 2
     assert stats.reports == 2
 
@@ -247,7 +256,7 @@ def test_workshop_registrations_and_tickets_deleted_for_expired_event(store, clo
     registrations.registration(store, public_key(student), live_addr, "ticket")
 
     clock.advance(20)
-    stats = store.housekeep()
+    stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
     assert stats.workshop_registrations == 1
@@ -267,14 +276,13 @@ def test_batch_size_bounds_deletions_when_dependents_exceed_batch(store, clock, 
         liker = new_key()
         store.add_event(sign_event(liker, REACTION_KIND, "+", [["e", post["id"]]], 101 + i))
 
-    assert store.claim_housekeeping_lease("worker-a", interval=0)
+    plan = store.start_housekeeping(store.db, 0)
     batches = []
     more = True
     while more:
-        stats, more = store.housekeep_batch("worker-a", batch_size=5)
+        stats, more = store.housekeep_batch(store.db, plan, 5)
         batches.append(stats)
         assert stats.total_events <= 5
-    store.finish_housekeeping_lease("worker-a", completed=True)
 
     assert len(batches) >= 3
     assert sum(b.likes for b in batches) == 12
@@ -282,55 +290,32 @@ def test_batch_size_bounds_deletions_when_dependents_exceed_batch(store, clock, 
     assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
-def test_lease_mutual_exclusion_interval_and_takeover(store, clock):
-    assert store.claim_housekeeping_lease("w1", interval=300, lease_seconds=30)
-    assert not store.claim_housekeeping_lease("w2", interval=300, lease_seconds=30)
-
-    # Active lease expired (crash recovery) -> w2 can take over.
-    clock.advance(31)
-    assert store.claim_housekeeping_lease("w2", interval=300, lease_seconds=30)
-    # Former owner cannot release or write batches after losing the lease.
-    stats, more = store.housekeep_batch("w1")
-    assert stats.total_events == 0 and not more
-    store.finish_housekeeping_lease("w1", completed=True)
-    # w2 finishes; interval prevents immediate re-run.
-    store.finish_housekeeping_lease("w2", completed=True)
-    assert not store.claim_housekeeping_lease("w1", interval=300, lease_seconds=30)
-
+def test_one_run_per_interval(store, clock):
+    assert store.start_housekeeping(store.db, 300)
+    assert store.start_housekeeping(store.db, 300) is None
     clock.advance(301)
-    assert store.claim_housekeeping_lease("w1", interval=300, lease_seconds=30)
+    assert store.start_housekeeping(store.db, 300)
 
 
-def test_new_db_shrinks_after_housekeeping_and_passes_integrity_check(tmp_path, clock, new_key):
-    db_path = tmp_path / "shrink.db"
-    store = Store(str(db_path), now=clock)
-    assert store.db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
-
-    author = new_key()
-    for i in range(400):
-        store.add_event(
-            sign_event(
-                author,
-                1,
-                f"post {i} " + ("a" * 500),
-                [["t", "bulk"], ["expiration", str(int(clock.t) - 1)]],
-                created_at=100 + i,
-            )
-        )
-    keep = sign_event(author, 1, "stay", [], created_at=900)
-    store.add_event(keep)
-    store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    before_bytes = db_path.stat().st_size
-
-    stats = store.housekeep(batch_size=50, vacuum_pages=100)
-    assert stats is not None
-    assert stats.expired_events == 400
-    assert store.db.execute("PRAGMA freelist_count").fetchone()[0] == 0
-    assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    store.close()
-
-    after_bytes = db_path.stat().st_size
-    assert after_bytes < before_bytes
+def test_hidden_notice_can_still_be_unhidden(store, clock, new_key):
+    key = new_key()
+    notice = sign_event(key, 30023, "old", [["d", "test"], ["expiration", "9999"]], 100)
+    address = f"30023:{public_key(key)}:test"
+    store.add_event(notice)
+    plan = store.start_housekeeping(store.db, 0)
+    store.add_event(
+        sign_event(new_key(), REPORT_KIND, "", [["a", address, "spam"], ["p", public_key(key)]])
+    )
+    assert store.housekeep_batch(store.db, plan, 10)[0].total_events == 0
+    store.set_hidden(notice["id"], True)
+    clock.advance(31 * 86400)
+    sweep(store)
+    assert store.reported_posts()[0]["hidden"]
+    edit = sign_event(key, 30023, "new", [["d", "test"]], 101)
+    assert store.add_event(edit)
+    assert store.reported_posts()[0]["post"] == edit
+    assert store.set_hidden(edit["id"], False)
+    assert not store.is_event_hidden(edit)
 
 
 def test_legacy_auto_vacuum_none_db_still_cleans_rows(tmp_path, clock, new_key):
@@ -347,7 +332,7 @@ def test_legacy_auto_vacuum_none_db_still_cleans_rows(tmp_path, clock, new_key):
     store.add_event(
         sign_event(author, 1, "old", [["expiration", str(int(clock.t) - 5)]], created_at=100)
     )
-    stats = store.housekeep()
+    stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
     assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
@@ -402,7 +387,7 @@ def test_expired_notice_rejects_replay_but_accepts_new_edit(store, clock, new_ke
     edit = sign_event(author, 30023, "edit", tags + [["expiration", str(int(clock()))]], 101)
     assert store.add_event(original)
     assert store.add_event(edit)
-    store.housekeep()
+    sweep(store)
     assert not store.has_event(edit["id"])
     assert not store.add_event(original)
     assert not store.add_event(edit)
@@ -422,7 +407,7 @@ def test_housekeeping_logs_non_lock_errors(store, settings, monkeypatch, caplog,
     def fail(*args, **kwargs):
         raise sqlite3.OperationalError(message)
 
-    monkeypatch.setattr(store, "claim_housekeeping_lease", fail)
+    monkeypatch.setattr(store, "start_housekeeping", fail)
     monkeypatch.setattr(app, "HOUSEKEEPING_BUSY_RETRIES", 1)
-    asyncio.run(app._run_housekeeping_cycle(store, settings, "worker"))
+    asyncio.run(app._run_housekeeping_cycle(store, settings))
     assert (message in caplog.text) == (message != "database is locked")
