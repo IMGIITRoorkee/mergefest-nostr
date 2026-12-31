@@ -57,7 +57,9 @@ export class FakeRelay {
       ...handlers,
       filters,
       closed: false,
-      close: () => (subscription.closed = true),
+      close: () => {
+        subscription.closed = true;
+      },
     };
     this.subscriptions.push(subscription);
     return subscription;
