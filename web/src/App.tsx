@@ -4,7 +4,7 @@ import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
 import { ClockWarning } from "./components/ClockWarning";
 import { ClubMembersPanel } from "./components/ClubMembersPanel";
-import { Clubs } from "./components/Clubs"; main
+import { Clubs } from "./components/Clubs";
 import { Composer } from "./components/Composer";
 import { fetchMyClubs, type ManagedClub } from "./lib/clubSigner";
 import { ConnectionStatus } from "./components/ConnectionStatus";
@@ -417,7 +417,7 @@ export default function App() {
                                 editingEvent={editingEvent}
                                 onCancelEdit={() => setEditingEvent(null)}
                               />
-                             {view !== "clubs" && (
+                              {view !== "clubs" && (
                                 <Composer
                                   handles={handles}
                                   key={editingEvent ? editingEvent.id : "new"}
