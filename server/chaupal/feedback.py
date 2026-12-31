@@ -90,7 +90,7 @@ def private_access(record):
 def router(store, settings):
     async def sweep():
         while True:
-            close_due()
+            await store.write(close_due)
             await asyncio.sleep(30)
 
     @asynccontextmanager
@@ -108,14 +108,13 @@ def router(store, settings):
 
     logging.getLogger("uvicorn.access").addFilter(private_access)
     api = APIRouter(prefix="/api/feedback", lifespan=lifespan)
-    db = store.db
-    db.executescript(SCHEMA)
+    store.db.executescript(SCHEMA)
     worker = Worker()
 
     def roster():
         return [
             json.loads(r[0])
-            for r in db.execute(
+            for r in store.db.execute(
                 "SELECT event FROM registrations JOIN members USING(pubkey) ORDER BY pubkey"
             )
         ]
@@ -130,6 +129,11 @@ def router(store, settings):
         key = event["pubkey"]
         require(store.member(key), 403)
         require(field(data.get("commitment")))
+        await store.write(save_registration, event, data, key)
+        return True
+
+    def save_registration(event, data, key):
+        db = store.db
         with db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT event FROM registrations WHERE pubkey=?", (key,)).fetchone()
@@ -143,7 +147,6 @@ def router(store, settings):
                     )
             except sqlite3.IntegrityError:
                 raise HTTPException(409) from None
-        return True
 
     @api.post("/open")
     async def open_box(event: dict):
@@ -161,6 +164,11 @@ def router(store, settings):
         require(0 < len(rows) <= 65536 and data.get("ids") == [r["id"] for r in rows], 409)
         root = await worker.call(members=[json.loads(r["content"])["commitment"] for r in rows])
         require(field(root) and root == data.get("root") and rows == roster())
+        await store.write(save_box, event, data, rows, root)
+        return True
+
+    def save_box(event, data, rows, root):
+        db = store.db
         with db:
             db.execute("BEGIN IMMEDIATE")
             require(rows == roster(), 409)
@@ -171,9 +179,9 @@ def router(store, settings):
                 ).rowcount,
                 409,
             )
-        return True
 
     def close_due():
+        db = store.db
         now = time.time()
         with db:
             db.execute(
@@ -186,11 +194,11 @@ def router(store, settings):
 
     @api.get("")
     async def boxes():
-        close_due()
+        await store.write(close_due)
         # The signed event itself embeds every registration ID. Omit it too.
         return [
             dict(id=row["id"], question=row["question"], closed=bool(row["closed"]))
-            for row in db.execute(
+            for row in store.db.execute(
                 """SELECT id, closed,
                 json_extract(json_extract(event, '$.content'), '$.question') AS question
                 FROM boxes"""
@@ -199,7 +207,8 @@ def router(store, settings):
 
     @api.get("/boxes/{box_id}")
     async def snapshot(box_id: str):
-        close_due()
+        await store.write(close_due)
+        db = store.db
         box = db.execute("SELECT * FROM boxes WHERE id=?", (box_id,)).fetchone()
         require(box, 404)
         answers = []
@@ -222,7 +231,7 @@ def router(store, settings):
     @api.post("/answer")
     async def answer(proof: dict, box: str = Body(), answer: str = Body()):
         require(answer.strip() and len(answer) <= 2000)
-        row = db.execute("SELECT * FROM boxes WHERE id=?", (box,)).fetchone()
+        row = store.db.execute("SELECT * FROM boxes WHERE id=?", (box,)).fetchone()
         require(row and not row["closed"] and row["closes"] > time.time(), 409)
         require(
             set(proof)
@@ -246,6 +255,11 @@ def router(store, settings):
             proof["message"] == str(int.from_bytes(hashlib.sha256(answer.encode()).digest(), "big"))
         )
         require(await worker.call(proof=proof) is True, 403)
+        await store.write(save_answer, proof, box, answer)
+        return True
+
+    def save_answer(proof, box, answer):
+        db = store.db
         with db:
             require(
                 db.execute(
@@ -255,7 +269,6 @@ def router(store, settings):
                 ).rowcount,
                 409,
             )
-        return True
 
     @api.post("/hide")
     async def hide(event: dict):
@@ -267,6 +280,11 @@ def router(store, settings):
                 for k in ("box", "nullifier", "reason")
             )
         )
+        await store.write(hide_answer, event, data)
+        return True
+
+    def hide_answer(event, data):
+        db = store.db
         with db:
             require(
                 db.execute(
@@ -276,6 +294,5 @@ def router(store, settings):
                 ).rowcount,
                 404,
             )
-        return True
 
     return api

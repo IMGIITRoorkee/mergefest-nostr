@@ -35,6 +35,7 @@ import random
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,7 @@ class Results:
     tester_busy: float = 0
     rejected: list[str] = field(default_factory=list)
     posts: list[Post] = field(default_factory=list)
+    probes: list[float] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------- test data
@@ -118,12 +120,15 @@ def make_filters(count: int, members: list[str], rng: random.Random) -> list[dic
 # ------------------------------------------------------------------- the relay
 
 
-def start_relay(db_path: Path, port: int, log, profile: str | None) -> subprocess.Popen:
+def start_relay(
+    db_path: Path, port: int, log, profile: str | None, workers: int
+) -> subprocess.Popen:
     command = [sys.executable]
     if profile:
         command += ["-m", "cProfile", "-o", str(Path(profile).resolve())]
     command += ["-m", "uvicorn", "chaupal.app:create_app", "--factory"]
     command += ["--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"]
+    command += ["--workers", str(workers)]
     env = {**os.environ, "CHAUPAL_DB": str(db_path)}
     return subprocess.Popen(command, cwd=SERVER_DIR, env=env, stdout=log, stderr=log)
 
@@ -144,7 +149,11 @@ async def wait_until_ready(relay: subprocess.Popen, port: int) -> None:
 def stop_relay(relay: subprocess.Popen) -> None:
     if relay.poll() is None:
         # The same as Ctrl+C, so that cProfile still writes its file.
-        relay.send_signal(signal.SIGINT)
+        if sys.platform == "win32":
+            # Windows can't send Ctrl+C to one process: end it and its workers.
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(relay.pid)], capture_output=True)
+        else:
+            relay.send_signal(signal.SIGINT)
         try:
             relay.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -204,7 +213,18 @@ class LoadTest:
         print(f"{len(self.open_filters)} clients are connected. Posting...", file=sys.stderr)
 
         await asyncio.sleep(1)
+        extra = []
+        if self.options.hold_lock:
+            extra = [asyncio.create_task(self.probe()) for _ in range(self.options.probes)]
+            await asyncio.sleep(0.5)  # let the probes settle before anything is slow
+            self.results.probes.clear()
+            locked = asyncio.Event()
+            extra.append(asyncio.create_task(self.hold_write_lock(locked)))
+            await locked.wait()
         await (self.publish_burst() if self.options.burst else self.publish_all())
+        for task in extra:
+            task.cancel()
+        await asyncio.gather(*extra, return_exceptions=True)
 
         self.finished = True
         for task in slow:
@@ -274,6 +294,34 @@ class LoadTest:
     @property
     def compression(self) -> str | None:
         return None if self.options.no_compression else "deflate"
+
+    # --------------------------------------------------- another writer, and a reader
+
+    async def probe(self) -> None:
+        """Time a small REQ over and over. It only reads, so no write lock should delay it."""
+        ws = await connect(self.url, compression=self.compression, ping_interval=None)
+        self.sockets.append(ws)
+        message = json.dumps(["REQ", "probe", {"kinds": [1], "limit": 1}])
+        with contextlib.suppress(ConnectionClosed):
+            while True:
+                await asyncio.sleep(0.05)
+                started = time.perf_counter()
+                await ws.send(message)
+                while json.loads(await ws.recv())[0] != "EOSE":
+                    pass
+                self.results.probes.append(time.perf_counter() - started)
+                await ws.send(json.dumps(["CLOSE", "probe"]))
+
+    async def hold_write_lock(self, locked: asyncio.Event) -> None:
+        """Be the second writer: take SQLite's write lock and keep it for a while."""
+        db = sqlite3.connect(self.options.db_path, isolation_level=None, timeout=30)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            locked.set()
+            await asyncio.sleep(self.options.hold_lock)
+            db.execute("COMMIT")
+        finally:
+            db.close()
 
     # ------------------------------------------------------------- publishing
 
@@ -408,6 +456,15 @@ def print_report(options: argparse.Namespace, results: Results) -> None:
         ("Dropped connections", f"{results.dropped} normal, {results.slow_dropped} slow"),
         ("Load tester's own CPU while posting", f"{results.tester_busy:.0%} of one core"),
     ]
+    if options.hold_lock:
+        rows.append(
+            (
+                f"Small REQ while locked for {options.hold_lock:g} s, p50 / p95 / max",
+                spread(results.probes),
+            )
+        )
+        slow = sum(delay > 1 for delay in results.probes)
+        rows.append(("Small REQs that took over 1 s", f"{slow} of {len(results.probes)}"))
     width = max(len(name) for name, _ in rows)
     value_width = max(len(value) for _, value in rows)
     print(f"\n| {'Measured':<{width}} | {'Result':<{value_width}} |")
@@ -450,6 +507,9 @@ def parse_options() -> argparse.Namespace:
     add("--connect-at-once", type=int, default=100, help="how many clients connect together")
     add("--timeout", type=float, default=10, help="seconds to wait for a post to reach everyone")
     add("--no-compression", action="store_true", help="don't compress messages, as browsers do")
+    add("--workers", type=int, default=1, help="how many relay processes")
+    add("--hold-lock", type=float, default=0, help="seconds another writer holds the write lock")
+    add("--probes", type=int, default=8, help="clients that time a REQ while the lock is held")
     add("--profile", metavar="FILE", help="run the relay under cProfile and save the result")
     options = parser.parse_args()
     for name in ("clients", "posts", "posts_at_once", "burst_posts", "members", "connect_at_once"):
@@ -473,7 +533,8 @@ def check_open_files(needed: int) -> None:
 async def measure(options: argparse.Namespace, members: list[str], folder: Path) -> Results:
     port = free_port()
     with open(folder / "relay.log", "w+") as log:
-        relay = start_relay(folder / "loadtest.db", port, log, options.profile)
+        options.db_path = folder / "loadtest.db"
+        relay = start_relay(options.db_path, port, log, options.profile, options.workers)
         try:
             await wait_until_ready(relay, port)
             return await LoadTest(f"ws://127.0.0.1:{port}", options, members).run()

@@ -10,12 +10,13 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
@@ -171,6 +172,33 @@ def start_four(relays) -> list[tuple[int, subprocess.Popen]]:
     for port, _ in started:
         relays.wait_ready(port)
     return started
+
+
+def test_a_held_write_lock_does_not_stop_the_processes_answering(relays, member):
+    started = start_four(relays)
+    subscribers = [subscribe(relays, port)[0] for port, _ in started]
+    publishers = [relays.connect(port) for port, _ in started]
+    askers = [relays.connect(port) for port, _ in started]
+    events = posts(member, 4)
+
+    with closing(sqlite3.connect(relays.db, isolation_level=None)) as other_writer:
+        other_writer.execute("BEGIN IMMEDIATE")
+        for publisher, event in zip(publishers, events, strict=True):
+            send(publisher, "EVENT", event)
+        time.sleep(0.5)  # every process now has a post waiting for the lock
+        for asker in askers:
+            started_at = time.monotonic()
+            send(asker, "REQ", "during", {"kinds": [1]})
+            assert receive(asker) == ["EOSE", "during"]
+            assert time.monotonic() - started_at < 1
+        time.sleep(2.5)
+        other_writer.execute("COMMIT")
+
+    for publisher, event in zip(publishers, events, strict=True):
+        assert receive(publisher)[:3] == ["OK", event["id"], True]
+    wanted = {event["id"] for event in events}
+    for subscriber in [*subscribers, *askers]:
+        assert sorted(collect(subscriber, wanted)) == sorted(wanted)
 
 
 def test_four_processes_deliver_every_event_exactly_once(relays, member):

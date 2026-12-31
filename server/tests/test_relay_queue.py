@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import sqlite3
+import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 import pytest
 
@@ -335,3 +337,97 @@ def test_post_hidden_while_a_feed_loads(relay, store, member_key):
         assert [m[0] for m in reader.got[eose + 2 :]] == ["VISIBILITY", "VISIBILITY"]
 
     asyncio.run(run())
+
+
+def test_a_client_that_leaves_mid_write_keeps_the_next_write_waiting(
+    relay, store, member_key, monkeypatch
+):
+    first, second = make_posts(member_key, 2, created_at=1000)
+    add_event = store.add_event
+    started: list[str] = []
+    release = threading.Event()
+
+    def slow_add(event):
+        started.append(event["id"])
+        if event["id"] == first["id"]:
+            assert release.wait(5)
+        return add_event(event)
+
+    monkeypatch.setattr(store, "add_event", slow_add)
+
+    async def run():
+        leaver, other = FakeSocket(), FakeSocket()
+        async with connected(relay, leaver, other) as serving:
+            other.say("REQ", "feed", {"kinds": [1]})
+            await until(lambda: ["EOSE", "feed"] in other.got)
+            leaver.say("REQ", "mine", {"kinds": [1]})
+            leaver.say("EVENT", first)
+            await until(lambda: started)
+            (client,) = [c for c in relay.clients if c.websocket is leaver]
+            relay.drop(client, "gone")
+            other.say("EVENT", second)
+            await asyncio.sleep(0.2)
+            assert started == [first["id"]]
+            release.set()
+            await until(lambda: ["OK", second["id"], True, ""] in other.got)
+            await asyncio.wait_for(serving[0], 5)
+            assert client.held == [] and client.before_ok == []
+            await until(lambda: ["EVENT", "feed", first] in other.got)
+
+    asyncio.run(run())
+
+
+def test_first_subscription_gets_a_post_saved_as_its_snapshot_ends(
+    relay, store, member_key, monkeypatch
+):
+    """Another process can save a post right after the first snapshot on this loop."""
+    post = make_posts(member_key, 1, created_at=1000)[0]
+    snapshot, latest_seq = store.snapshot, store.latest_seq
+    saved = threading.Event()
+
+    def snapshot_then_post(filters, max_limit):
+        result = snapshot(filters, max_limit)
+        store.add_event(post)
+        saved.set()
+        return result
+
+    def late_latest_seq():
+        # Give the post time to land before the feed position is read.
+        if threading.current_thread() is threading.main_thread():
+            saved.wait(0.5)
+        return latest_seq()
+
+    monkeypatch.setattr(store, "snapshot", snapshot_then_post)
+    monkeypatch.setattr(store, "latest_seq", late_latest_seq)
+
+    async def run():
+        socket = FakeSocket()
+        socket.say("REQ", "feed", {"kinds": [1]})
+        async with connected(relay, socket):
+            await until(lambda: ["EVENT", "feed", post] in socket.got, 3)
+
+    asyncio.run(run())
+
+
+def test_closing_the_store_lets_started_writes_finish(settings, store, member_key):
+    posts = make_posts(member_key, 2, created_at=1000)
+    release = threading.Event()
+
+    def slow_add():
+        assert release.wait(5)
+        store.add_event(posts[0])
+
+    async def run():
+        writes = [
+            asyncio.ensure_future(store.write(slow_add)),
+            asyncio.ensure_future(store.write(store.add_event, posts[1])),
+        ]
+        await asyncio.sleep(0.05)
+        threading.Timer(0.3, release.set).start()
+        store.close()  # one write is running and one is waiting behind it
+        await asyncio.gather(*writes)
+
+    asyncio.run(run())
+    with closing(sqlite3.connect(settings.db_path)) as db:
+        saved = {row[0] for row in db.execute("SELECT id FROM events")}
+    assert saved >= {post["id"] for post in posts}
