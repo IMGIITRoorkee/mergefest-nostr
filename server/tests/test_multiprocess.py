@@ -426,6 +426,7 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
                 if i == 1:
                     first_posts.wait()
                     assert resume.wait(10)
+                time.sleep(0.01)
                 t0 = time.monotonic()
                 ok = publish(ws, event)
                 dt = time.monotonic() - t0
