@@ -446,3 +446,39 @@ def test_wrong_master_key_refuses_to_open_existing_db(tmp_path):
 
     with pytest.raises(ValueError, match="does not match"):
         SignerStore(db_file, key2)
+
+
+def test_relay_worker_picks_up_clubs_created_after_startup(tmp_path):
+    db_file = str(tmp_path / "signer.db")
+    _, admin_pk = _make_key()
+    key = secrets.token_hex(32)
+
+    store = SignerStore(db_file, key)
+    signer = ClubSigner(store)
+    started: list[str] = []
+
+    async def run() -> None:
+        worker = ClubRelayWorker(signer, "ws://127.0.0.1:8000", poll_interval=0.02)
+
+        async def fake_run_club(club_pubkey: str) -> None:
+            started.append(club_pubkey)
+            await asyncio.Event().wait()
+
+        worker._run_club = fake_run_club  # type: ignore[method-assign]
+        worker.start_all()
+        assert started == []
+
+        # Simulate a separate CLI `create-club` process writing to the same SQLite DB.
+        cli_store = SignerStore(db_file, key)
+        created = cli_store.create_club("Music Club", admin_pk, [admin_pk])
+        cli_store.close()
+
+        for _ in range(25):
+            if created["pubkey"] in started:
+                break
+            await asyncio.sleep(0.02)
+        await worker.stop_all()
+        assert created["pubkey"] in started
+
+    asyncio.run(run())
+    store.close()

@@ -171,7 +171,7 @@ export function ClubMembersPanel({
       )}
 
       <p className="club-members-subtitle">
-        {activeClub.name} ({shortKey(activeClub.pubkey)}) ? members can post as the club without
+        {activeClub.name} ({shortKey(activeClub.pubkey)}) — members can post as the club without
         ever seeing its secret key.
       </p>
 

@@ -230,15 +230,32 @@ class ClubSigner:
 class ClubRelayWorker:
     """Maintains one WebSocket connection per managed club to the campus relay."""
 
-    def __init__(self, signer: ClubSigner, relay_ws_url: str) -> None:
+    def __init__(
+        self, signer: ClubSigner, relay_ws_url: str, *, poll_interval: float = 5.0
+    ) -> None:
         self.signer = signer
         self.relay_ws_url = relay_ws_url
+        self.poll_interval = poll_interval
         self._tasks: dict[str, asyncio.Task] = {}
+        self._poll_task: asyncio.Task | None = None
         self._stopped = False
 
-    def start_all(self) -> None:
+    def _sync_clubs(self) -> None:
         for club in self.signer.store.list_clubs():
             self.ensure_club(club["pubkey"])
+
+    def start_all(self) -> None:
+        self._sync_clubs()
+        if self._poll_task is None or self._poll_task.done():
+            self._poll_task = asyncio.create_task(self._poll_new_clubs())
+
+    async def _poll_new_clubs(self) -> None:
+        while not self._stopped:
+            await asyncio.sleep(self.poll_interval)
+            try:
+                self._sync_clubs()
+            except Exception:
+                log.exception("failed polling signer DB for new clubs")
 
     def ensure_club(self, club_pubkey: str) -> None:
         pk = club_pubkey.lower()
@@ -248,11 +265,15 @@ class ClubRelayWorker:
 
     async def stop_all(self) -> None:
         self._stopped = True
-        for task in self._tasks.values():
+        tasks = list(self._tasks.values())
+        if self._poll_task is not None:
+            tasks.append(self._poll_task)
+        for task in tasks:
             task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
+        self._poll_task = None
 
     async def _run_club(self, club_pubkey: str) -> None:
         sub_id = f"nip46-{club_pubkey[:12]}"
