@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 from fastapi import WebSocket
 
-from . import polls
+from . import communities, polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, check_expiration, is_text
@@ -450,6 +450,28 @@ class Relay:
                     False,
                     "restricted: only clubs, bhawans, and departments can post calendar events",
                 )
+            if event["kind"] == communities.COMMUNITY_KIND:
+                if member["role"] not in communities.COMMUNITY_ROLES:
+                    return (
+                        False,
+                        "restricted: only clubs, bhawans, and departments can create club pages",
+                    )
+                try:
+                    communities.validate_community(event)
+                except ValueError as error:
+                    return False, f"invalid: {error}"
+            elif event["kind"] == communities.COMMUNITY_POST_KIND:
+                try:
+                    communities.validate_post(event)
+                except ValueError as error:
+                    return False, f"invalid: {error}"
+            elif event["kind"] == communities.APPROVAL_KIND:
+                try:
+                    communities.validate_approval(event, self.store, check_state=client is not None)
+                except communities.PermissionError_ as error:
+                    return False, f"restricted: {error}"
+                except ValueError as error:
+                    return False, f"invalid: {error}"
             # A resend of a saved event (say, a bridge catching up after a restart) changes
             # nothing, so it's answered before the limit and doesn't use up a slot.
             if self.store.has_event(event["id"]):
@@ -463,6 +485,8 @@ class Relay:
                 if problem:
                     return False, f"rate-limited: {problem}"
             if not self.store.add_event(event):
+                if self.store.is_deleted(event):
+                    return False, "blocked: deleted by its author"
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"
