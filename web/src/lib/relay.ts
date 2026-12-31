@@ -1,12 +1,56 @@
-import { useEffect, useState } from "react";
-import { Relay, type Event, type Filter } from "nostr-tools";
-import { watchClock } from "./clock";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { finalizeEvent, Relay, type Event, type Filter } from "nostr-tools";
+import { checkClock, nowSeconds, watchClock } from "./clock";
 
 // The relay is the Python server in server/. On your own computer it runs on port 8000.
 // Using the page's own host name means it also works when you open the app from your
 // phone over Wi-Fi.
 export const RELAY_URL: string =
   import.meta.env.VITE_RELAY_URL || `ws://${window.location.hostname}:8000`;
+
+export function isMembersOnly(event: Event) {
+  return event.tags.some((tag) => tag.length === 2 && tag[0] === "members-only" && tag[1] === "1");
+}
+
+const authenticated = new WeakSet<Relay>();
+
+const listeners = new WeakMap<Relay, Set<() => void>>();
+
+export function useAuthenticated(relay: Relay) {
+  return useSyncExternalStore(
+    (notify) => {
+      const set = listeners.get(relay) ?? new Set();
+      listeners.set(relay, set);
+      set.add(notify);
+      return () => {
+        set.delete(notify);
+      };
+    },
+    () => authenticated.has(relay),
+  );
+}
+
+export function authenticate(relay: Relay, key: Uint8Array) {
+  relay.onauth = async (template) => {
+    // Only signing waits for the clock. The feed can subscribe immediately.
+    await checkClock(relay.url);
+    const proof = finalizeEvent({ ...template, created_at: nowSeconds() }, key);
+    // nostr-tools shares its in-flight AUTH promise after calling onauth.
+    void relay
+      .auth(async () => proof)
+      .then(
+        () => {
+          authenticated.add(relay);
+          listeners.get(relay)?.forEach((notify) => notify());
+          for (const subscription of relay.openSubs.values()) subscription.fire();
+        },
+        () => {
+          /* Public subscriptions remain usable after a refusal. */
+        },
+      );
+    return proof;
+  };
+}
 
 export type Status = "connected" | "connecting" | "disconnected";
 
@@ -27,8 +71,12 @@ function retryDelay(failures: number): number {
  * relay until a new one is connected, because the feed and composer are only on the page
  * while there is a relay: going back to null would lose the posts and any draft.
  */
-export function useRelay(url: string): { relay: Relay | null; status: Status; error: string } {
-  const [relay, setRelay] = useState<Relay | null>(null);
+export function useRelay(
+  url: string,
+  key: Uint8Array | null = null,
+): { relay: Relay | null; status: Status; error: string } {
+  const [session, setSession] = useState<{ relay: Relay; key: Uint8Array | null } | null>(null);
+  const relay = session?.key === key ? session.relay : null;
   const [status, setStatus] = useState<Status>("connecting");
   const [error, setError] = useState("");
 
@@ -50,6 +98,7 @@ export function useRelay(url: string): { relay: Relay | null; status: Status; er
         // but an unanswered ping closes the connection within about 50 s.
         const next = new Relay(url, { enablePing: true });
         current = next;
+        if (key) authenticate(next, key);
         await next.connect({ timeout: CONNECT_TIMEOUT_MS });
         if (cancelled) return;
         // Set only now, because a failed attempt calls onclose as well as throwing, and
@@ -57,8 +106,9 @@ export function useRelay(url: string): { relay: Relay | null; status: Status; er
         next.onclose = retryLater;
         failures = 0;
         everConnected = true;
+        if (cancelled || !next.connected) return;
         stopClock = watchClock(url);
-        setRelay(next);
+        setSession({ relay: next, key });
         setStatus("connected");
         setError("");
       } catch {
@@ -91,7 +141,7 @@ export function useRelay(url: string): { relay: Relay | null; status: Status; er
       stopClock();
       current?.close();
     };
-  }, [url]);
+  }, [url, key]);
 
   return { relay, status, error };
 }
@@ -122,7 +172,7 @@ export function subscribeToPosts(
     label: handlers.onvisibility ? "chaupal-feed" : undefined,
     eoseTimeout: EOSE_TIMEOUT_MS + 1000,
     onevent(event) {
-      if (active) handlers.onevent(event);
+      if (active && (!isMembersOnly(event) || authenticated.has(relay))) handlers.onevent(event);
     },
     oneose() {
       if (!active || !relay.connected) return;

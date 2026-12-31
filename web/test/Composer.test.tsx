@@ -4,9 +4,25 @@ import userEvent from "@testing-library/user-event";
 import { finalizeEvent, type Relay } from "nostr-tools";
 import { Composer, draftStorageKey } from "../src/components/Composer";
 import { newSecretKey, publicKeyOf } from "../src/lib/keys";
+import { authenticate } from "../src/lib/relay";
 import { FakeRelay } from "./fakeRelay";
 
+async function signedIn(relay: FakeRelay, key: Uint8Array) {
+  const socket = Object.assign(relay, {
+    openSubs: new Map(),
+    auth: async () => "",
+  }) as unknown as Relay;
+  authenticate(socket, key);
+  await socket.onauth!({ kind: 22242, content: "", created_at: 0, tags: [] });
+}
+
 describe("Composer", () => {
+  it("offers only public posting when there is no AUTH challenge", () => {
+    render(
+      <Composer relay={new FakeRelay() as unknown as Relay} secretKey={newSecretKey()} connected />,
+    );
+    expect(screen.queryByLabelText("Members only")).toBeNull();
+  });
   it("keeps the draft but won't post while disconnected", async () => {
     const user = userEvent.setup();
     const relay = new FakeRelay();
@@ -33,6 +49,56 @@ describe("Composer", () => {
     await user.click(button);
     expect(relay.published.map((event) => event.content)).toEqual(["Quiz on Friday"]);
     expect(box).toHaveValue("");
+  });
+
+  it("keeps members-only drafts out of storage and posts only to Chaupal", async () => {
+    const relay = new FakeRelay();
+    const secretKey = newSecretKey();
+    await signedIn(relay, secretKey);
+    const publishPost = vi.fn();
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={secretKey}
+        connected
+        publishPost={publishPost}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Members only"));
+    await user.type(screen.getByLabelText("New post"), "Residents");
+    expect(localStorage.getItem(draftStorageKey(publicKeyOf(secretKey)))).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    expect(publishPost).not.toHaveBeenCalled();
+    expect(relay.published[0].tags).toEqual([["members-only", "1"], ["-"]]);
+  });
+
+  it("locks replies to a members-only post to the campus relay", async () => {
+    const relay = new FakeRelay();
+    const secretKey = newSecretKey();
+    const parent = finalizeEvent(
+      { kind: 1, content: "Residents", created_at: 100, tags: [["members-only", "1"]] },
+      newSecretKey(),
+    );
+    await signedIn(relay, secretKey);
+    const publishPost = vi.fn();
+    render(
+      <Composer
+        relay={relay as unknown as Relay}
+        secretKey={secretKey}
+        connected
+        publishPost={publishPost}
+        reply={{ parent, close: vi.fn() }}
+      />,
+    );
+    const user = userEvent.setup();
+    expect(screen.getByLabelText("Members only")).toBeChecked();
+    expect(screen.getByLabelText("Members only")).toBeDisabled();
+    await user.type(screen.getByLabelText("New reply"), "Thanks");
+    await user.click(screen.getByRole("button", { name: "Send reply" }));
+    expect(publishPost).not.toHaveBeenCalled();
+    expect(relay.published[0].tags).toContainEqual(["members-only", "1"]);
+    expect(relay.published[0].tags).toContainEqual(["-"]);
   });
 
   describe("drafts", () => {

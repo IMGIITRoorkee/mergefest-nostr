@@ -159,3 +159,9 @@ parent stays public. Clients must mark sensitive replies themselves.
 
 Members-only notes are excluded from backup sync. Restoring from that
 backup loses these notes. A full SQLite copy still contains them.
+
+The web app loads public notes immediately and requests the feed again
+after authentication. Once signed in, select **Members only** to send
+a note only to Chaupal. Replies in a protected thread keep the marker.
+The app signs both `["members-only", "1"]` and `["-"]` (NIP-70).
+This does not encrypt the text. Any member can copy or share it.

@@ -15,6 +15,14 @@ const event: Event = {
 };
 
 describe("Post", () => {
+  it("labels only the exact members-only marker", () => {
+    const post = (tag: string[]) => <Post event={{ ...event, tags: [tag] }} />;
+    const { rerender } = render(post(["members-only", "1", ""]));
+    expect(screen.queryByText("Members only")).toBeNull();
+    rerender(post(["members-only", "1"]));
+    expect(screen.getByText("Members only")).toBeInTheDocument();
+  });
+
   it("shows the name, handle and a tick for a member", () => {
     render(<Post event={event} profile={{ name: "Quiz Club", createdAt: 1 }} handle="quizclub" />);
     expect(screen.getByText("Quiz Club")).toBeInTheDocument();
