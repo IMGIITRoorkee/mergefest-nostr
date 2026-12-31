@@ -15,7 +15,8 @@ from fastapi.testclient import TestClient
 from chaupal.auth import HTTP_AUTH_KIND
 from chaupal.events import check_event, public_key, sign_event
 from chaupal.nip44 import decrypt, encrypt, get_conversation_key
-from chaupal.signer import NIP46_KIND, ClubSigner, create_signer_app
+from chaupal.signer import NIP46_KIND, ClubRelayWorker,
+    ClubSigner, create_signer_app
 from chaupal.signer_store import SignerStore
 
 TEST_MASTER_KEY = secrets.token_hex(32)
