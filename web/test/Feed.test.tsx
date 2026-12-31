@@ -1298,6 +1298,23 @@ describe("Feed while you're reading", () => {
     });
   });
 
+  it("keeps your place when a post above it is deleted", () => {
+    const relay = readingFeed();
+    const topOfThree = () =>
+      screen.getByText("three").closest(".post")!.getBoundingClientRect().top;
+    const before = topOfThree();
+    const deletion = (id: string) => ({
+      ...post(`delete ${id}`, NOW),
+      kind: 5,
+      tags: [["e", id]],
+    });
+    live(relay, deletion("a post that isn't here"));
+    expect(scrollBy).not.toHaveBeenCalled();
+    live(relay, deletion("one"));
+    expect(shownPosts()).toEqual(["two", "three"]);
+    expect(topOfThree()).toBe(before);
+  });
+
   it("shows a reply in its thread straight away while you're reading, and keeps your place", () => {
     const relay = connectedRelay();
     render(feed(relay));

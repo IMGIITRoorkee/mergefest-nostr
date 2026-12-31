@@ -711,6 +711,9 @@ function PostList({
         if (caughtUp) syncedTo.current = newest;
 
         if (event.kind === DELETION_KIND) {
+          // Only if it's on the page: every deletion comes here, also for posts you don't have.
+          const { shown } = latest.current.feed;
+          if (removeDeleted(shown, event) !== shown) keepPlace();
           setFeed((current) => {
             const shown = removeDeleted(current.shown, event);
             const waiting = removeDeleted(current.waiting, event);
@@ -756,6 +759,7 @@ function PostList({
     savePlace,
     hasMoved,
     isHeld,
+    keepPlace,
   ]);
 
   useEffect(() => {
