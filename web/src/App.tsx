@@ -403,20 +403,6 @@ export default function App() {
                             />
                           ) : (
                             <>
-                              <Composer
-                                handles={handles}
-                                key={editingEvent ? editingEvent.id : "new"}
-                                relay={relay}
-                                secretKey={secretKey}
-                                connected={canPost}
-                                publishPost={publishPost}
-                                canCreateEvents={allowEvents}
-                                isClub={myRole === "club"}
-                                clubs={activeClubs}
-                                myHandle={myHandle}
-                                editingEvent={editingEvent}
-                                onCancelEdit={() => setEditingEvent(null)}
-                              />
                               {view !== "clubs" && (
                                 <Composer
                                   handles={handles}
