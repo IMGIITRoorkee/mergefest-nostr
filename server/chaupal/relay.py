@@ -232,8 +232,6 @@ class Relay:
         self.store = store
         self.settings = settings
         self.now = now or time.time
-        self.roster_version = None
-        self.active_members: set[str] = set()
         self.clients: set[Client] = set()
         self.metrics = Metrics() if settings.metrics_token else None
         self.count_starts: deque[float] = deque()
@@ -374,16 +372,6 @@ class Relay:
             name = kind if len(kind) <= 16 else kind[:16] + "…"
             client.answer("NOTICE", f"error: can't handle this {name} message")
 
-    def refresh_members(self) -> None:
-        version = self.store.membership_version()
-        if version == self.roster_version:
-            return
-        self.active_members = self.store.active_members()
-        self.roster_version = version
-        for client in self.clients:
-            if client.auth_key not in self.active_members:
-                client.auth_key = None
-
     def authenticate(self, client: Client, event: object) -> None:
         problem = check_event(event, self.settings.max_future_seconds)
         if problem:
@@ -392,7 +380,6 @@ class Relay:
         challenges = [t[1:] for t in event["tags"] if t and t[0] == "challenge"]
         relays = [t[1:] for t in event["tags"] if t and t[0] == "relay"]
         url = self.settings.public_url
-        self.refresh_members()
         if (
             event["kind"] != 22242
             or event["content"]
@@ -404,7 +391,7 @@ class Relay:
             or not same_relay(relays[0][0], url)
         ):
             client.answer("OK", event["id"], False, "invalid: wrong authentication event")
-        elif event["pubkey"] not in self.active_members:
+        elif self.store.member(event["pubkey"]) is None:
             client.answer("OK", event["id"], False, "restricted: current members only")
         else:
             client.auth_key = event["pubkey"]

@@ -151,3 +151,7 @@ Set `CHAUPAL_PUBLIC_URL` to the WebSocket URL browsers use, for example
 `ws://localhost:8000` locally. Behind a proxy, use the public `wss://` URL
 and point the web app's `VITE_RELAY_URL` at the same address. Without a
 configured URL the relay refuses AUTH.
+
+**Upgrade the backup before the primary** if you use `CHAUPAL_PUBLIC_URL`.
+The primary sends an `AUTH` challenge first. Older backups expect `NEG-MSG`
+and stop syncing with "expected NEG-MSG" when they receive the challenge.

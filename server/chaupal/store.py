@@ -236,7 +236,6 @@ class Store:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
-            self._init_access()
             registrations.initialize(self.db)
             self._index_replacements()
             self._index_tags()
@@ -250,31 +249,6 @@ class Store:
         except Exception:
             self.db.close()
             raise
-
-    def _init_access(self) -> None:
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            self.db.execute("INSERT OR IGNORE INTO relay_state VALUES ('membership', '0')")
-            # Cover every roster writer, including joins and backup imports.
-            for table in ("members", "banned_keys"):
-                for action in ("INSERT", "DELETE", "UPDATE"):
-                    self.db.execute(f"""
-                        CREATE TRIGGER IF NOT EXISTS membership_{table}_{action}
-                        AFTER {action} ON {table} BEGIN
-                            UPDATE relay_state SET value = value + 1 WHERE key = 'membership';
-                        END
-                    """)
-
-    def active_members(self) -> set[str]:
-        return {
-            row[0]
-            for row in self.db.execute(
-                "SELECT pubkey FROM members EXCEPT SELECT pubkey FROM banned_keys"
-            )
-        }
-
-    def membership_version(self) -> str:
-        return self.db.execute("SELECT value FROM relay_state WHERE key='membership'").fetchone()[0]
 
     def _use_wal(self) -> None:
         """WAL lets processes read while another one writes."""
