@@ -22,7 +22,7 @@ import {
   type BookmarkRef,
 } from "../lib/bookmarks";
 import {
-  CALENDAR_KINDS,
+  FEED_KINDS,
   NOTICE_KIND,
   replacementAddress,
   isCalendarKind,
@@ -86,8 +86,6 @@ type Props = {
 };
 
 const PAGE_SIZE = 200;
-const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
-
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
 // fine, because upsertFeedItem skips the ones it has.

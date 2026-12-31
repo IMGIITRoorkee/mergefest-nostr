@@ -1,5 +1,7 @@
 import type { Event, Filter } from "nostr-tools";
 import { signatureIsValid } from "./checkNotice";
+import { NOTICE_KIND } from "./events";
+import { noticeTag } from "./notices";
 
 /** Only the parts of a relay this needs, so tests can pass a fake. */
 export type Subscriber = {
@@ -64,11 +66,13 @@ export async function noticeStatus(
   notice: Event,
   timeoutMs = LOOKUP_TIMEOUT_MS,
 ): Promise<NoticeStatus> {
-  const events = await query(
-    relay,
-    [{ ids: [notice.id] }, { kinds: [DELETION_KIND], authors: [notice.pubkey], "#e": [notice.id] }],
-    timeoutMs,
-  );
+  // A long notice can also be deleted by its address, which the relay doesn't act on.
+  const long = notice.kind === NOTICE_KIND;
+  const address = long ? `${NOTICE_KIND}:${notice.pubkey}:${noticeTag(notice, "d")}` : "";
+  const deletions: Filter = { kinds: [DELETION_KIND], authors: [notice.pubkey] };
+  const filters: Filter[] = [{ ids: [notice.id] }, { ...deletions, "#e": [notice.id] }];
+  if (long) filters.push({ ...deletions, "#a": [address] });
+  const events = await query(relay, filters, timeoutMs);
   if (events === null) return { state: "unknown" };
 
   const deletion = events
@@ -76,7 +80,12 @@ export async function noticeStatus(
       (event) =>
         event.kind === DELETION_KIND &&
         event.pubkey === notice.pubkey &&
-        event.tags.some((tag) => tag[0] === "e" && tag[1] === notice.id) &&
+        event.tags.some(
+          (tag) =>
+            (tag[0] === "e" && tag[1] === notice.id) ||
+            // Deleting by address covers the versions that existed at the time.
+            (long && tag[0] === "a" && tag[1] === address && event.created_at >= notice.created_at),
+        ) &&
         signatureIsValid(event),
     )
     .sort((a, b) => a.created_at - b.created_at)[0];

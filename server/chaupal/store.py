@@ -18,12 +18,19 @@ from pathlib import Path
 from . import registrations
 from .communities import APPROVAL_KIND, COMMUNITY_POST_KIND
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
-from .filters import is_tag_letter
+from .filters import (
+    SEARCHABLE_KINDS,
+    is_tag_letter,
+    required_search_hits,
+    search_query_tokens,
+    search_tokens,
+)
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
 from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
+SEARCH_TIMEOUT_SECONDS = 0.25
 ID_MODERATED_KINDS = (1, POLL, COMMUNITY_POST_KIND)
 REPORT_KIND = 1984
 DELETION_KIND = 5
@@ -55,6 +62,21 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_created_at ON events (created_at);
 CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    id UNINDEXED,
+    content,
+    tokenize="porter unicode61 categories 'L* N* M*'"
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts_vocab USING fts5vocab(events_fts, instance);
+
+-- A number for each searchable post, used as its rowid in events_fts so that SQLite can
+-- find the entry without reading the whole index. The rowid of events can't be used: the
+-- table has a text primary key, so VACUUM may renumber it.
+CREATE TABLE IF NOT EXISTS search_rows (
+    number INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE
+);
 
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
 -- Reasons stay on this server, outside public events and peer snapshots.
@@ -220,6 +242,27 @@ def _expires_at(event: dict) -> int | None:
     return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))
 
 
+# Keep events_fts in step with the searchable posts in events.
+_SEARCH_KINDS = ", ".join(str(kind) for kind in SEARCHABLE_KINDS)
+_ADD_TO_SEARCH = f"""
+    INSERT INTO search_rows (event_id) SELECT new.id WHERE new.kind IN ({_SEARCH_KINDS});
+    INSERT INTO events_fts (rowid, id, content)
+    SELECT number, event_id, COALESCE(json_extract(new.raw, '$.content'), '')
+    FROM search_rows WHERE event_id = new.id;
+"""
+_REMOVE_FROM_SEARCH = """
+    DELETE FROM events_fts
+    WHERE rowid = (SELECT number FROM search_rows WHERE event_id = old.id);
+    DELETE FROM search_rows WHERE event_id = old.id;
+"""
+SEARCH_TRIGGERS = {
+    "events_ai": f"AFTER INSERT ON events BEGIN {_ADD_TO_SEARCH} END",
+    "events_ad": f"AFTER DELETE ON events BEGIN {_REMOVE_FROM_SEARCH} END",
+    "events_au": f"AFTER UPDATE OF id, raw ON events BEGIN {_REMOVE_FROM_SEARCH}"
+    f" {_ADD_TO_SEARCH} END",
+}
+
+
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
@@ -241,6 +284,7 @@ class Store:
             self._index_tags()
             self._backfill_expirations()
             self._index_trending_tags()
+            self._index_search()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -336,6 +380,29 @@ class Store:
                 " ON event_tags (letter, tagged_at DESC, value, event_id)"
             )
             self.db.execute("PRAGMA user_version = 4")
+
+    def _index_search(self) -> None:
+        """Rebuild the search index once, with only searchable posts, keyed by search_rows."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+                return
+            for name in SEARCH_TRIGGERS:
+                self.db.execute(f"DROP TRIGGER IF EXISTS {name}")
+            self.db.execute("DELETE FROM events_fts")
+            self.db.execute("DELETE FROM search_rows")
+            self.db.execute(
+                f"INSERT INTO search_rows (event_id) SELECT id FROM events"
+                f" WHERE kind IN ({_SEARCH_KINDS})"
+            )
+            self.db.execute(
+                "INSERT INTO events_fts (rowid, id, content) "
+                "SELECT number, events.id, COALESCE(json_extract(raw, '$.content'), '') "
+                "FROM search_rows JOIN events ON events.id = search_rows.event_id"
+            )
+            for name, body in SEARCH_TRIGGERS.items():
+                self.db.execute(f"CREATE TRIGGER {name} {body}")
+            self.db.execute("PRAGMA user_version = 5")
 
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
@@ -575,13 +642,28 @@ class Store:
         return json.loads(row["raw"]) if row else None
 
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
-        """Events matching any of the filters, newest first."""
-        found: dict[str, dict] = {}
+        """Events matching any of the filters: best search matches first, then newest."""
+        found: dict[str, tuple[float, dict]] = {}
+        # Searches run on the caller's thread, so all of them together get one time limit.
+        deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
         for filter_ in filters:
-            for row in self._query_rows(self.db, filter_, max_limit):
+            if "search" in filter_:
+                rows = self._before(
+                    self.db,
+                    deadline,
+                    lambda f=filter_: self._query_rows(self.db, f, max_limit).fetchall(),
+                )
+            else:
+                rows = self._query_rows(self.db, filter_, max_limit)
+            for row in rows:
                 event = json.loads(row["raw"])
-                found[event["id"]] = event
-        return sorted(found.values(), key=lambda e: (-e["created_at"], e["id"]))
+                # bm25 is below 0 for a search result, and lower is a better match.
+                rank = row["rank"] if "search" in filter_ else 0.0
+                previous = found.get(event["id"])
+                if previous is None or rank < previous[0]:
+                    found[event["id"]] = (rank, event)
+        ranked = sorted(found.values(), key=lambda i: (i[0], -i[1]["created_at"], i[1]["id"]))
+        return [event for _, event in ranked]
 
     def _query_rows(
         self, db: sqlite3.Connection, filter_: dict, max_limit: int, *, ids_only: bool = False
@@ -609,7 +691,11 @@ class Store:
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
         params = [REPORT_KIND, APPROVAL_KIND, self.now()]
-        for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
+        for field, column in (
+            ("ids", "events.id"),
+            ("authors", "events.pubkey"),
+            ("kinds", "events.kind"),
+        ):
             if field in filter_:
                 if not filter_[field]:
                     return f"SELECT created_at, id{raw} FROM events WHERE 0", []
@@ -619,12 +705,19 @@ class Store:
         tags.sort(key=lambda pair: len(pair[1]))
         if limit == 0 or any(not values for _, values in tags):
             return f"SELECT created_at, id{raw} FROM events WHERE 0", []
+        search = "search" in filter_
+        tokens = search_tokens(filter_["search"]) if search else ()
+        if search and not tokens:
+            return f"SELECT created_at, id{raw} FROM events WHERE 0", []
 
         # For an author or ID lookup, probe the tag primary key for each candidate.
         # Otherwise merge the shortest list of ordered tag ranges, deduplicating
-        # before LIMIT. Bound the number of UNION branches for long value lists.
+        # before LIMIT. Search results use FTS rank, so keep their tags as indexed
+        # membership predicates instead of using the tag timestamp lead.
         by_event = "authors" in filter_ or "ids" in filter_
-        lead = tags.pop(0) if tags and not by_event and len(tags[0][1]) <= 16 else None
+        lead = (
+            tags.pop(0) if tags and not by_event and len(tags[0][1]) <= 16 and not search else None
+        )
         # tags_lookup can stop at these bounds only on its own timestamp column.
         timestamp = "tagged_at" if lead else "created_at"
         if "since" in filter_:
@@ -643,10 +736,22 @@ class Store:
                 )
             else:
                 where.append(
-                    "id IN (SELECT event_id FROM event_tags "
+                    "events.id IN (SELECT event_id FROM event_tags "
                     f"WHERE letter = ? AND value IN ({slots}))"
                 )
             params.extend([letter, *values])
+
+        if search:
+            # At least this many different words of the search must be in the post.
+            slots = ", ".join("?" for _ in tokens)
+            where.append(
+                "id IN (SELECT events_fts.id FROM events_fts_vocab "
+                "JOIN events_fts ON events_fts.rowid = events_fts_vocab.doc "
+                f"WHERE events_fts_vocab.term IN ({slots}) "
+                "GROUP BY events_fts_vocab.doc "
+                "HAVING count(DISTINCT events_fts_vocab.term) >= ?)"
+            )
+            params.extend([*tokens, required_search_hits(len(tokens))])
 
         predicate = " AND ".join(where)
         if lead:
@@ -660,6 +765,17 @@ class Store:
             params = [arg for value in values for arg in (letter, value, *params)]
         else:
             sql = f"SELECT created_at, id{raw} FROM events WHERE {predicate}"
+        if search and not ids_only:
+            # A REQ gets the best matches first, and the limit applies after ranking (NIP-50).
+            words = " OR ".join(f'"{word}"' for word in search_query_tokens(filter_["search"]))
+            sql = (
+                "SELECT created_at, id, raw, score.rank AS rank FROM events JOIN ("
+                "SELECT id AS found, bm25(events_fts) AS rank FROM events_fts"
+                " WHERE events_fts MATCH ?"
+                f") AS score ON score.found = events.id WHERE {predicate}"
+                " ORDER BY score.rank, created_at DESC, id LIMIT ?"
+            )
+            return sql, [words, *params, limit]
         if limit is not None:
             # Negentropy sorts the full set itself. Its scan cap only detects overflow.
             if not ids_only or "limit" in filter_:
@@ -689,10 +805,11 @@ class Store:
             return self._run_count(reader, sql, params, deadline)
 
     @staticmethod
-    def _run_count(db: sqlite3.Connection, sql: str, params: list, deadline: float) -> int:
+    def _before(db: sqlite3.Connection, deadline: float, run: Callable):
+        """Return run(), or raise TimeoutError if it isn't done by the deadline."""
         try:
             db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
-            result = db.execute(sql, params).fetchone()[0]
+            result = run()
             if time.monotonic() >= deadline:
                 raise TimeoutError
             return result
@@ -702,6 +819,9 @@ class Store:
             raise
         finally:
             db.set_progress_handler(None, 0)
+
+    def _run_count(self, db: sqlite3.Connection, sql: str, params: list, deadline: float) -> int:
+        return self._before(db, deadline, lambda: db.execute(sql, params).fetchone()[0])
 
     def negentropy_items(self, filter_: dict, max_scan: int) -> list[tuple[int, bytes]]:
         items = []

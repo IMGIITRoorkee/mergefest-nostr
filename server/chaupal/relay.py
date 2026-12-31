@@ -44,7 +44,7 @@ from . import communities, polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, check_expiration, is_text
-from .filters import check_filter, matches_any
+from .filters import MAX_SEARCH_FILTERS, check_filter, matches_any, prepare_filter
 from .metrics import Metrics
 from .nip77 import Sessions
 from .registrations import CapacityError
@@ -508,6 +508,10 @@ class Relay:
         if not filters:
             client.answer("CLOSED", query_id, "invalid: expected at least one filter")
             return
+        if sum(isinstance(f, dict) and "search" in f for f in filters) > MAX_SEARCH_FILTERS:
+            reason = f"error: at most {MAX_SEARCH_FILTERS} search filters in one COUNT"
+            client.answer("CLOSED", query_id, reason)
+            return
         for filter_ in filters:
             problem = check_filter(filter_)
             if problem:
@@ -538,6 +542,8 @@ class Relay:
                 if reason := check_filter(filter_):
                     problem = f"invalid: {reason}"
                     break
+            if not problem and sum("search" in f for f in filters) > MAX_SEARCH_FILTERS:
+                problem = f"error: at most {MAX_SEARCH_FILTERS} search filters in one REQ"
         if problem:
             # A REQ replaces any open subscription with the same id, so a refused one
             # ends the old one too. Otherwise it would keep sending events after the
@@ -564,6 +570,7 @@ class Relay:
         # Nothing may await between the snapshot and subscribing, or the reader could pass
         # rows this subscription should get.
         try:
+            filters = [prepare_filter(f) for f in filters]
             since, version, events = self.store.snapshot(filters, self.settings.max_limit)
             client.subscriptions[sub_id] = filters
             client.since[sub_id] = since
@@ -578,6 +585,11 @@ class Relay:
                     client.answer("EVENT", sub_id, event)
             await client.room.wait()
             client.finish_load(sub_id, self.metrics, started)
+        except TimeoutError:
+            # Only searches have a time limit, and it runs out before anything is sent.
+            client.subscriptions.pop(sub_id, None)
+            client.since.pop(sub_id, None)
+            client.answer("CLOSED", sub_id, "error: the search took too long, use rarer words")
         except Exception:
             log.exception("unexpected error handling REQ %s", sub_id)
             client.cancel_load(sub_id)

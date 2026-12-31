@@ -1,7 +1,10 @@
 import type { Event } from "nostr-tools";
+import { POLL_KIND } from "./polls";
 
 export const NOTICE_KIND = 30023;
 export const CALENDAR_KINDS = [31922, 31923] as const;
+/** Posts, polls, calendar events and long notices. */
+export const FEED_KINDS = [1, POLL_KIND, ...CALENDAR_KINDS, NOTICE_KIND];
 export type CalendarKind = (typeof CALENDAR_KINDS)[number];
 
 /** 9999-12-31T23:59:59Z — upper bound so RFC 5545 4-digit years and Date formatters never overflow. */

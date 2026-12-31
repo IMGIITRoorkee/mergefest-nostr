@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from chaupal import store as store_module
 from chaupal.events import public_key, sign_event
 
 
@@ -579,3 +580,143 @@ def test_failure_after_event_saved_still_answers_ok_true_once(
         assert receive(ws) == ["EOSE", "check"]
     assert store.has_event(event["id"])
     assert "wake failed" in caplog.text
+
+
+def test_nip50_search_finds_exact_near_hindi_and_rejects_fake(client, member_key, store):
+    maths = sign_event(
+        member_key,
+        1,
+        "The mid-sem schedule is unchanged. Please ignore the screenshot going "
+        "around that says it was postponed: it did not come from this office.",
+        created_at=1000,
+    )
+    quiz = sign_event(
+        member_key,
+        1,
+        "General quiz this Friday, 6 pm, LHC. Teams of two, no registration.",
+        created_at=1100,
+    )
+    hindi = sign_event(
+        member_key,
+        1,
+        "मिड-सेम परीक्षा स्थगित नहीं हुई है। कृपया अफवाहों पर ध्यान न दें।",
+        created_at=1200,
+    )
+    for event in (maths, quiz, hindi):
+        store.add_event(event)
+
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "exact", {"kinds": [1], "search": quiz["content"]})
+        assert receive(ws) == ["EVENT", "exact", quiz]
+        assert receive(ws) == ["EOSE", "exact"]
+
+        send(
+            ws,
+            "REQ",
+            "forward",
+            {"kinds": [1], "search": "Fwd:  General quiz this Saturday, 6 pm, LHC."},
+        )
+        assert receive(ws) == ["EVENT", "forward", quiz]
+        assert receive(ws) == ["EOSE", "forward"]
+
+        send(ws, "REQ", "short", {"kinds": [1], "search": "Friday is a holiday"})
+        assert receive(ws) == ["EOSE", "short"]
+        send(ws, "REQ", "hindi", {"kinds": [1], "search": "मिड-सेम परीक्षा सोमवार को रद्द"})
+        assert receive(ws) == ["EVENT", "hindi", hindi]
+        assert receive(ws) == ["EOSE", "hindi"]
+
+        for sub_id, query in (
+            ("fake", "All classes cancelled tomorrow due to heavy rain"),
+            ("empty", "the and of"),
+            ("punctuation", "???"),
+        ):
+            send(ws, "REQ", sub_id, {"kinds": [1], "search": query})
+            assert receive(ws) == ["EOSE", sub_id]
+
+
+def test_nip50_search_ranks_before_limit(client, member_key, store):
+    best = sign_event(
+        member_key, 1, "Maths mid-sem postponed to Monday according to the notice.", created_at=1000
+    )
+    partial = sign_event(
+        member_key,
+        1,
+        "The mid-sem schedule is unchanged and it was not postponed.",
+        created_at=5000,
+    )
+    store.add_event(best)
+    store.add_event(partial)
+
+    with client.websocket_connect("/") as ws:
+        send(
+            ws,
+            "REQ",
+            "top",
+            {"kinds": [1], "search": "Maths mid-sem postponed to Monday", "limit": 1},
+        )
+        assert receive(ws) == ["EVENT", "top", best]
+        assert receive(ws) == ["EOSE", "top"]
+
+
+def test_nip50_search_stems_query_terms_once(client, member_key, store):
+    post = sign_event(member_key, 1, "The decisiveness of the notice matters.", created_at=2000)
+    store.add_event(post)
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "stemmed", {"kinds": [1], "search": "decisiveness"})
+        assert receive(ws) == ["EVENT", "stemmed", post]
+        assert receive(ws) == ["EOSE", "stemmed"]
+
+
+def test_nip50_search_index_tracks_replacements_deletions_and_hidden_posts(
+    client, member_key, store
+):
+    old = sign_event(member_key, 30023, "old alpha notice", [["d", "n"]], created_at=100)
+    new = sign_event(member_key, 30023, "new beta notice", [["d", "n"]], created_at=200)
+    store.add_event(old)
+    store.add_event(new)
+    astro = sign_event(member_key, 1, "Astronomy session on the roof at 9 pm.", created_at=2000)
+    store.add_event(astro)
+
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "old", {"kinds": [30023], "search": "alpha"})
+        assert receive(ws) == ["EOSE", "old"]
+        send(ws, "REQ", "new", {"kinds": [30023], "search": "beta"})
+        assert receive(ws) == ["EVENT", "new", new]
+        assert receive(ws) == ["EOSE", "new"]
+
+        assert store.set_hidden(astro["id"], True)
+        send(ws, "REQ", "hidden", {"kinds": [1], "search": "astronomy roof"})
+        assert receive(ws) == ["EOSE", "hidden"]
+        assert store.set_hidden(astro["id"], False)
+        send(ws, "REQ", "visible", {"kinds": [1], "search": "astronomy roof"})
+        assert receive(ws) == ["EVENT", "visible", astro]
+        assert receive(ws) == ["EOSE", "visible"]
+
+        with store.db:
+            store.db.execute("DELETE FROM events WHERE id = ?", (astro["id"],))
+        send(ws, "REQ", "deleted", {"kinds": [1], "search": "astronomy roof"})
+        assert receive(ws) == ["EOSE", "deleted"]
+
+
+def test_a_slow_search_is_stopped_and_the_connection_still_works(
+    client, member_key, store, monkeypatch
+):
+    post = sign_event(member_key, 1, "quiz at 6")
+    store.add_event(post)
+    monkeypatch.setattr(store_module, "SEARCH_TIMEOUT_SECONDS", 0)
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "slow", {"search": "quiz"})
+        assert receive(ws)[:2] == ["CLOSED", "slow"]
+        send(ws, "REQ", "plain", {})
+        assert receive(ws) == ["EVENT", "plain", post]
+
+
+def test_one_req_can_hold_two_searches(client):
+    search = {"search": "quiz"}
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "two", search, search)
+        assert receive(ws) == ["EOSE", "two"]
+        send(ws, "REQ", "three", search, search, search)
+        assert receive(ws)[:2] == ["CLOSED", "three"]
+        send(ws, "COUNT", "count", search, search, search)
+        assert receive(ws)[:2] == ["CLOSED", "count"]

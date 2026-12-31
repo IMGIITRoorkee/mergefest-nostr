@@ -12,6 +12,7 @@ import { FollowingFeed } from "./components/FollowingFeed";
 import { Join } from "./components/Join";
 import { SharedPost } from "./components/SharedPost";
 import { VerifyNotice } from "./components/VerifyNotice";
+import { VerifyClaim } from "./components/VerifyClaim";
 import { PendingPosts } from "./components/PendingPosts";
 import { RelaySettings } from "./components/RelaySettings";
 import { YourKey } from "./components/YourKey";
@@ -401,7 +402,15 @@ export default function App() {
                                 </button>
                               </nav>
                               {view === "campus" && (
-                                <PendingPosts posts={pending} handles={handles} onRetry={retry} />
+                                <>
+                                  <VerifyClaim
+                                    relay={relay}
+                                    handles={handles}
+                                    roles={roles}
+                                    connected={status === "connected"}
+                                  />
+                                  <PendingPosts posts={pending} handles={handles} onRetry={retry} />
+                                </>
                               )}
                               {view === "clubs" ? (
                                 <Clubs
@@ -474,6 +483,14 @@ export default function App() {
                             Clubs
                           </button>
                         </nav>
+                        {view !== "clubs" && (
+                          <VerifyClaim
+                            relay={relay}
+                            handles={handles}
+                            roles={roles}
+                            connected={status === "connected"}
+                          />
+                        )}
                         {view === "clubs" ? (
                           <Clubs
                             relay={relay}
