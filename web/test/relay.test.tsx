@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { useRelay } from "../src/lib/relay";
+import { generateSecretKey, verifyEvent, type Relay } from "nostr-tools";
+import { authenticate, useRelay } from "../src/lib/relay";
 import { FakeRelay } from "./fakeRelay";
 
 vi.mock("nostr-tools", async (importOriginal) => ({
@@ -32,6 +33,47 @@ describe("useRelay", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("connects immediately without a challenge", async () => {
+    const key = generateSecretKey();
+    const { result } = renderHook(() => useRelay("ws://relay.test", key));
+    await succeed();
+    expect(result.current.status).toBe("connected");
+  });
+
+  it("corrects a fast clock and requests the feed again only after AUTH", async () => {
+    const server = Date.UTC(2026, 0, 1);
+    vi.setSystemTime(server + 720000);
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(null, { headers: { Date: new Date(server).toUTCString() } }),
+    );
+    let accept!: (message: string) => void;
+    const fire = vi.fn();
+    const relay = Object.assign(new FakeRelay(), {
+      openSubs: new Map([["feed", { fire }]]),
+      auth: () =>
+        new Promise<string>((resolve) => {
+          accept = resolve;
+        }),
+    }) as unknown as Relay;
+    authenticate(relay, generateSecretKey());
+    const event = await relay.onauth!({
+      kind: 22242,
+      created_at: 123,
+      content: "",
+      tags: [
+        ["challenge", "test"],
+        ["relay", relay.url],
+      ],
+    });
+    expect(verifyEvent(event)).toBe(true);
+    expect(event.created_at).toBe(server / 1000);
+    expect(fire).not.toHaveBeenCalled();
+    accept("");
+    await Promise.resolve();
+    expect(fire).toHaveBeenCalledOnce();
   });
 
   it("goes from connecting to connected, disconnected and back", async () => {

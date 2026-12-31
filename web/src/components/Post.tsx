@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
+import { isMembersOnly } from "../lib/relay";
 import { NOTICE_KIND } from "../lib/events";
 import { LongNotice, type NoticeEditor } from "./LongNotice";
 import { publishedAt } from "../lib/notices";
@@ -168,6 +169,7 @@ export function Post({
             <span className="post-handle">{shortKey(event.pubkey)}</span>
           )}
           <RoleBadge pubkey={event.pubkey} />
+          {isMembersOnly(event) && <small className="muted">Members only</small>}
           {link ? (
             <a className="post-permalink" data-post-route href={link}>
               <RelativeTime createdAt={original} />
