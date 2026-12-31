@@ -250,6 +250,7 @@ describe("Mentions feed", () => {
     expect(sub.filters).toEqual([
       { kinds: [1], limit: 200, "#p": [club] },
       { kinds: [0], limit: 0 },
+      { kinds: [5], limit: 0 },
     ]);
     act(() => sub.oneose());
     expect(screen.getByText("No mentions yet.")).toBeInTheDocument();
