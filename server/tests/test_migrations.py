@@ -213,12 +213,20 @@ def test_already_deployed_tables_keep_their_rows(tmp_path):
                 event_id TEXT NOT NULL, pubkey TEXT NOT NULL, PRIMARY KEY (event_id, pubkey)
             );
             INSERT INTO deletions VALUES ('post', 'author');
+            CREATE TABLE deleted_slots (
+                pubkey TEXT NOT NULL, kind INTEGER NOT NULL,
+                replacement_key TEXT NOT NULL, until INTEGER NOT NULL,
+                PRIMARY KEY (pubkey, kind, replacement_key)
+            );
+            INSERT INTO deleted_slots VALUES ('author', 30023, 'notice', 123);
         """)
     migrations.migrate(str(path))
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT event_id FROM dismissed_reports").fetchall() == [("event",)]
         assert db.execute("SELECT * FROM deletions").fetchall() == [("post", "author")]
-        assert db.execute("SELECT * FROM deleted_slots").fetchall() == []
+        assert db.execute("SELECT * FROM deleted_slots").fetchall() == [
+            ("author", 30023, "notice", 123)
+        ]
         assert db.execute("SELECT value FROM relay_state WHERE key='visibility'").fetchone() == (
             "fixture",
         )

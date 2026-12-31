@@ -16,6 +16,7 @@ from contextlib import closing, nullcontext
 from pathlib import Path
 
 from . import migrations, registrations
+from .communities import APPROVAL_KIND, COMMUNITY_POST_KIND
 from .event_index import REPORT_KIND, expires_at, insert_tags, replacement_key
 from .events import HEX_64, is_int, is_text
 from .handles import lookalike
@@ -23,7 +24,8 @@ from .polls import POLL, VOTE, Poll
 from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
-ID_MODERATED_KINDS = (1, POLL)
+ID_MODERATED_KINDS = (1, POLL, COMMUNITY_POST_KIND)
+DELETION_KIND = 5
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 # Profiles, long notices and calendar events can be replaced by a newer version, so a hide
 # covers the author's slot for them, not one event id.
@@ -31,6 +33,10 @@ SLOT_KINDS = (0, 30023, 31922, 31923)
 _HIDDEN_SLOT = (
     "EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
     " AND h.kind = events.kind AND h.key = events.replacement_key)"
+)
+_HIDDEN_APPROVAL = (
+    "events.kind = ? AND EXISTS (SELECT 1 FROM event_tags t"
+    " JOIN hidden_posts h ON h.id = t.value WHERE t.event_id = events.id AND t.letter = 'e')"
 )
 
 ROLES = ("student", "club", "bhawan", "department")
@@ -149,6 +155,10 @@ class Store:
             if 20000 <= event["kind"] < 30000:
                 self._add_to_feed(event=event)
                 return True
+            # Its author deleted it (NIP-09). A deletion request itself can't be deleted.
+            if self.is_deleted(event):
+                self._delete_slot(event, event["created_at"])
+                return False
             key = replacement_key(event)
             registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
@@ -171,6 +181,8 @@ class Store:
             )
             if not cursor.rowcount:
                 return False
+            if event["kind"] == DELETION_KIND:
+                self._apply_deletion(event)
             if key is not None:
                 # ON UPDATE moved the previous version's tags to the new ID.
                 self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
@@ -178,6 +190,62 @@ class Store:
                 insert_tags(self.db, event)
                 self._add_to_feed(event=event)
         return True
+
+    def is_deleted(self, event: dict) -> bool:
+        if event["kind"] == DELETION_KIND:
+            return False
+        if self.db.execute(
+            "SELECT 1 FROM deletions WHERE event_id = ? AND pubkey = ?",
+            (event["id"], event["pubkey"]),
+        ).fetchone():
+            return True
+        key = replacement_key(event)
+        return (
+            key is not None
+            and self.db.execute(
+                "SELECT 1 FROM deleted_slots WHERE pubkey = ? AND kind = ?"
+                " AND replacement_key = ? AND until >= ?",
+                (event["pubkey"], event["kind"], key, event["created_at"]),
+            ).fetchone()
+            is not None
+        )
+
+    def _delete_slot(self, event: dict, until: int) -> None:
+        key = replacement_key(event)
+        if key is None:
+            return
+        self.db.execute(
+            "INSERT INTO deleted_slots (pubkey, kind, replacement_key, until) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (pubkey, kind, replacement_key)"
+            " DO UPDATE SET until = max(deleted_slots.until, excluded.until)",
+            (event["pubkey"], event["kind"], key, until),
+        )
+        self.db.execute(
+            "DELETE FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?"
+            " AND created_at <= ?",
+            (event["pubkey"], event["kind"], key, until),
+        )
+
+    def _apply_deletion(self, request: dict) -> None:
+        for tag in request["tags"]:
+            if len(tag) < 2 or tag[0] != "e":
+                continue
+            self.db.execute(
+                "INSERT OR IGNORE INTO deletions (event_id, pubkey) VALUES (?, ?)",
+                (tag[1], request["pubkey"]),
+            )
+            row = self.db.execute(
+                "SELECT raw FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
+                (tag[1], request["pubkey"], DELETION_KIND),
+            ).fetchone()
+            if row:
+                target = json.loads(row["raw"])
+                self._delete_slot(target, max(target["created_at"], request["created_at"]))
+            # Deleting a deletion request has no effect (NIP-09).
+            self.db.execute(
+                "DELETE FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
+                (tag[1], request["pubkey"], DELETION_KIND),
+            )
 
     # -------------------------------------------------------------------- feed
 
@@ -264,6 +332,22 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
+    def event_by_id(self, event_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT raw FROM events WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)",
+            (event_id, self.now()),
+        ).fetchone()
+        return json.loads(row["raw"]) if row else None
+
+    def addressable_event(self, kind: int, pubkey: str, d: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT raw FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ? "
+            "AND (expires_at IS NULL OR expires_at > ?) "
+            "ORDER BY created_at DESC, id ASC LIMIT 1",
+            (pubkey, kind, d, self.now()),
+        ).fetchone()
+        return json.loads(row["raw"]) if row else None
+
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters, newest first."""
         found: dict[str, dict] = {}
@@ -293,10 +377,12 @@ class Store:
             # Hidden replaceable events, by slot. Every query path uses this clause,
             # including the one that starts from the tag index.
             f"NOT {_HIDDEN_SLOT}",
+            # Approvals (4550) carry the post in content, so suppress them if the post is hidden.
+            f"NOT ({_HIDDEN_APPROVAL})",
         ]
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
-        params = [REPORT_KIND, self.now()]
+        params = [REPORT_KIND, APPROVAL_KIND, self.now()]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
@@ -586,6 +672,11 @@ class Store:
             return self.is_hidden(event["id"])
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], replacement_key(event))
+        if event["kind"] == APPROVAL_KIND:
+            for tag in event["tags"]:
+                if len(tag) >= 2 and tag[0] == "e" and self.is_hidden(tag[1]):
+                    return True
+            return False
         return False
 
     def _slot_hidden(self, pubkey: str, kind: int, key: str) -> bool:

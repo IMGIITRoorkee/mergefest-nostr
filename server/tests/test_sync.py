@@ -353,7 +353,6 @@ def test_replacements_converge_and_kind_five_is_transferred(
     assert store.query([{}], 10) == backup.query([{}], 10) == [request, winner]
 
 
-@pytest.mark.skipif(not hasattr(Store, "is_deleted"), reason="Requires the deletion records in #5")
 def test_deleted_post_does_not_come_back(primary, backup, settings, store, member_key, peer):
     post = sign_event(member_key, 1, "gone")
     backup.add_event(post)
