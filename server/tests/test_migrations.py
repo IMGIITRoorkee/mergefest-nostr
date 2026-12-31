@@ -81,7 +81,7 @@ def test_version_gate_before_writes_or_sync(tmp_path, newer):
     before = path.read_bytes()
     with pytest.raises(SystemExit, match=remedy):
         create_app(Settings(db_path=str(path)))
-    commands = [("members", "list"), ("sync", "ws://127.0.0.1:1"), ("seed", "--reset")]
+    commands = [("members", "list"), ("sync", "ws://127.0.0.1:1"), ("seed",)]
     if newer:
         commands.append(("migrations",))
     for args in commands:
@@ -103,6 +103,39 @@ def test_version_gate_before_writes_or_sync(tmp_path, newer):
         with closing(Store(str(copy))) as store:
             assert store.member_by_handle("example")
     assert path.read_bytes() == before
+
+
+def test_migration_rejects_empty_path():
+    result = command("", "migrations")
+    assert result.returncode == 1
+    assert "CHAUPAL_DB" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not result.stdout
+
+
+def test_migration_reports_restored_path_even_when_already_current(tmp_path):
+    path = tmp_path / "restored copy.db"
+    restore(path, 4)
+    for message in ("Migrated database", "Nothing to do"):
+        result = command(path, "migrations")
+        assert result.returncode == 0, result.stderr
+        assert str(path) in result.stdout and message in result.stdout
+        with closing(sqlite3.connect(path)) as db:
+            assert migrations.version(db) == migrations.VERSION
+
+
+@pytest.mark.parametrize("number", [4, 999])
+def test_seed_reset_replaces_incompatible_database(tmp_path, number):
+    path = tmp_path / "sample.db"
+    restore(path, 4)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(f"PRAGMA user_version = {number}")
+    result = command(path, "seed", "--reset")
+    assert result.returncode == 0, result.stderr
+    with closing(Store(str(path))) as store:
+        assert migrations.version(store.db) == migrations.VERSION
+        assert not store.member_by_handle("example")
+        assert store.member_by_handle("quizclub")
 
 
 def test_missing_database_requires_setup(tmp_path):

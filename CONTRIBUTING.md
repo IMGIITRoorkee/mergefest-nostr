@@ -35,7 +35,8 @@ If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope 
 In Command Prompt, use `.venv\Scripts\activate.bat`.
 
 `python -m chaupal.seed` fills `chaupal.db` with made-up clubs, students and posts, and prints each one's secret key, so you can post as them from the web app's "I have a key" box.
-Run `python -m chaupal.seed --reset` to start again from scratch on the current version.
+To start over, stop the local relay and check `CHAUPAL_DB` first.
+`python -m chaupal.seed --reset` deletes the selected database even if its schema is older or newer.
 To start without sample data, run `python -m chaupal.migrations` first.
 For an existing database, follow the [upgrade steps](server/README.md#upgrade-the-relay).
 
@@ -166,7 +167,17 @@ CHAUPAL_DB=relay-c.db python -m chaupal.migrations
 CHAUPAL_DB=relay-c.db CHAUPAL_NAME="Relay C" uvicorn chaupal.app:create_app --factory --port 8002
 ```
 
-In PowerShell, set the variables first: `$env:CHAUPAL_DB="relay-b.db"; $env:CHAUPAL_NAME="Relay B"`, then run the `uvicorn` command.
+In PowerShell, start relay B with these commands. For relay C, repeat in another
+terminal with `relay-c.db`, `Relay C` and port `8002`.
+
+```powershell
+$env:CHAUPAL_DB = "relay-b.db"
+$env:CHAUPAL_NAME = "Relay B"
+python -m chaupal.migrations
+if ($LASTEXITCODE -eq 0) {
+    uvicorn chaupal.app:create_app --factory --port 8001
+}
+```
 
 Each copy only takes posts from its own members.
 To post there as a seeded account, add its key on that copy too, for example `CHAUPAL_DB=relay-b.db python -m chaupal.members add meera --role student --pubkey <npub>`.

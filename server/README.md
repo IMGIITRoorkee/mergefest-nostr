@@ -97,8 +97,9 @@ Retry with a fresh filename.
    counts differ, keep the relay stopped. Move the attempted restore and its sidecars
    aside, then return the original database and its own sidecars from the rollback
    directory. Leave `restore-check.db` there.
-4. Run `CHAUPAL_DB="$db" python -m chaupal.migrations` on the restored copy with
-   the release you plan to start. This upgrades an older snapshot and leaves
+4. Run `CHAUPAL_DB=/srv/chaupal/chaupal.db python -m chaupal.migrations` with
+   the release you plan to start. Check that the printed path matches the restored
+   copy from step 2. This upgrades an older snapshot and leaves
    the saved backup untouched. If the version is newer, install matching code
    or restore an older snapshot. Keep workers stopped on failure.
 5. On success, restart the relay with its original `CHAUPAL_DB` and worker settings.

@@ -13,7 +13,6 @@ import os
 import secrets
 import sqlite3
 import time
-from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 
 from . import migrations
@@ -170,15 +169,12 @@ def main() -> None:
     settings = Settings.from_env()
     path = settings.db_path
     try:
-        if os.path.exists(path) and os.path.getsize(path):
-            with closing(sqlite3.connect(path)) as db:
-                migrations.check_version(migrations.version(db))
-            if args.reset:
-                os.remove(path)
+        if args.reset and os.path.exists(path):
+            os.remove(path)
         if not os.path.exists(path) or not os.path.getsize(path):
             migrations.migrate(path)
         store = Store(path)
-    except (migrations.SchemaError, sqlite3.Error) as error:
+    except (migrations.SchemaError, sqlite3.Error, OSError) as error:
         raise SystemExit(str(error)) from None
     if store.members():
         raise SystemExit(

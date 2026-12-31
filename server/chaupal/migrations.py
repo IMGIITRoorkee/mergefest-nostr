@@ -285,6 +285,9 @@ def upgrade(db: sqlite3.Connection) -> int:
 
 
 def migrate(path: str) -> int:
+    # SQLite treats an empty filename as a temporary database.
+    if not path:
+        raise SchemaError("CHAUPAL_DB is empty. Set it to the relay database path.")
     with closing(sqlite3.connect(path, timeout=60)) as db:
         return upgrade(db)
 
@@ -294,12 +297,12 @@ def main() -> int:
     try:
         previous = migrate(path)
     except (sqlite3.Error, ValueError) as error:
-        print(f"Migration failed for {path}: {error}", file=sys.stderr)
+        print(f"Migration failed for {path!r}: {error}", file=sys.stderr)
         return 1
     if previous == VERSION:
-        print(f"Database already at version {VERSION}. Nothing to do.")
+        print(f"{path}: Database already at version {VERSION}. Nothing to do.")
     else:
-        print(f"Migrated database from version {previous} to {VERSION}.")
+        print(f"{path}: Migrated database from version {previous} to {VERSION}.")
     return 0
 
 
