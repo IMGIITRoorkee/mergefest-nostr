@@ -381,7 +381,7 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
             ["option", "a", "A"],
             ["option", "b", "B"],
             ["endsAt", str(now + 3600)],
-            ["expiration", str(now - 30)],
+            ["expiration", str(now - 31 * 86400)],
         ],
         created_at=now - 300,
     )
@@ -426,7 +426,6 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
                 if i == 1:
                     first_posts.wait()
                     assert resume.wait(10)
-                time.sleep(0.01)
                 t0 = time.monotonic()
                 ok = publish(ws, event)
                 dt = time.monotonic() - t0
@@ -452,6 +451,21 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
         time.sleep(0.02)
     after = remaining()
     resume.set()
+    # Observe a committed batch while there are still posts to send.
+    resumed_count = None
+    overlap = False
+    while any(thread.is_alive() for thread in threads):
+        with lock:
+            acknowledged = len(new_ids)
+        if acknowledged > len(threads):
+            current = remaining()
+            if resumed_count is None:
+                resumed_count = current
+            elif current < resumed_count:
+                with lock:
+                    overlap = len(new_ids) < 200
+                break
+        time.sleep(0.005)
     for thread in threads:
         thread.join()
 
@@ -459,6 +473,7 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
     assert len(new_ids) == 200
     assert max(latencies) < 0.5
     assert 0 < after < before
+    assert overlap
     observer.close()
 
     # Wait for background housekeeping to finish clearing expired events and dependents.

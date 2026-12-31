@@ -75,25 +75,28 @@ from growing indefinitely.
 ### What is deleted and what is kept
 
 - **Deleted:**
-  - Expired events (`expires_at <= now`), along with their `event_tags` (via
+  - Events expired for more than 30 days, except hidden slots, along with their `event_tags` (via
     `ON DELETE CASCADE`)
   - Moderation metadata for expired post IDs (`hidden_posts` and `hide_reasons`)
   - Likes (`kind 7`) whose last `e` tag (NIP-25) targets an expired event, because
     the target can no longer be fetched or displayed
   - Poll votes (`kind 1018`) targeting an expired poll, because the poll and its
     results are no longer available
-  - Reports and dismissal records when their target is removed. A report keeps
-    its target available to admins for 30 days after expiry. An address with
-    a report and a hide stays available until unhidden so later edits still
-    have a moderation control. Public queries still enforce expiry immediately.
+  - Reports and dismissals when the target is removed. Public queries enforce
+    expiry immediately, but moderators can review late reports for 30 days.
+    Hidden addresses stay until unhidden, including across edits.
+  - Club approvals (kind 4550) in the same transaction as the post, because
+    their content includes a copy of it.
   - Workshop registrations and pending signup tickets for expired `kind 31923`
     events. If a club extends the workshop after cleanup, attendees must sign
     up again. Extending it before cleanup preserves their seats.
 - **Kept:**
-  - Each relay keeps expired IDs and the last expired timestamp and ID per
-    replaceable slot. These small records grow over time. They prevent late writes
-    and backup uploads from restoring dependent rows or older versions, while
-    allowing newer edits (lowest ID wins a timestamp tie).
+  - Each relay keeps swept IDs for another 30 days to reject late dependent
+    writes. After that, an old dependent event can arrive again. The expired
+    original still fails its own expiration check.
+  - Per replaceable slot, expiry retains the winning timestamp and ID indefinitely.
+    A lower ID can win a tie. Author deletion blocks the entire timestamp,
+    so its inclusive cutoff is stored separately.
   - Non-expired events and events without an `expiration` tag
   - Replies (`kind 1` with an `e` tag referencing an expired post), because replies
     are standalone posts that remain readable and may still hold their own context
@@ -105,12 +108,19 @@ from growing indefinitely.
 
 One conditional update of the last start time lets one worker begin per
 interval (CHAUPAL_HOUSEKEEPING_INTERVAL, default 300 seconds). It scans
-reports once outside the write transaction. A new report stops the sweep
-before the next deletion. A later run can safely repeat unfinished work.
-Each batch deletes up to CHAUPAL_HOUSEKEEPING_BATCH_SIZE events (default
-100), then releases the write lock for at least 150 ms between batches.
+reports once outside the write transaction. Each batch selects up to
+CHAUPAL_HOUSEKEEPING_BATCH_SIZE expired events (default 100). Dependent
+likes, votes and reports can take additional batches. Approvals always
+go with their target. The worker waits 150 ms between batches.
 
 SQLite reuses freed pages for later writes. The relay does not run VACUUM
-or force checkpoints. The file can stay the same size. Keep expired IDs
-while peers or clients can replay dependent events. There is no time limit
-on such replays, so the ID table grows with cumulative expirations.
+or force checkpoints. The file can stay the same size.
+
+## Club pages (NIP-72)
+
+Clubs, bhawans, and departments can publish a NIP-72 community definition (`kind 34550`) listing their moderators (`["p", "<pubkey>", "", "moderator"]`). Any member can submit posts (`kind 1111`) referencing the community, and listed moderators approve them with `kind 4550`.
+
+- On live client writes, the relay enforces role checks for `kind 34550` and verifies that `kind 4550` approvals come from a currently listed moderator and reference a `kind 1111` post belonging to the same club.
+- Out-of-order backup uploads skip stateful cross-event lookups, and the web app always re-checks approvals against the club's latest `kind 34550`.
+- Hiding a `kind 1111` post (`ID_MODERATED_KINDS`) also suppresses any `kind 4550` approvals referencing it in both queries and live broadcasts.
+- Because Chaupal allows public reads without NIP-42 client auth, the web app filters pending posts on read; third-party Nostr clients querying the relay directly can still see unapproved `kind 1111` events.

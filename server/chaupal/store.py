@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import registrations
+from .communities import APPROVAL_KIND, COMMUNITY_POST_KIND
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import is_tag_letter
 from .handles import lookalike
@@ -24,7 +25,9 @@ from .polls import POLL, VOTE, Poll, referenced_poll
 from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
-ID_MODERATED_KINDS = (1, POLL)
+ID_MODERATED_KINDS = (1, POLL, COMMUNITY_POST_KIND)
+DELETION_KIND = 5
+RETENTION = 30 * 86400
 REACTION_KIND = 7
 REPORT_KIND = 1984
 WORKSHOP_KIND = 31923
@@ -36,6 +39,10 @@ SLOT_KINDS = (0, 30023, 31922, 31923)
 _HIDDEN_SLOT = (
     "EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
     " AND h.kind = events.kind AND h.key = events.replacement_key)"
+)
+_HIDDEN_APPROVAL = (
+    "events.kind = ? AND EXISTS (SELECT 1 FROM event_tags t"
+    " JOIN hidden_posts h ON h.id = t.value WHERE t.event_id = events.id AND t.letter = 'e')"
 )
 
 ROLES = ("student", "club", "bhawan", "department")
@@ -54,7 +61,9 @@ CREATE INDEX IF NOT EXISTS events_created_at ON events (created_at);
 CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
 
-CREATE TABLE IF NOT EXISTS expired_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS expired_ids (
+    id TEXT PRIMARY KEY, swept_at INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS expired_slots (
     kind INTEGER, pubkey TEXT, replacement_key TEXT, created_at INTEGER, id TEXT,
     PRIMARY KEY (kind, pubkey, replacement_key)
@@ -70,6 +79,20 @@ CREATE TABLE IF NOT EXISTS hidden_slots (
     kind INTEGER NOT NULL,
     key TEXT NOT NULL,
     PRIMARY KEY (pubkey, kind, key)
+);
+
+CREATE TABLE IF NOT EXISTS deletions (
+    event_id TEXT NOT NULL,
+    pubkey TEXT NOT NULL,
+    PRIMARY KEY (event_id, pubkey)
+);
+
+CREATE TABLE IF NOT EXISTS deleted_slots (
+    pubkey TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    replacement_key TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (pubkey, kind, replacement_key)
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -141,12 +164,6 @@ CREATE TABLE IF NOT EXISTS banned_keys (
 );
 
 INSERT OR IGNORE INTO relay_state VALUES ('housekeeping', '-1');
-INSERT OR IGNORE INTO relay_state VALUES ('reports', '0');
-CREATE TRIGGER IF NOT EXISTS report_added AFTER INSERT ON events WHEN NEW.kind = 1984
-BEGIN
-    UPDATE relay_state SET value = value + 1 WHERE key = 'reports';
-END;
-
 -- Dismissed report targets: keeps the reporter pubkeys present at dismissal so a new report
 -- from a different user brings the item back to pending review without losing history.
 CREATE TABLE IF NOT EXISTS dismissed_reports (
@@ -222,6 +239,7 @@ class HousekeepingStats:
     expired_events: int = 0
     likes: int = 0
     votes: int = 0
+    approvals: int = 0
     reports: int = 0
     hidden_posts: int = 0
     hide_reasons: int = 0
@@ -230,12 +248,13 @@ class HousekeepingStats:
 
     @property
     def total_events(self) -> int:
-        return self.expired_events + self.likes + self.votes + self.reports
+        return self.expired_events + self.likes + self.votes + self.reports + self.approvals
 
     def add(self, other: "HousekeepingStats") -> None:
         self.expired_events += other.expired_events
         self.likes += other.likes
         self.votes += other.votes
+        self.approvals += other.approvals
         self.reports += other.reports
         self.hidden_posts += other.hidden_posts
         self.hide_reasons += other.hide_reasons
@@ -298,6 +317,19 @@ class Store:
             self._use_wal()
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                # Upgrade databases from the earlier housekeeping build.
+                if not any(
+                    r[1] == "swept_at" for r in self.db.execute("PRAGMA table_info(expired_ids)")
+                ):
+                    self.db.execute("ALTER TABLE expired_ids ADD COLUMN swept_at INTEGER")
+                    self.db.execute("UPDATE expired_ids SET swept_at=?", (self.now(),))
+                self.db.execute(
+                    "CREATE INDEX IF NOT EXISTS expired_by_time ON expired_ids(swept_at)"
+                )
+                self.db.execute("DROP TRIGGER IF EXISTS report_added")
+                self.db.execute("DELETE FROM relay_state WHERE key='reports'")
             registrations.initialize(self.db)
             self._index_replacements()
             self._index_tags()
@@ -433,8 +465,7 @@ class Store:
             ).rowcount:
                 return None
 
-        # Read once without a write transaction. A new report invalidates this snapshot.
-        version = conn.execute("SELECT value FROM relay_state WHERE key='reports'").fetchone()[0]
+        # Resolve report addresses once outside the write transaction.
         reports = {}
         for row in conn.execute("SELECT id, raw FROM events WHERE kind=?", (REPORT_KIND,)):
             tags = [t for t in json.loads(row["raw"])["tags"] if len(t) >= 2]
@@ -450,42 +481,25 @@ class Store:
             if target:
                 reports.setdefault(target, []).append(row["id"])
 
-        candidates = []
-        retained = set()
-        for row in conn.execute(
-            f"SELECT id, expires_at, {_HIDDEN_SLOT} AS hidden FROM events "
-            "WHERE expires_at<=? ORDER BY expires_at",
-            (now,),
-        ):
-            target = row["id"]
-            if target in reports and (row["hidden"] or row["expires_at"] > now - 30 * 86400):
-                retained.update(reports[target])
-            else:
-                candidates.append(target)
-        return version, reports, [i for i in candidates if i not in retained]
+        return now - RETENTION, reports
 
     def housekeep_batch(self, conn, plan, batch_size):
-        version, reports, candidates = plan
+        cutoff, reports = plan
         stats = HousekeepingStats()
-        if not candidates:
-            return stats, False
-        ids = candidates[-batch_size:]
-        params = ",".join("?" for _ in ids)
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            if (
-                conn.execute("SELECT value FROM relay_state WHERE key='reports'").fetchone()[0]
-                != version
-            ):
-                return stats, False
+            pruned = conn.execute(
+                "DELETE FROM expired_ids WHERE id IN (SELECT id FROM expired_ids "
+                "WHERE swept_at <= ? LIMIT ?)",
+                (cutoff, batch_size),
+            ).rowcount
             expired_rows = conn.execute(
                 f"SELECT id, kind, pubkey, replacement_key, created_at FROM events "
-                f"WHERE id IN ({params}) AND expires_at<=?",
-                (*ids, self.now()),
+                f"WHERE expires_at < ? AND NOT {_HIDDEN_SLOT} ORDER BY expires_at LIMIT ?",
+                (cutoff, batch_size),
             ).fetchall()
             if not expired_rows:
-                del candidates[-batch_size:]
-                return stats, bool(candidates)
+                return stats, pruned == batch_size
 
             expired_ids = [row["id"] for row in expired_rows]
             expired_id_set = set(expired_ids)
@@ -556,8 +570,20 @@ class Store:
                         del reports[target][-n:]
                     return stats, True
 
+            # Approvals embed the full post. Remove them before releasing the hide.
+            stats.approvals = conn.execute(
+                f"DELETE FROM events WHERE id IN (SELECT event_id FROM event_tags "
+                f"WHERE letter='e' AND value IN ({placeholders})) AND kind=?",
+                (*expired_ids, APPROVAL_KIND),
+            ).rowcount
+            keys = [
+                f"slot:{row['kind']}:{row['pubkey']}:{row['replacement_key']}"
+                if row["kind"] in SLOT_KINDS
+                else f"post:{row['id']}"
+                for row in expired_rows
+            ]
             conn.execute(
-                f"DELETE FROM dismissed_reports WHERE event_id IN ({placeholders})", expired_ids
+                f"DELETE FROM dismissed_reports WHERE target_key IN ({placeholders})", keys
             )
             stats.hidden_posts = conn.execute(
                 f"DELETE FROM hidden_posts WHERE id IN ({placeholders})", expired_ids
@@ -578,7 +604,8 @@ class Store:
 
             # Remember targets and replacement order atomically with the deletion.
             conn.executemany(
-                "INSERT OR IGNORE INTO expired_ids VALUES (?)", [(i,) for i in expired_ids]
+                "INSERT OR IGNORE INTO expired_ids VALUES (?, ?)",
+                [(i, self.now()) for i in expired_ids],
             )
             conn.executemany(
                 "INSERT OR REPLACE INTO expired_slots VALUES "
@@ -588,8 +615,7 @@ class Store:
             stats.expired_events = conn.execute(
                 f"DELETE FROM events WHERE id IN ({placeholders})", expired_ids
             ).rowcount
-        del candidates[-batch_size:]
-        return stats, bool(candidates)
+        return stats, len(expired_rows) == batch_size or pruned == batch_size
 
     def close(self) -> None:
         self.db.close()
@@ -625,9 +651,17 @@ class Store:
             if 20000 <= event["kind"] < 30000:
                 self._add_to_feed(event=event)
                 return True
+            # Its author deleted it (NIP-09). A deletion request itself can't be deleted.
+            if self.is_deleted(event):
+                self._delete_slot(event, event["created_at"])
+                return False
             key = _replacement_key(event)
             # Both peer imports and local writes pass through this transaction.
             kind = event["kind"]
+            if kind == APPROVAL_KIND and any(
+                len(t) >= 2 and t[0] == "e" and _was_expired(self.db, t[1]) for t in event["tags"]
+            ):
+                return False
             if kind == REACTION_KIND and _was_expired(self.db, _reaction_target_id(event)):
                 return False
             if kind == VOTE and _was_expired(self.db, referenced_poll(event)):
@@ -669,6 +703,8 @@ class Store:
             )
             if not cursor.rowcount:
                 return False
+            if event["kind"] == DELETION_KIND:
+                self._apply_deletion(event)
             if key is not None:
                 # ON UPDATE moved the previous version's tags to the new ID.
                 self.db.execute("DELETE FROM event_tags WHERE event_id = ?", (event["id"],))
@@ -676,6 +712,62 @@ class Store:
                 self._insert_tags(event)
                 self._add_to_feed(event=event)
         return True
+
+    def is_deleted(self, event: dict) -> bool:
+        if event["kind"] == DELETION_KIND:
+            return False
+        if self.db.execute(
+            "SELECT 1 FROM deletions WHERE event_id = ? AND pubkey = ?",
+            (event["id"], event["pubkey"]),
+        ).fetchone():
+            return True
+        key = _replacement_key(event)
+        return (
+            key is not None
+            and self.db.execute(
+                "SELECT 1 FROM deleted_slots WHERE pubkey = ? AND kind = ?"
+                " AND replacement_key = ? AND until >= ?",
+                (event["pubkey"], event["kind"], key, event["created_at"]),
+            ).fetchone()
+            is not None
+        )
+
+    def _delete_slot(self, event: dict, until: int) -> None:
+        key = _replacement_key(event)
+        if key is None:
+            return
+        self.db.execute(
+            "INSERT INTO deleted_slots (pubkey, kind, replacement_key, until) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (pubkey, kind, replacement_key)"
+            " DO UPDATE SET until = max(deleted_slots.until, excluded.until)",
+            (event["pubkey"], event["kind"], key, until),
+        )
+        self.db.execute(
+            "DELETE FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?"
+            " AND created_at <= ?",
+            (event["pubkey"], event["kind"], key, until),
+        )
+
+    def _apply_deletion(self, request: dict) -> None:
+        for tag in request["tags"]:
+            if len(tag) < 2 or tag[0] != "e":
+                continue
+            self.db.execute(
+                "INSERT OR IGNORE INTO deletions (event_id, pubkey) VALUES (?, ?)",
+                (tag[1], request["pubkey"]),
+            )
+            row = self.db.execute(
+                "SELECT raw FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
+                (tag[1], request["pubkey"], DELETION_KIND),
+            ).fetchone()
+            if row:
+                target = json.loads(row["raw"])
+                self._delete_slot(target, max(target["created_at"], request["created_at"]))
+            # Deleting a deletion request has no effect (NIP-09).
+            self.db.execute(
+                "DELETE FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
+                (tag[1], request["pubkey"], DELETION_KIND),
+            )
 
     # -------------------------------------------------------------------- feed
 
@@ -762,6 +854,22 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
+    def event_by_id(self, event_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT raw FROM events WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)",
+            (event_id, self.now()),
+        ).fetchone()
+        return json.loads(row["raw"]) if row else None
+
+    def addressable_event(self, kind: int, pubkey: str, d: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT raw FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ? "
+            "AND (expires_at IS NULL OR expires_at > ?) "
+            "ORDER BY created_at DESC, id ASC LIMIT 1",
+            (pubkey, kind, d, self.now()),
+        ).fetchone()
+        return json.loads(row["raw"]) if row else None
+
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters, newest first."""
         found: dict[str, dict] = {}
@@ -791,10 +899,12 @@ class Store:
             # Hidden replaceable events, by slot. Every query path uses this clause,
             # including the one that starts from the tag index.
             f"NOT {_HIDDEN_SLOT}",
+            # Approvals (4550) carry the post in content, so suppress them if the post is hidden.
+            f"NOT ({_HIDDEN_APPROVAL})",
         ]
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
-        params = [REPORT_KIND, self.now()]
+        params = [REPORT_KIND, APPROVAL_KIND, self.now()]
         for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
             if field in filter_:
                 if not filter_[field]:
@@ -1084,6 +1194,11 @@ class Store:
             return self.is_hidden(event["id"])
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
+        if event["kind"] == APPROVAL_KIND:
+            for tag in event["tags"]:
+                if len(tag) >= 2 and tag[0] == "e" and self.is_hidden(tag[1]):
+                    return True
+            return False
         return False
 
     def _slot_hidden(self, pubkey: str, kind: int, key: str) -> bool:

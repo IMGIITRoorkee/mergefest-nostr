@@ -1,6 +1,7 @@
 """Tests for expired-event housekeeping, moderation, and coordination."""
 
 import asyncio
+import json
 import sqlite3
 import time
 
@@ -57,6 +58,7 @@ def test_deletes_expired_events_and_tags_only(store, clock, new_key):
     for ev in (exact, past, future, permanent):
         store.add_event(ev)
 
+    clock.advance(30 * 86400 + 1)
     stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 2
@@ -86,6 +88,7 @@ def test_hidden_posts_and_reasons_deleted_but_hidden_slots_kept(store, clock, ne
     assert store.set_hidden(live_post["id"], True, "bad live post")
     assert store.set_hidden(exp_notice["id"], True)
 
+    clock.advance(30 * 86400 + 1)
     stats = sweep(store)
     assert stats is not None
     assert stats.hidden_posts == 1
@@ -120,6 +123,7 @@ def test_likes_follow_nip25_last_e_tag_and_replies_are_kept(store, clock, new_ke
     for ev in (like_expired, like_live_last, reply):
         store.add_event(ev)
 
+    clock.advance(30 * 86400 + 1)
     stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
@@ -158,6 +162,7 @@ def test_votes_on_expired_polls_deleted_and_live_poll_votes_kept(store, clock, n
     store.add_event(exp_vote)
     store.add_event(live_vote)
 
+    clock.advance(30 * 86400 + 1)
     stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
@@ -256,6 +261,7 @@ def test_workshop_registrations_and_tickets_deleted_for_expired_event(store, clo
     registrations.registration(store, public_key(student), live_addr, "ticket")
 
     clock.advance(20)
+    clock.advance(30 * 86400 + 1)
     stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
@@ -276,6 +282,7 @@ def test_batch_size_bounds_deletions_when_dependents_exceed_batch(store, clock, 
         liker = new_key()
         store.add_event(sign_event(liker, REACTION_KIND, "+", [["e", post["id"]]], 101 + i))
 
+    clock.advance(31 * 86400)
     plan = store.start_housekeeping(store.db, 0)
     batches = []
     more = True
@@ -332,6 +339,7 @@ def test_legacy_auto_vacuum_none_db_still_cleans_rows(tmp_path, clock, new_key):
     store.add_event(
         sign_event(author, 1, "old", [["expiration", str(int(clock.t) - 5)]], created_at=100)
     )
+    clock.advance(30 * 86400 + 1)
     stats = sweep(store)
     assert stats is not None
     assert stats.expired_events == 1
@@ -365,7 +373,9 @@ def test_lifespan_runs_background_housekeeping(tmp_path, new_key):
     author = new_key()
     now = int(time.time())
     pre = Store(str(db_path))
-    pre.add_event(sign_event(author, 1, "expired", [["expiration", str(now - 60)]], now - 100))
+    pre.add_event(
+        sign_event(author, 1, "expired", [["expiration", str(now - 31 * 86400)]], now - 100)
+    )
     pre.close()
 
     app = create_app(settings)
@@ -387,6 +397,7 @@ def test_expired_notice_rejects_replay_but_accepts_new_edit(store, clock, new_ke
     edit = sign_event(author, 30023, "edit", tags + [["expiration", str(int(clock()))]], 101)
     assert store.add_event(original)
     assert store.add_event(edit)
+    clock.advance(31 * 86400)
     sweep(store)
     assert not store.has_event(edit["id"])
     assert not store.add_event(original)
@@ -411,3 +422,67 @@ def test_housekeeping_logs_non_lock_errors(store, settings, monkeypatch, caplog,
     monkeypatch.setattr(app, "HOUSEKEEPING_BUSY_RETRIES", 1)
     asyncio.run(app._run_housekeeping_cycle(store, settings))
     assert (message in caplog.text) == (message != "database is locked")
+
+
+def test_late_report_and_replay_window(store, clock, new_key):
+    author = new_key()
+    post = sign_event(author, 1, "abuse", [["expiration", "10300"]], 10000)
+    store.add_event(post)
+    clock.advance(360)
+    assert sweep(store).expired_events == 0
+    clock.advance(60)
+    report = sign_event(
+        new_key(), REPORT_KIND, "", [["e", post["id"], "spam"], ["p", public_key(author)]], 10420
+    )
+    assert store.add_event(report)
+    assert store.reported_posts()[0]["post"] == post
+    clock.advance(30 * 86400 - 120)
+    assert sweep(store).expired_events == 0
+    clock.advance(1)
+    assert sweep(store).reports == 1
+    assert not store.add_event(report)
+    clock.advance(30 * 86400)
+    sweep(store)
+    assert not store.db.execute("SELECT 1 FROM expired_ids").fetchone()
+
+
+def test_hidden_club_post_and_approval_removed_together(store, clock, new_key):
+    post = sign_event(new_key(), 1111, "hidden", [["expiration", "9999"]], 100)
+    approval = sign_event(new_key(), 4550, json.dumps(post), [["e", post["id"]]], 101)
+    assert store.add_event(post)
+    assert store.add_event(approval)
+    assert store.set_hidden(post["id"], True)
+    clock.advance(31 * 86400)
+    stats, _ = store.housekeep_batch(store.db, store.start_housekeeping(store.db, 0), 1)
+    assert stats.approvals == stats.hidden_posts == stats.expired_events == 1
+    assert not store.has_event(approval["id"])
+    assert not store.add_event(approval)
+
+
+def test_dismissed_notice_edited_before_expiry(store, clock, new_key):
+    key = new_key()
+    address = f"30023:{public_key(key)}:test"
+    tags = [["d", "test"]]
+    store.add_event(sign_event(key, 30023, "old", tags, 100))
+    store.add_event(
+        sign_event(new_key(), REPORT_KIND, "", [["a", address, "spam"], ["p", public_key(key)]])
+    )
+    assert store.dismiss_slot(address)
+    store.add_event(sign_event(key, 30023, "edit", tags + [["expiration", "9999"]], 101))
+    clock.advance(31 * 86400)
+    assert sweep(store).reports == 1
+    assert not store.db.execute("SELECT 1 FROM dismissed_reports").fetchone()
+
+
+def test_expired_slot_keeps_nostr_tie_break(store, clock, new_key):
+    key = new_key()
+    tags = [["d", "notice"], ["expiration", "9999"]]
+    winner, swept, loser = sorted(
+        (sign_event(key, 30023, str(i), tags, 100) for i in range(3)),
+        key=lambda event: event["id"],
+    )
+    assert store.add_event(swept)
+    clock.advance(31 * 86400)
+    sweep(store)
+    assert not store.add_event(loser)
+    assert store.add_event(winner)
