@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Event } from "nostr-tools";
 import { noticeLink, shortCode, type NoticeLink } from "../lib/noticeCode";
 import { formatFullTime } from "../lib/posts";
 import { loadSavedRoles } from "../lib/savedMembers";
 import { shortKey } from "../lib/keys";
-import { MAX_UNIX_SECONDS } from "../lib/events";
+import { MAX_UNIX_SECONDS, NOTICE_KIND } from "../lib/events";
+import { noticeTag } from "../lib/notices";
 import { expiresAt, isExpired } from "../lib/expiry";
 import { roleLabel } from "../lib/roleLabel";
 import { QrCode } from "./QrCode";
+
+const NoticeMarkdown = lazy(() => import("./NoticeMarkdown"));
 
 type Props = {
   event: Event;
@@ -92,7 +95,16 @@ export function PrintNotice({ event, handle, name, onClose }: Props) {
             {formatFullTime(event.created_at)}
           </time>
         </header>
-        <p className="print-content">{event.content}</p>
+        {event.kind === NOTICE_KIND ? (
+          <div className="print-notice">
+            <h2>{noticeTag(event, "title").trim() || "Untitled notice"}</h2>
+            <Suspense fallback={<p>Loading notice…</p>}>
+              <NoticeMarkdown content={event.content} />
+            </Suspense>
+          </div>
+        ) : (
+          <p className="print-content">{event.content}</p>
+        )}
         {expires !== null && expires <= MAX_UNIX_SECONDS && (
           <p className="print-expiry">
             {isExpired(event, openedAt) ? "Expired" : "Expires"} on {formatFullTime(expires)}

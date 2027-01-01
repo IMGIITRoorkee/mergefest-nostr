@@ -232,7 +232,7 @@ export function Post({
               <span>{likeCount}</span>
             </button>
           )}
-          {event.kind === 1 && (
+          {(event.kind === 1 || notice) && (
             <button type="button" className="link" onClick={() => setPrinting(true)}>
               Print
             </button>

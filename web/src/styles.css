@@ -1285,6 +1285,15 @@ label.poll-choice {
   font-weight: 700;
 }
 
+.print-notice {
+  overflow-wrap: anywhere;
+}
+
+.verify-text.verify-notice {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 @media print {
   :root:has(body.printing-notice) {
     background: #fff;

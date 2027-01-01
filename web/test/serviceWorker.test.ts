@@ -17,7 +17,9 @@ function load(network: (url: string) => Promise<Response>) {
     }),
     match: async (key: string | { url: string }) =>
       stored.get(typeof key === "string" ? key : new URL(key.url).pathname)?.clone(),
-    addAll: async () => {},
+    addAll: vi.fn(async (paths: string[]) => {
+      for (const path of paths) stored.set(path, await network(`https://chaupal.example${path}`));
+    }),
   };
   const self = {
     location: { origin: "https://chaupal.example" },
@@ -30,6 +32,14 @@ function load(network: (url: string) => Promise<Response>) {
     network(typeof r === "string" ? r : r.url),
   );
 
+  async function install() {
+    let done: Promise<unknown> | undefined;
+    (handlers.install as (event: unknown) => void)({
+      waitUntil: (p: Promise<unknown>) => (done = p),
+    });
+    await done;
+  }
+
   async function open(path: string, mode = "navigate") {
     let response: Promise<Response> | undefined;
     const event: FetchEvent = {
@@ -41,7 +51,7 @@ function load(network: (url: string) => Promise<Response>) {
     await new Promise((resolve) => setTimeout(resolve, 0)); // let the cache write finish
     return result;
   }
-  return { open, cache, stored };
+  return { open, install, cache, stored };
 }
 
 const page = () => new Response("<!doctype html>app", { headers: { "content-type": "text/html" } });
@@ -82,6 +92,25 @@ describe("service worker", () => {
     serve = () => new Response("down", { status: 502, headers: { "content-type": "text/html" } });
     await sw.open("/");
     expect(sw.cache.put).not.toHaveBeenCalled();
+  });
+
+  it("saves the part that formats long notices, for offline checks", async () => {
+    const sw = load(network);
+    const html = '<!doctype html><script src="/assets/index-abc.js"></script>';
+    serve = () => new Response(html, { headers: { "content-type": "text/html" } });
+    const files: Record<string, string> = {
+      "/assets/index-abc.js": 'import("./NoticeMarkdown-x1_Y-2.js")',
+      "/assets/NoticeMarkdown-x1_Y-2.js": "export default 1",
+    };
+    const pages = serve;
+    serve = (url) => {
+      const path = new URL(url, "https://chaupal.example").pathname;
+      return path in files ? new Response(files[path]) : pages(url);
+    };
+
+    await sw.install();
+
+    expect(sw.stored.has("/assets/NoticeMarkdown-x1_Y-2.js")).toBe(true);
   });
 
   it("leaves data requests alone", async () => {

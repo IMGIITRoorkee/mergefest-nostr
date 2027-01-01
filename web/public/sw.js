@@ -19,6 +19,12 @@ async function saveShell() {
   await cache.put("/", response);
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
   await cache.addAll(assets);
+  // A long notice is formatted by a part that loads later. Save it now for offline checks.
+  for (const script of assets.filter((path) => path.endsWith(".js"))) {
+    const code = await (await cache.match(script)).text();
+    const later = code.match(/NoticeMarkdown-[\w-]+\.js/g) ?? [];
+    await cache.addAll([...new Set(later)].map((name) => `/assets/${name}`));
+  }
 }
 
 self.addEventListener("install", (event) => {

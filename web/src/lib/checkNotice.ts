@@ -1,4 +1,5 @@
 import { verifyEvent, type Event } from "nostr-tools";
+import { NOTICE_KIND } from "./events";
 import { expiresAt, isExpired } from "./expiry";
 import type { MemberRole } from "./handles";
 import type { SavedList } from "./savedMembers";
@@ -77,7 +78,8 @@ export function checkNotice(
   const listFetchedAt = handles?.fetchedAt;
   const known = { event, handle, role, listFetchedAt };
 
-  if (event.kind !== POST_KIND) return { verdict: "cant-tell", reason: "not-a-post", ...known };
+  if (event.kind !== POST_KIND && event.kind !== NOTICE_KIND)
+    return { verdict: "cant-tell", reason: "not-a-post", ...known };
   if (!handles) return { verdict: "cant-tell", reason: "no-list", event };
 
   if (!isFresh(handles.fetchedAt, now)) {

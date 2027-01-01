@@ -1,12 +1,22 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { nip19, type Event } from "nostr-tools";
 import { checkNotice, type NoticeCheck } from "../lib/checkNotice";
 import { fetchHandles, fetchRoles } from "../lib/handles";
 import { readHash, shortCode, type ScannedCode } from "../lib/noticeCode";
-import { fetchNotice, noticeStatus, type NoticeStatus, type Subscriber } from "../lib/noticeLookup";
+import { NOTICE_KIND } from "../lib/events";
+import {
+  fetchLongNotice,
+  fetchNotice,
+  noticeStatus,
+  type NoticeStatus,
+  type Subscriber,
+} from "../lib/noticeLookup";
+import { noticeTag } from "../lib/notices";
 import { formatFullTime } from "../lib/posts";
 import { roleLabel } from "../lib/roleLabel";
 import { loadSavedHandles, loadSavedRoles } from "../lib/savedMembers";
+
+const NoticeMarkdown = lazy(() => import("./NoticeMarkdown"));
 
 type Props = {
   hash: string;
@@ -36,7 +46,7 @@ export function VerifyNotice({ hash, relay, onDone }: Props) {
     handles: loadSavedHandles(),
     roles: loadSavedRoles(),
   }));
-  const [lookup, setLookup] = useState<{ id: string; event: Event | null | undefined } | null>(
+  const [lookup, setLookup] = useState<{ hash: string; event: Event | null | undefined } | null>(
     null,
   );
   const [found, setFound] = useState<{ id: string; status: NoticeStatus } | null>(null);
@@ -70,26 +80,31 @@ export function VerifyNotice({ hash, relay, onDone }: Props) {
     };
   }, []);
 
-  // A code with only the id: ask the relay for the notice.
-  const idOnly = scanned?.type === "id" ? scanned.id : null;
+  // A code without the text: ask the relay for the notice.
   useEffect(() => {
-    if (!idOnly || !relay) return;
+    if (!relay || !scanned) return;
+    let request: Promise<Event | null | undefined>;
+    if (scanned.type === "id" && scanned.id) request = fetchNotice(relay, scanned.id);
+    else if (scanned.type === "address" && scanned.printed) {
+      request = fetchLongNotice(relay, scanned.printed);
+    } else return;
     let cancelled = false;
-    fetchNotice(relay, idOnly).then((event) => {
-      if (!cancelled) setLookup({ id: idOnly, event });
+    request.then((event) => {
+      if (!cancelled) setLookup({ hash, event });
     });
     return () => {
       cancelled = true;
     };
-  }, [idOnly, relay]);
-  const looked = idOnly && lookup?.id === idOnly ? lookup : null;
+  }, [hash, scanned, relay]);
+  const looked = lookup?.hash === hash ? lookup : null;
+  const printed = scanned?.type === "address" ? scanned.printed : null;
 
   let check: NoticeCheck | null = null;
   let missingFromRelay = false;
   if (scanned?.type === "full") {
     check = checkNotice(scanned.event, lists.handles, lists.roles);
-  } else if (scanned?.type === "id") {
-    if (!scanned.id) check = { verdict: "not-valid" };
+  } else if (scanned?.type === "id" || scanned?.type === "address") {
+    if (!(scanned.type === "id" ? scanned.id : scanned.printed)) check = { verdict: "not-valid" };
     else if (!relay || (looked && looked.event === undefined)) {
       check = { verdict: "cant-tell", reason: "needs-internet" };
     } else if (looked?.event) {
@@ -117,6 +132,14 @@ export function VerifyNotice({ hash, relay, onDone }: Props) {
   const status: NoticeStatus =
     event && relay && found?.id === event.id ? found.status : { state: "unknown" };
 
+  // Edited: either the relay only has a newer version than the paper's, or it says there is one.
+  const showsNewer = !!printed && !!event && event.id !== printed.id;
+  const editedAt = showsNewer
+    ? event.created_at
+    : status.state === "edited"
+      ? status.at
+      : undefined;
+
   if (!check || refreshing) {
     return (
       <section className="verify" aria-busy="true">
@@ -127,17 +150,33 @@ export function VerifyNotice({ hash, relay, onDone }: Props) {
 
   return (
     <section className="verify">
-      <Result check={check} status={status} missingFromRelay={missingFromRelay} />
+      <Result
+        check={check}
+        status={status}
+        editedAt={editedAt}
+        missingFromRelay={missingFromRelay}
+      />
 
       {event && (
         <div className="verify-signed">
           <p className="verify-compare">
-            Check that this matches the paper. If it doesn't, the paper was changed.
+            {showsNewer
+              ? "This is the current version. The paper shows an earlier one."
+              : "Check that this matches the paper. If it doesn't, the paper was changed."}
           </p>
-          <blockquote className="verify-text">{event.content}</blockquote>
+          {event.kind === NOTICE_KIND ? (
+            <blockquote className="verify-text verify-notice">
+              <h3>{noticeTag(event, "title").trim() || "Untitled notice"}</h3>
+              <Suspense fallback={<p className="muted">Loading notice…</p>}>
+                <NoticeMarkdown content={event.content} />
+              </Suspense>
+            </blockquote>
+          ) : (
+            <blockquote className="verify-text">{event.content}</blockquote>
+          )}
           <p className="verify-meta">
             Posted {formatFullTime(event.created_at)} · Code{" "}
-            <span className="verify-code">{shortCode(event.id)}</span>
+            <span className="verify-code">{shortCode(printed?.id ?? event.id)}</span>
           </p>
         </div>
       )}
@@ -168,10 +207,12 @@ function signerLine(handle: string, role?: Parameters<typeof roleLabel>[0]) {
 function Result({
   check,
   status,
+  editedAt,
   missingFromRelay,
 }: {
   check: NoticeCheck;
   status: NoticeStatus;
+  editedAt?: number;
   missingFromRelay: boolean;
 }) {
   if (check.verdict === "not-valid") {
@@ -208,6 +249,18 @@ function Result({
           </h2>
           <p>
             Signed by {signer}, who deleted this notice on {formatFullTime(status.at)}.
+          </p>
+        </div>
+      );
+    }
+    if (editedAt !== undefined) {
+      return (
+        <div className="verdict verdict-warn" role="status">
+          <h2>
+            <span aria-hidden="true">! </span>Real, but edited since
+          </h2>
+          <p>
+            Signed by {signer}, who edited this notice on {formatFullTime(editedAt)}.
           </p>
         </div>
       );

@@ -1,12 +1,20 @@
 import { encode as encodeQr } from "uqr";
+import { schnorr } from "@noble/curves/secp256k1.js";
 import { getEventHash, type Event } from "nostr-tools";
+import { NOTICE_KIND } from "./events";
+import { noticeTag } from "./notices";
 
 // A printed notice carries a QR code that links back to this site. The whole signed event
 // goes in the part of the link after "#", which the browser never sends anywhere, so the
 // phone can check the signature with no network at all.
 //
 //   <origin>/#v1.<base64url>   the whole event, checked offline
-//   <origin>/#n1.<event id>    only the id, for a notice too long to fit; needs internet
+//   <origin>/#n1.<event id>    only the id, for a post too long to fit; needs internet
+//   <origin>/#a1.<base64url>   for a long notice too long to fit; needs internet
+//
+// The bytes behind a1: id (32), pubkey (32), sig (64), then the notice's "d" tag. An edit
+// replaces a long notice on the relay, so the newest version is found by pubkey and "d".
+// The signature is over the printed id, which shows the author did sign what was printed.
 //
 // The bytes behind v1, all numbers big-endian:
 //
@@ -22,10 +30,12 @@ import { getEventHash, type Event } from "nostr-tools";
 
 export const FULL_PREFIX = "v1.";
 export const ID_PREFIX = "n1.";
+export const ADDRESS_PREFIX = "a1.";
 
 const FORMAT_VERSION = 1;
 const FLAG_DEFLATE = 1;
 const FIXED_BYTES = 104;
+const ADDRESS_FIXED_BYTES = 128;
 
 /** Error correction M survives about 15% damage, enough for a scuffed printout. */
 export const QR_ECC = "M" as const;
@@ -158,7 +168,35 @@ export function shortLink(eventId: string, origin: string): string {
   return `${origin}/#${ID_PREFIX}${eventId}`;
 }
 
-/** The link to print as a QR code: the whole event if it fits, otherwise just its id. */
+/** A long notice as it was printed, when the paper's code couldn't hold all of it. */
+export type Printed = { id: string; pubkey: string; identifier: string };
+
+export function addressLink(event: Event, origin: string): string {
+  const identifier = new TextEncoder().encode(noticeTag(event, "d"));
+  const bytes = new Uint8Array(ADDRESS_FIXED_BYTES + identifier.length);
+  bytes.set(hexToBytes(event.id), 0);
+  bytes.set(hexToBytes(event.pubkey), 32);
+  bytes.set(hexToBytes(event.sig), 64);
+  bytes.set(identifier, ADDRESS_FIXED_BYTES);
+  return `${origin}/#${ADDRESS_PREFIX}${toBase64Url(bytes)}`;
+}
+
+/** Null if the bytes are damaged or the signature isn't the author's over that id. */
+function readAddress(bytes: Uint8Array): Printed | null {
+  if (bytes.length < ADDRESS_FIXED_BYTES) return null;
+  const id = bytes.subarray(0, 32);
+  const pubkey = bytes.subarray(32, 64);
+  try {
+    if (!schnorr.verify(bytes.subarray(64, ADDRESS_FIXED_BYTES), id, pubkey)) return null;
+    const rest = bytes.subarray(ADDRESS_FIXED_BYTES);
+    const identifier = new TextDecoder("utf-8", { fatal: true }).decode(rest);
+    return { id: bytesToHex(id), pubkey: bytesToHex(pubkey), identifier };
+  } catch {
+    return null;
+  }
+}
+
+/** The link to print as a QR code: the whole event if it fits, otherwise a way to look it up. */
 export async function noticeLink(event: Event, origin: string): Promise<NoticeLink> {
   const bytes = await packEvent(event);
   if (bytes) {
@@ -166,12 +204,20 @@ export async function noticeLink(event: Event, origin: string): Promise<NoticeLi
     const version = qrVersion(url);
     if (version !== null) return { url, offline: true, version };
   }
+  if (event.kind === NOTICE_KIND) {
+    const url = addressLink(event, origin);
+    const version = qrVersion(url);
+    if (version !== null) return { url, offline: false, version };
+  }
   const url = shortLink(event.id, origin);
   return { url, offline: false, version: qrVersion(url) ?? MAX_QR_VERSION };
 }
 
 export type ScannedCode =
-  { type: "full"; event: Event | null } | { type: "id"; id: string | null } | { type: "none" };
+  | { type: "full"; event: Event | null }
+  | { type: "id"; id: string | null }
+  | { type: "address"; printed: Printed | null }
+  | { type: "none" };
 
 /** What a link's "#" part holds: a whole event, an id, or nothing of ours. */
 export async function readHash(hash: string): Promise<ScannedCode> {
@@ -184,12 +230,16 @@ export async function readHash(hash: string): Promise<ScannedCode> {
     const id = value.slice(ID_PREFIX.length).toLowerCase();
     return { type: "id", id: HEX_64.test(id) ? id : null };
   }
+  if (value.startsWith(ADDRESS_PREFIX)) {
+    const bytes = fromBase64Url(value.slice(ADDRESS_PREFIX.length));
+    return { type: "address", printed: bytes ? readAddress(bytes) : null };
+  }
   return { type: "none" };
 }
 
 export function isNoticeHash(hash: string): boolean {
   const value = hash.startsWith("#") ? hash.slice(1) : hash;
-  return value.startsWith(FULL_PREFIX) || value.startsWith(ID_PREFIX);
+  return [FULL_PREFIX, ID_PREFIX, ADDRESS_PREFIX].some((prefix) => value.startsWith(prefix));
 }
 
 /** The first 8 characters of the id, in two groups, printed on the paper and on the result. */
