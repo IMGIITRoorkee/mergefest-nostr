@@ -99,10 +99,11 @@ The relay listens on `ws://localhost:8000`, so you can also point any other Nost
 To use more than one CPU core, run several relay processes on the same database:
 
 ```sh
+python -m chaupal.migrations
 uvicorn chaupal.app:create_app --factory --workers 4
 ```
 
-They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
+They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time when the database version stays the same. For a schema change, [stop all workers and migrate once](server/README.md#upgrade-the-relay) before starting the new release. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
 
 From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
 

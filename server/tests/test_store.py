@@ -6,6 +6,7 @@ import pytest
 
 from chaupal import store as store_module
 from chaupal.events import sign_event
+from chaupal.migrations import migrate
 from chaupal.store import REPORT_KIND, Store
 
 
@@ -81,6 +82,7 @@ def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
     db.commit()
     db.close()
 
+    migrate(path)
     store = Store(path)
     assert store.query([{}], 10) == [new, note]
     store.close()
@@ -93,7 +95,9 @@ def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
 
 def test_expired_events_do_not_use_up_limit(tmp_path, new_key):
     current = 2000
-    store = Store(str(tmp_path / "exp.db"), now=lambda: current)
+    path = str(tmp_path / "exp.db")
+    migrate(path)
+    store = Store(path, now=lambda: current)
     try:
         key = new_key()
         valid = [sign_event(key, 1, f"valid {i}", created_at=1000 + i) for i in range(5)]
@@ -199,6 +203,7 @@ def test_switching_to_wal_retries_while_the_database_is_locked(tmp_path, monkeyp
     monkeypatch.setattr(store_module, "BUSY_SECONDS", 0.05)
     monkeypatch.setattr(store_module, "WAL_RETRY_SECONDS", 0.05)
     path = str(tmp_path / "new.db")
+    migrate(path)
     holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     holder.execute("CREATE TABLE starting (x)")
     holder.execute("BEGIN EXCLUSIVE")  # another process, in the middle of starting up
