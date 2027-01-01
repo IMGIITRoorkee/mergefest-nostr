@@ -177,3 +177,10 @@ Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBU
 ## License
 
 The `/feedback` page uses GPL-3.0 libraries (snarkjs and its dependencies). The rest of the app remains MIT-licensed.
+## Private messages (NIP-17)
+
+Signed-in members can send end-to-end encrypted direct messages using NIP-17 / NIP-59 gift wraps (kind `1059`).
+
+- **Campus relay only:** Direct messages work only on this campus relay; Chaupal does not publish a kind `10050` DM relay list for external Nostr apps.
+- **Backups vs. sync:** `python -m chaupal.backup` copies the entire SQLite database, so gift-wrapped DMs are included in that backup file. Peer sync leaves kind `1059` gift wraps out, so restoring from a synced backup loses direct messages.
+- **Quiet-relay correlation:** Sending a message creates two kind `1059` wraps (one for the recipient and a self-copy for the sender) sent in randomized order. On a quiet relay with no intervening posts, someone reading the SQLite database can still pair two adjacent kind `1059` rows by `events` `rowid`.

@@ -12,6 +12,7 @@ import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { FollowingFeed } from "./components/FollowingFeed";
 import { Join } from "./components/Join";
+import { Messages } from "./components/Messages";
 import { SharedPost } from "./components/SharedPost";
 import { VerifyNotice } from "./components/VerifyNotice";
 import { PendingPosts } from "./components/PendingPosts";
@@ -128,7 +129,9 @@ export default function App() {
     setHash("");
   }
   const [pool] = useState(() => new RelayPool());
-  const [view, setView] = useState<"campus" | "following" | "clubs" | "relays">("campus");
+  const [view, setView] = useState<"campus" | "following" | "clubs" | "messages" | "relays">(
+    "campus",
+  );
   const route = useRoute();
   const memberPubkey =
     route.page === "member"
@@ -403,7 +406,7 @@ export default function App() {
                             />
                           ) : (
                             <>
-                              {view !== "clubs" && (
+                              {view !== "clubs" && view !== "messages" && (
                                 <Composer
                                   handles={handles}
                                   key={editingEvent ? editingEvent.id : "new"}
@@ -444,11 +447,28 @@ export default function App() {
                                 >
                                   Clubs
                                 </button>
+                                <button
+                                  type="button"
+                                  className={view === "messages" ? "tab active" : "tab"}
+                                  aria-pressed={view === "messages"}
+                                  onClick={() => setView("messages")}
+                                >
+                                  Messages
+                                </button>
                               </nav>
                               {view === "campus" && (
                                 <PendingPosts posts={pending} handles={handles} onRetry={retry} />
                               )}
-                              {view === "clubs" ? (
+                              {view === "messages" ? (
+                                <Messages
+                                  relay={relay}
+                                  secretKey={secretKey}
+                                  pubkey={pubkey}
+                                  connected={status === "connected"}
+                                  handles={handles}
+                                  follows={follows}
+                                />
+                              ) : view === "clubs" ? (
                                 <Clubs
                                   relay={relay}
                                   handles={handles}
