@@ -18,7 +18,7 @@ npm run build
 ```
 
 Serve dist over HTTPS with SPA fallback for /feedback and /benchmark.
-Forward /api to the relay. From server run
+Forward /api to the relay. From server, [prepare the database](../server/README.md#upgrade-the-relay) before running
 `uvicorn chaupal.app:create_app --factory --no-access-log`.
 Disable proxy, CDN, tracing and body logs for the whole origin. For nginx
 use `access_log off` at server scope, avoid forwarding client addresses and
