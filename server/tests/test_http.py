@@ -480,3 +480,16 @@ def test_hide_notice_expires_with_the_post(store, member_key):
     assert store.hidden_notices(post["pubkey"])
     store.now = lambda: end
     assert store.hidden_notices(post["pubkey"]) == []
+
+
+def test_http_endpoints_send_nosniff(client, store, member_key):
+    for path, headers in [
+        ("/api/members", {}),
+        ("/api/trending", {}),
+        ("/.well-known/nostr.json", {}),
+        ("/calendar/meera.ics", {}),
+        ("/", {"Accept": "application/nostr+json"}),
+    ]:
+        response = client.get(path, headers=headers)
+        assert response.status_code == 200, path
+        assert response.headers.get("x-content-type-options") == "nosniff", path

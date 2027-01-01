@@ -106,6 +106,17 @@ They behave like one relay: a post sent to any of them reaches subscribers on al
 
 From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
 
+## Security headers when hosting the built web app
+
+The built `web/dist/index.html` includes a `<meta http-equiv="Content-Security-Policy">` policy that restricts scripts to `'self'` and `'wasm-unsafe-eval'` (for WebAssembly feedback proofs) while allowing `https:` profile images, `ws:`/`wss:` relays, and service workers.
+
+Browsers ignore certain directives inside a `<meta>` policy, so whoever hosts the static web app **must** send these real HTTP response headers:
+
+- **`frame-ancestors 'none'`** (via an HTTP `Content-Security-Policy` header) and **`X-Frame-Options: DENY`**: `<meta>` CSP policies cannot enforce `frame-ancestors`, so the host must send this header to prevent clickjacking.
+- **`X-Content-Type-Options: nosniff`**: Prevents browsers from MIME-sniffing static files (the Python relay already sends this on `/api`, `.ics`, and `/.well-known/nostr.json`).
+- **`Referrer-Policy: strict-origin-when-cross-origin`**: Avoids leaking full paths or query strings to external profile-image servers or NIP-65 relays.
+- **`Strict-Transport-Security: max-age=31536000; includeSubDomains`** (when served over HTTPS): Forces HTTPS so secret-key operations and relay connections cannot be downgraded.
+
 ## Monitoring the relay
 
 `GET /metrics` is off by default (404). Set `CHAUPAL_METRICS_TOKEN` to a private random
@@ -144,3 +155,5 @@ Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBU
 ## License
 
 The `/feedback` page uses GPL-3.0 libraries (snarkjs and its dependencies). The rest of the app remains MIT-licensed.
+
+

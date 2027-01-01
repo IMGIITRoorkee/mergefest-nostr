@@ -66,6 +66,12 @@ def create_app(
         CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], expose_headers=["Date"]
     )
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
+
     @app.websocket("/")
     async def websocket(websocket: WebSocket):
         await relay.serve(websocket)
