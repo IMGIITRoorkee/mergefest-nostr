@@ -130,6 +130,17 @@ REQ timing ends when the worker sends EOSE. Divide the rate of
 `chaupal_req_duration_seconds_sum` by the rate of `chaupal_req_duration_seconds_count`
 for the mean time per completed request.
 
+## Relay authentication
+
+Set `CHAUPAL_PUBLIC_URL` to the WebSocket URL browsers use, for example
+`ws://localhost:8000` locally. Behind a proxy, use the public `wss://` URL
+and point the web app's `VITE_RELAY_URL` at the same address. Without a
+configured URL the relay refuses AUTH.
+
+**Upgrade the backup before the primary** if you use `CHAUPAL_PUBLIC_URL`.
+The primary sends an `AUTH` challenge first. Older backups expect `NEG-MSG`
+and stop syncing with "expected NEG-MSG" when they receive the challenge.
+
 ## Moderating posts
 
 Set `CHAUPAL_ADMINS` to a comma-separated list of public keys in hex before starting the relay. Leave it empty to give nobody admin access. Never put secret keys in this setting.
@@ -145,14 +156,3 @@ Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBU
 ## License
 
 The `/feedback` page uses GPL-3.0 libraries (snarkjs and its dependencies). The rest of the app remains MIT-licensed.
-
-## Relay authentication
-
-Set `CHAUPAL_PUBLIC_URL` to the WebSocket URL browsers use, for example
-`ws://localhost:8000` locally. Behind a proxy, use the public `wss://` URL
-and point the web app's `VITE_RELAY_URL` at the same address. Without a
-configured URL the relay refuses AUTH.
-
-**Upgrade the backup before the primary** if you use `CHAUPAL_PUBLIC_URL`.
-The primary sends an `AUTH` challenge first. Older backups expect `NEG-MSG`
-and stop syncing with "expected NEG-MSG" when they receive the challenge.

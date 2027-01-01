@@ -386,3 +386,13 @@ def test_snapshot_rollback_and_reset_primary(store, backup, member_key):
 def test_rejects_cleartext_remote(backup, peer):
     with pytest.raises(ValueError, match="wss"):
         Sync(backup, Settings(), peer).run("ws://relay.example")
+
+
+def test_sync_skips_auth_challenge(primary, backup, settings, store, member_key, peer):
+    settings.public_url = "wss://campus.example"
+    post = sign_event(member_key, 1, "from primary")
+    store.add_event(post)
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert (sync.received, sync.sent, sync.skipped) == (1, 0, 0)
+    assert backup.query([{}], 10) == [post]
