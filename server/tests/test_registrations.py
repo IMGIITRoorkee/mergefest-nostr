@@ -68,7 +68,7 @@ def test_legacy_workshop_queue_survives_feedback_setup(settings, new_key):
         store.db.execute("ALTER TABLE workshop_registrations RENAME TO registrations")
         store.db.execute("PRAGMA user_version = 4")
 
-    migrate(settings.db_path)
+    migrate(settings.db_path, workers_stopped=True)
 
     with closing(create_app(settings).state.store) as store:
         assert registration(store, public_key(first), address)["seated"]

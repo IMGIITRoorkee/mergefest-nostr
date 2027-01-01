@@ -103,7 +103,9 @@ python -m chaupal.migrations
 uvicorn chaupal.app:create_app --factory --workers 4
 ```
 
-They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time when the database version stays the same. For a schema change, [stop all workers and migrate once](server/README.md#upgrade-the-relay) before starting the new release. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
+The workers behave like one relay. A post sent to any worker reaches subscribers on all of them, and hiding a post updates every feed. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one worker in the middle of a burst of posts.
+
+Stop all workers to upgrade to schema version 6. From version 6 onward you can restart workers one at a time when the schema stays the same or every pending migration is compatible. Follow the [rolling and offline upgrade instructions](server/README.md#upgrade-the-relay) before deploying.
 
 From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
 

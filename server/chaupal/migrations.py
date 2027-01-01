@@ -1,10 +1,12 @@
-"""Upgrade the database once, before starting any Chaupal workers."""
+"""Upgrade the database once and gate worker startup on schema compatibility."""
 
 import json
 import secrets
 import sqlite3
 import sys
+from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass, field
 
 from .config import Settings
 from .event_index import REPORT_KIND, expires_at, insert_tags, replacement_key
@@ -240,13 +242,45 @@ def _remaining_schema(db: sqlite3.Connection) -> None:
     )
 
 
-# Append only. Each position is the user_version after that function succeeds.
-MIGRATIONS = (_replacements, _tags, _expirations, _trending, _remaining_schema)
+# Earlier releases require an exact version match, even for additive changes.
+FIRST_ROLLING_VERSION = 6
+
+
+def _enable_rolling_upgrades(db: sqlite3.Connection) -> None:
+    db.execute(
+        "INSERT OR REPLACE INTO relay_state (key, value) VALUES ('min_worker_version', ?)",
+        (str(FIRST_ROLLING_VERSION),),
+    )
+
+
+@dataclass(frozen=True)
+class Migration:
+    apply: Callable[[sqlite3.Connection], None]
+    compatible: bool = field(kw_only=True)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.compatible, bool):
+            raise TypeError("A migration must explicitly set compatible=True or compatible=False")
+
+
+# Append only. Each position is the user_version after that step succeeds.
+MIGRATIONS = (
+    Migration(_replacements, compatible=False),
+    Migration(_tags, compatible=False),
+    Migration(_expirations, compatible=False),
+    Migration(_trending, compatible=True),
+    Migration(_remaining_schema, compatible=False),
+    Migration(_enable_rolling_upgrades, compatible=False),
+)
 VERSION = len(MIGRATIONS)
 
 
 class SchemaError(ValueError):
     """A process cannot safely use this database with its current code."""
+
+
+class StopWorkersRequired(SchemaError):
+    """The pending migrations require exclusive use of the database."""
 
 
 def version(db: sqlite3.Connection) -> int:
@@ -261,15 +295,51 @@ def check_version(current: int) -> None:
     if current > VERSION:
         action = "Update Chaupal or restore an older backup."
     else:
-        action = "Stop all workers and run python -m chaupal.migrations."
+        action = "Run python -m chaupal.migrations before starting this release."
     raise SchemaError(f"Database version {current}, expected {VERSION}. {action}")
 
 
-def upgrade(db: sqlite3.Connection) -> int:
+def minimum_worker_version(db: sqlite3.Connection, current: int) -> int:
+    try:
+        row = db.execute(
+            "SELECT value FROM relay_state WHERE key = 'min_worker_version'"
+        ).fetchone()
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):
+            raise
+        row = None
+    value = row[0] if row else None
+    if isinstance(value, str) and len(value) <= 10 and value.isascii() and value.isdecimal():
+        minimum = int(value)
+        if FIRST_ROLLING_VERSION <= minimum <= current:
+            return minimum
+    raise SchemaError(
+        f"Database version {current} has no valid minimum worker version. "
+        "Update Chaupal or restore a valid backup."
+    )
+
+
+def check_worker(db: sqlite3.Connection) -> None:
+    # Read both values from the same snapshot before switching journal modes.
+    with db:
+        db.execute("BEGIN")
+        current = version(db)
+        if current < VERSION:
+            check_version(current)
+        minimum = minimum_worker_version(db, current)
+        if VERSION < minimum:
+            raise SchemaError(
+                f"Database version {current} requires worker version {minimum} or later, "
+                f"but this worker is version {VERSION}. Update Chaupal or restore an older backup."
+            )
+
+
+def upgrade(db: sqlite3.Connection, *, workers_stopped: bool = False) -> int:
     """Return the starting version. One writer owns the entire upgrade, including backfills."""
     current = version(db)
     if current >= VERSION:
         check_version(current)
+        minimum_worker_version(db, current)
         return current
     db.execute("PRAGMA foreign_keys = ON")
     with db:
@@ -278,24 +348,53 @@ def upgrade(db: sqlite3.Connection) -> int:
         current = version(db)
         if current > VERSION or current < 0:
             check_version(current)
-        for number, apply in enumerate(MIGRATIONS[current:], start=current + 1):
-            apply(db)
+        if current >= FIRST_ROLLING_VERSION:
+            minimum_worker_version(db, current)
+        pending = MIGRATIONS[current:]
+        if not workers_stopped and any(not step.compatible for step in pending):
+            # A version-zero database can still have tables from an early release.
+            if current or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                raise StopWorkersRequired("Incompatible migration: stop all workers first.")
+        for number, step in enumerate(pending, start=current + 1):
+            step.apply(db)
+            if number > FIRST_ROLLING_VERSION and not step.compatible:
+                db.execute(
+                    "UPDATE relay_state SET value = ? WHERE key = 'min_worker_version'",
+                    (str(number),),
+                )
             db.execute(f"PRAGMA user_version = {number}")
     return current
 
 
-def migrate(path: str) -> int:
+def migrate(path: str, *, workers_stopped: bool = False) -> int:
     # SQLite treats an empty filename as a temporary database.
     if not path:
         raise SchemaError("CHAUPAL_DB is empty. Set it to the relay database path.")
     with closing(sqlite3.connect(path, timeout=60)) as db:
-        return upgrade(db)
+        return upgrade(db, workers_stopped=workers_stopped)
+
+
+def _run_command(path: str) -> int:
+    try:
+        return migrate(path)
+    except StopWorkersRequired as warning:
+        # The first attempt released the writer lock before we ask the operator.
+        print(f"{path}: {warning}", file=sys.stderr)
+        print(
+            "Have you stopped workers, supervisors and other writers? [y/N] ",
+            end="",
+            file=sys.stderr,
+            flush=True,
+        )
+        if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
+            raise SchemaError("Migration cancelled.") from None
+        return migrate(path, workers_stopped=True)
 
 
 def main() -> int:
     path = Settings.from_env().db_path
     try:
-        previous = migrate(path)
+        previous = _run_command(path)
     except (sqlite3.Error, ValueError) as error:
         print(f"Migration failed for {path!r}: {error}", file=sys.stderr)
         return 1
