@@ -5,9 +5,13 @@ Run it with:
     uvicorn chaupal.app:create_app --factory --reload
 """
 
+import asyncio
 import hmac
 import json
+import logging
 import secrets
+import sqlite3
+from contextlib import asynccontextmanager, closing, suppress
 from urllib.parse import urlencode
 
 import httpx
@@ -36,9 +40,77 @@ from .signin import (
     new_verifier,
     token_hash,
 )
-from .store import Store
+from .store import HOUSEKEEPING_BUSY_SECONDS, HousekeepingStats, Store
 
 TRENDING_CACHE_SECONDS = 60
+HOUSEKEEPING_BATCH_PAUSE_SECONDS = 0.15
+HOUSEKEEPING_BUSY_RETRIES = 5
+
+log = logging.getLogger(__name__)
+
+
+def _log_unless_locked(error: sqlite3.OperationalError) -> bool:
+    locked = str(error).lower() == "database is locked"
+    if not locked:
+        log.exception("SQLite error during housekeeping")
+    return locked
+
+
+async def _run_housekeeping_step(store: Store, fn):
+    if not store.path or store.path == ":memory:":
+        return fn(store.db)
+
+    def call():
+        with closing(sqlite3.connect(store.path, timeout=HOUSEKEEPING_BUSY_SECONDS)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            return fn(conn)
+
+    future = asyncio.get_running_loop().run_in_executor(None, call)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await asyncio.shield(future)
+        raise
+
+
+async def _run_housekeeping_cycle(store: Store, settings: Settings):
+    async def step(fn):
+        for attempt in range(HOUSEKEEPING_BUSY_RETRIES):
+            try:
+                return await _run_housekeeping_step(store, fn)
+            except sqlite3.OperationalError as error:
+                if not _log_unless_locked(error) or attempt == HOUSEKEEPING_BUSY_RETRIES - 1:
+                    return None
+                await asyncio.sleep(0.1)
+
+    plan = await step(lambda conn: store.start_housekeeping(conn, settings.housekeeping_interval))
+    if plan is None:
+        return None
+    stats = HousekeepingStats()
+    while True:
+        result = await step(
+            lambda conn: store.housekeep_batch(conn, plan, settings.housekeeping_batch_size)
+        )
+        if result is None:
+            return None
+        batch, more = result
+        stats.add(batch)
+        if not more:
+            return stats
+        await asyncio.sleep(HOUSEKEEPING_BATCH_PAUSE_SECONDS)
+
+
+async def _housekeeping_loop(store: Store, settings: Settings) -> None:
+    jitter = min(secrets.randbelow(1000) / 1000.0, settings.housekeeping_interval * 0.1)
+    await asyncio.sleep(jitter)
+    while True:
+        try:
+            await _run_housekeeping_cycle(store, settings)
+        except Exception:
+            log.exception("unexpected error during housekeeping")
+        await asyncio.sleep(settings.housekeeping_interval)
 
 
 class HidePost(BaseModel):
@@ -57,7 +129,17 @@ def create_app(
         raise SystemExit(str(error)) from None
     relay = Relay(store, settings)
 
-    app = FastAPI(title="Chaupal", version=__version__)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        task = asyncio.create_task(_housekeeping_loop(store, settings))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(title="Chaupal", version=__version__, lifespan=lifespan)
     app.include_router(feedback_router(store, settings))
     app.state.settings = settings
     app.state.store = store

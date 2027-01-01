@@ -50,21 +50,26 @@ class Relays:
     def connect(self, port: int):
         return self.sockets.enter_context(connect(f"ws://127.0.0.1:{port}"))
 
-    def start(self, workers: int = 1) -> tuple[int, subprocess.Popen]:
+    def start(
+        self, workers: int = 1, env: dict[str, str] | None = None
+    ) -> tuple[int, subprocess.Popen]:
         port = free_port()
         log = open(self.tmp_path / f"relay-{port}.log", "w")  # noqa: SIM115
         command = [sys.executable, "-m", "uvicorn", "chaupal.app:create_app", "--factory"]
         command += ["--port", str(port), "--workers", str(workers), "--log-level", "warning"]
+        process_env = {
+            **os.environ,
+            "CHAUPAL_DB": self.db,
+            "CHAUPAL_ADMINS": public_key(self.admin),
+            # These tests post bursts on purpose; the rate limit has its own tests.
+            "CHAUPAL_MAX_EVENTS_PER_MINUTE": "1000000",
+        }
+        if env:
+            process_env.update(env)
         process = subprocess.Popen(
             command,
             cwd=SERVER,
-            env={
-                **os.environ,
-                "CHAUPAL_DB": self.db,
-                "CHAUPAL_ADMINS": public_key(self.admin),
-                # These tests post bursts on purpose; the rate limit has its own tests.
-                "CHAUPAL_MAX_EVENTS_PER_MINUTE": "1000000",
-            },
+            env=process_env,
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -341,3 +346,175 @@ def test_count_on_another_process_sees_committed_events(relays, member):
     assert publish(poster, sign_event(member, 1, "quiz", [["t", "quiz"]]))
     send(reader, "COUNT", "q", {"#t": ["quiz"]}, {"kinds": [1]})
     assert receive(reader) == ["COUNT", "q", {"count": 1}]
+
+
+def test_housekeeping_runs_while_four_processes_post(relays, member):
+    now = int(time.time())
+    other = secrets.token_hex(32)
+    store = Store(relays.db)
+    store.add_member(public_key(other), "arjun")
+
+    expired_ids = []
+    for i in range(500):
+        post = sign_event(
+            member,
+            1,
+            f"expired post {i} " + ("x" * 120),
+            [["t", f"old{i % 5}"], ["expiration", str(now - 31 * 86400)]],
+            created_at=now - 32 * 86400 + i,
+        )
+        store.add_event(post)
+        expired_ids.append(post["id"])
+
+    # Add likes, hidden posts with reasons, reports, and an expired poll with votes.
+    for post_id in expired_ids[:20]:
+        store.add_event(sign_event(other, 7, "+", [["e", post_id], ["p", public_key(member)]], now))
+    for post_id in expired_ids[20:30]:
+        store.set_hidden(post_id, True, "expired spam")
+    for post_id in expired_ids[30:40]:
+        store.add_event(
+            sign_event(other, 1984, "", [["e", post_id, "spam"], ["p", public_key(member)]], now)
+        )
+    expired_poll = sign_event(
+        member,
+        1068,
+        "Old poll?",
+        [
+            ["option", "a", "A"],
+            ["option", "b", "B"],
+            ["endsAt", str(now + 3600)],
+            ["expiration", str(now - 31 * 86400)],
+        ],
+        created_at=now - 300,
+    )
+    store.add_event(expired_poll)
+    vote = sign_event(other, 1018, "", [["e", expired_poll["id"]], ["response", "a"]], now - 100)
+    store.add_event(vote)
+
+    live_ids = set()
+    for i in range(20):
+        live = sign_event(member, 1, f"live post {i}", [["t", "live"]], created_at=now - 100 + i)
+        store.add_event(live)
+        live_ids.add(live["id"])
+    store.close()
+
+    env = {"CHAUPAL_HOUSEKEEPING_INTERVAL": "1", "CHAUPAL_HOUSEKEEPING_BATCH_SIZE": "25"}
+    started = [relays.start(env=env) for _ in range(4)]
+    for port, _ in started:
+        relays.wait_ready(port)
+
+    def remaining():
+        sql = "SELECT count(*) FROM events WHERE expires_at IS NOT NULL"
+        return observer.db.execute(sql).fetchone()[0]
+
+    observer = Store(relays.db)
+    deadline = time.monotonic() + 10
+    while remaining() == 501 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert 0 < remaining() < 501
+    first_posts = threading.Barrier(5, timeout=10)
+    resume = threading.Event()
+    stop_posting = threading.Event()
+    posting_deadline = [float("inf")]
+
+    new_ids: set[str] = set()
+    latencies: list[float] = []
+    errors: list[str] = []
+    lock = threading.Lock()
+
+    def post_from_worker(worker_index: int, port: int) -> None:
+        ws = connect(f"ws://127.0.0.1:{port}")
+        try:
+            i = 0
+            while i < 50 or (not stop_posting.is_set() and time.monotonic() < posting_deadline[0]):
+                event = sign_event(member, 1, f"concurrent w{worker_index}-{i}", created_at=now)
+                if i == 1:
+                    first_posts.wait()
+                    assert resume.wait(10)
+                t0 = time.monotonic()
+                ok = publish(ws, event)
+                dt = time.monotonic() - t0
+                with lock:
+                    latencies.append(dt)
+                    if ok:
+                        new_ids.add(event["id"])
+                    else:
+                        errors.append(f"worker {worker_index} event {i} rejected")
+                i += 1
+        finally:
+            ws.close()
+
+    threads = [
+        threading.Thread(target=post_from_worker, args=(idx, port))
+        for idx, (port, _) in enumerate(started)
+    ]
+    for thread in threads:
+        thread.start()
+    first_posts.wait()
+    before = remaining()
+    deadline = time.monotonic() + 5
+    while remaining() == before and time.monotonic() < deadline:
+        time.sleep(0.02)
+    after = remaining()
+    posting_deadline[0] = time.monotonic() + 10
+    resume.set()
+    # Keep posting until a committed batch lowers the count (or the deadline passes).
+    resumed_count = None
+    overlap = False
+    while any(thread.is_alive() for thread in threads) and time.monotonic() < posting_deadline[0]:
+        with lock:
+            acknowledged = len(new_ids)
+        if acknowledged > len(threads):
+            current = remaining()
+            if resumed_count is None:
+                resumed_count = current
+            elif current < resumed_count:
+                overlap = any(thread.is_alive() for thread in threads)
+                stop_posting.set()
+                break
+        time.sleep(0.005)
+    stop_posting.set()
+    for thread in threads:
+        thread.join()
+
+    assert not errors
+    assert len(new_ids) >= 200
+    assert len(latencies) == len(new_ids)
+    assert sum(dt < 0.5 for dt in latencies) / len(latencies) >= 0.95
+    assert max(latencies) < 2.0
+    assert 0 < after < before
+    assert overlap
+    observer.close()
+
+    # Wait for background housekeeping to finish clearing expired events and dependents.
+    check = Store(relays.db)
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            expired_left = check.db.execute(
+                "SELECT COUNT(*) FROM events WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                (int(time.time()),),
+            ).fetchone()[0]
+            if expired_left == 0:
+                break
+            time.sleep(0.2)
+
+        assert expired_left == 0
+        assert (
+            check.db.execute(
+                "SELECT COUNT(*) FROM events WHERE kind IN (7, 1018, 1984)"
+            ).fetchone()[0]
+            == 0
+        )
+        assert check.db.execute("SELECT COUNT(*) FROM hidden_posts").fetchone()[0] == 0
+        assert check.db.execute("SELECT COUNT(*) FROM hide_reasons").fetchone()[0] == 0
+
+        remaining_ids = {row[0] for row in check.db.execute("SELECT id FROM events")}
+        assert remaining_ids == live_ids | new_ids
+    finally:
+        check.close()
+
+    for log_path in relays.tmp_path.glob("relay-*.log"):
+        content = log_path.read_text()
+        assert "Traceback" not in content
+        assert "ERROR" not in content

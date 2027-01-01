@@ -386,3 +386,34 @@ def test_snapshot_rollback_and_reset_primary(store, backup, member_key):
 def test_rejects_cleartext_remote(backup, peer):
     with pytest.raises(ValueError, match="wss"):
         Sync(backup, Settings(), peer).run("ws://relay.example")
+
+
+def test_backup_cannot_restore_dependents_after_primary_cleanup(
+    primary, backup, settings, store, member_key, peer
+):
+    from chaupal.polls import POLL, VOTE
+
+    poll = sign_event(member_key, POLL, "Lunch?", [["expiration", "1"]])
+    target = ["e", poll["id"]]
+    dependents = [
+        sign_event(member_key, 7, "+", [target]),
+        sign_event(member_key, VOTE, "", [target, ["response", "a"]]),
+        sign_event(member_key, REPORT_KIND, "", [target]),
+    ]
+    for relay in (store, backup):
+        for event in [poll, *dependents]:
+            assert relay.add_event(event)
+    import asyncio
+
+    from chaupal.app import _run_housekeeping_cycle
+
+    asyncio.run(_run_housekeeping_cycle(store, Settings(housekeeping_interval=0)))
+    assert all(backup.has_event(e["id"]) for e in dependents)
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert sync.skipped == 3
+    for event in dependents:
+        assert not store.has_event(event["id"])
+        assert not store.add_event(event)
+    assert not store.add_event(sign_event(member_key, 7, "-", [target]))
+    assert store.add_event(sign_event(member_key, 1, "reply", [target]))

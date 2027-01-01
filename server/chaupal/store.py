@@ -13,6 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import migrations, registrations
@@ -20,12 +21,16 @@ from .communities import APPROVAL_KIND, COMMUNITY_POST_KIND
 from .event_index import REPORT_KIND, expires_at, insert_tags, replacement_key
 from .events import HEX_64, is_int, is_text
 from .handles import lookalike
-from .polls import POLL, VOTE, Poll
+from .polls import POLL, VOTE, Poll, referenced_poll
 from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
 ID_MODERATED_KINDS = (1, POLL, COMMUNITY_POST_KIND)
 DELETION_KIND = 5
+RETENTION = 30 * 86400
+REACTION_KIND = 7
+WORKSHOP_KIND = 31923
+HOUSEKEEPING_BUSY_SECONDS = 0.25
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
 # Profiles, long notices and calendar events can be replaced by a newer version, so a hide
 # covers the author's slot for them, not one event id.
@@ -84,6 +89,73 @@ def parse_address(address: str) -> tuple[int, str, str] | None:
     return kind, pubkey, d
 
 
+@dataclass
+class HousekeepingStats:
+    expired_events: int = 0
+    likes: int = 0
+    votes: int = 0
+    approvals: int = 0
+    reports: int = 0
+    hidden_posts: int = 0
+    hide_reasons: int = 0
+    workshop_registrations: int = 0
+    signup_tickets: int = 0
+
+    @property
+    def total_events(self) -> int:
+        return self.expired_events + self.likes + self.votes + self.reports + self.approvals
+
+    def add(self, other: "HousekeepingStats") -> None:
+        self.expired_events += other.expired_events
+        self.likes += other.likes
+        self.votes += other.votes
+        self.approvals += other.approvals
+        self.reports += other.reports
+        self.hidden_posts += other.hidden_posts
+        self.hide_reasons += other.hide_reasons
+        self.workshop_registrations += other.workshop_registrations
+        self.signup_tickets += other.signup_tickets
+
+
+def _reaction_target_id(event: dict) -> str | None:
+    """Per NIP-25, the target event id is the last non-empty 'e' tag."""
+    for tag in reversed(event["tags"]):
+        if len(tag) >= 2 and tag[0] == "e" and tag[1]:
+            return tag[1]
+    return None
+
+
+def _was_expired(conn: sqlite3.Connection, target: str | None) -> bool:
+    return bool(
+        target and conn.execute("SELECT 1 FROM expired_ids WHERE id = ?", (target,)).fetchone()
+    )
+
+
+def _report_targets_expired(
+    conn: sqlite3.Connection,
+    report: dict,
+) -> bool:
+    tags = [tag for tag in report["tags"] if len(tag) >= 2]
+    target = next((tag for tag in tags if tag[0] == "e"), None)
+    address = next((tag for tag in tags if tag[0] == "a"), None)
+    slot = parse_address(address[1]) if address else None
+    if slot:
+        kind, pubkey, d = slot
+        live = conn.execute(
+            "SELECT 1 FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?",
+            (pubkey, kind, d),
+        ).fetchone()
+        if live:
+            return False
+        if conn.execute(
+            "SELECT 1 FROM expired_slots WHERE kind=? AND pubkey=? AND replacement_key=?", slot
+        ).fetchone():
+            return True
+    if not target:
+        return False
+    return _was_expired(conn, target[1])
+
+
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
@@ -109,7 +181,7 @@ class Store:
             raise
 
     def _use_wal(self) -> None:
-        """WAL lets processes read while another one writes."""
+        """Enable WAL mode."""
         for attempt in range(WAL_TRIES):
             try:
                 # Check before changing the journal mode, including after a lock retry.
@@ -120,6 +192,170 @@ class Store:
                 if "locked" not in str(error) or attempt == WAL_TRIES - 1:
                     raise
                 time.sleep(WAL_RETRY_SECONDS)
+
+    # ------------------------------------------------------------ housekeeping
+
+    def start_housekeeping(self, conn, interval):
+        now = self.now()
+        with conn:
+            if not conn.execute(
+                "UPDATE relay_state SET value=? WHERE key='housekeeping' AND "
+                "(CAST(value AS REAL)<0 OR CAST(value AS REAL)<=?)",
+                (now, now - interval),
+            ).rowcount:
+                return None
+
+        # Resolve report addresses once outside the write transaction.
+        reports = {}
+        for row in conn.execute("SELECT id, raw FROM events WHERE kind=?", (REPORT_KIND,)):
+            tags = [t for t in json.loads(row["raw"])["tags"] if len(t) >= 2]
+            target = next((t[1] for t in tags if t[0] == "e"), None)
+            address = next((t[1] for t in tags if t[0] == "a"), None)
+            slot = parse_address(address) if address else None
+            if slot:
+                current = conn.execute(
+                    "SELECT id FROM events WHERE kind=? AND pubkey=? AND replacement_key=?", slot
+                ).fetchone()
+                if current:
+                    target = current[0]
+            if target:
+                reports.setdefault(target, []).append(row["id"])
+
+        return now - RETENTION, reports
+
+    def housekeep_batch(self, conn, plan, batch_size):
+        cutoff, reports = plan
+        stats = HousekeepingStats()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            pruned = conn.execute(
+                "DELETE FROM expired_ids WHERE id IN (SELECT id FROM expired_ids "
+                "WHERE swept_at <= ? LIMIT ?)",
+                (cutoff, batch_size),
+            ).rowcount
+            expired_rows = conn.execute(
+                f"SELECT id, kind, pubkey, replacement_key, created_at FROM events "
+                f"WHERE expires_at < ? AND NOT {_HIDDEN_SLOT} ORDER BY expires_at LIMIT ?",
+                (cutoff, batch_size),
+            ).fetchall()
+            if not expired_rows:
+                return stats, pruned == batch_size
+
+            expired_ids = [row["id"] for row in expired_rows]
+            expired_id_set = set(expired_ids)
+            placeholders = ", ".join("?" for _ in expired_ids)
+
+            dep_likes: list[str] = []
+            dep_votes: list[str] = []
+            dep_reports: list[str] = []
+            hit_cap = False
+
+            def total_deps() -> int:
+                return len(dep_likes) + len(dep_votes) + len(dep_reports)
+
+            if total_deps() < batch_size:
+                rows = conn.execute(
+                    "SELECT DISTINCT e.id, e.raw FROM event_tags et"
+                    " JOIN events e ON e.id = et.event_id"
+                    f" WHERE et.letter = 'e' AND et.value IN ({placeholders}) AND e.kind = ?",
+                    (*expired_ids, REACTION_KIND),
+                )
+                for row in rows:
+                    if row["id"] in expired_id_set:
+                        continue
+                    if _reaction_target_id(json.loads(row["raw"])) in expired_id_set:
+                        dep_likes.append(row["id"])
+                        if total_deps() >= batch_size:
+                            hit_cap = True
+                            break
+
+            if not hit_cap and total_deps() < batch_size:
+                rows = conn.execute(
+                    "SELECT DISTINCT e.id, e.raw FROM event_tags et"
+                    " JOIN events e ON e.id = et.event_id"
+                    f" WHERE et.letter = 'e' AND et.value IN ({placeholders}) AND e.kind = ?",
+                    (*expired_ids, VOTE),
+                )
+                for row in rows:
+                    if row["id"] in expired_id_set:
+                        continue
+                    if referenced_poll(json.loads(row["raw"])) in expired_id_set:
+                        dep_votes.append(row["id"])
+                        if total_deps() >= batch_size:
+                            hit_cap = True
+                            break
+
+            consumed = {}
+            for target in expired_ids:
+                if total_deps() >= batch_size:
+                    break
+                pending = reports.get(target, [])
+                for report in reversed(pending):
+                    if total_deps() >= batch_size:
+                        break
+                    consumed[target] = consumed.get(target, 0) + 1
+                    if report not in expired_id_set:
+                        dep_reports.append(report)
+
+            dep_ids = dep_likes + dep_votes + dep_reports
+            if dep_ids:
+                dep_placeholders = ", ".join("?" for _ in dep_ids)
+                conn.execute(f"DELETE FROM events WHERE id IN ({dep_placeholders})", dep_ids)
+                stats.likes = len(dep_likes)
+                stats.votes = len(dep_votes)
+                stats.reports = len(dep_reports)
+                if len(dep_ids) + len(expired_ids) > batch_size:
+                    conn.commit()
+                    for target, n in consumed.items():
+                        del reports[target][-n:]
+                    return stats, True
+
+            # Approvals embed the full post. Remove them before releasing the hide.
+            stats.approvals = conn.execute(
+                f"DELETE FROM events WHERE id IN (SELECT event_id FROM event_tags "
+                f"WHERE letter='e' AND value IN ({placeholders})) AND kind=?",
+                (*expired_ids, APPROVAL_KIND),
+            ).rowcount
+            keys = [
+                f"slot:{row['kind']}:{row['pubkey']}:{row['replacement_key']}"
+                if row["kind"] in SLOT_KINDS
+                else f"post:{row['id']}"
+                for row in expired_rows
+            ]
+            conn.execute(
+                f"DELETE FROM dismissed_reports WHERE target_key IN ({placeholders})", keys
+            )
+            stats.hidden_posts = conn.execute(
+                f"DELETE FROM hidden_posts WHERE id IN ({placeholders})", expired_ids
+            ).rowcount
+            stats.hide_reasons = conn.execute(
+                f"DELETE FROM hide_reasons WHERE id IN ({placeholders})", expired_ids
+            ).rowcount
+
+            workshops = [
+                f"{row['kind']}:{row['pubkey']}:{row['replacement_key']}"
+                for row in expired_rows
+                if row["kind"] == WORKSHOP_KIND and row["replacement_key"]
+            ]
+            if workshops:
+                stats.workshop_registrations, stats.signup_tickets = registrations.delete_workshops(
+                    conn, workshops
+                )
+
+            # Remember targets and replacement order atomically with the deletion.
+            conn.executemany(
+                "INSERT OR IGNORE INTO expired_ids VALUES (?, ?)",
+                [(i, self.now()) for i in expired_ids],
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO expired_slots VALUES "
+                "(:kind, :pubkey, :replacement_key, :created_at, :id)",
+                [dict(row) for row in expired_rows if row["replacement_key"] is not None],
+            )
+            stats.expired_events = conn.execute(
+                f"DELETE FROM events WHERE id IN ({placeholders})", expired_ids
+            ).rowcount
+        return stats, len(expired_rows) == batch_size or pruned == batch_size
 
     def close(self) -> None:
         self.db.close()
@@ -160,6 +396,32 @@ class Store:
                 self._delete_slot(event, event["created_at"])
                 return False
             key = replacement_key(event)
+            # Both peer imports and local writes pass through this transaction.
+            kind = event["kind"]
+            if kind == APPROVAL_KIND and any(
+                len(t) >= 2 and t[0] == "e" and _was_expired(self.db, t[1]) for t in event["tags"]
+            ):
+                return False
+            if kind == REACTION_KIND and _was_expired(self.db, _reaction_target_id(event)):
+                return False
+            if kind == VOTE and _was_expired(self.db, referenced_poll(event)):
+                return False
+            if kind == REPORT_KIND and _report_targets_expired(self.db, event):
+                return False
+            if key is not None:
+                previous = self.db.execute(
+                    "SELECT created_at, id FROM expired_slots"
+                    " WHERE kind=? AND pubkey=? AND replacement_key=?",
+                    (kind, event["pubkey"], key),
+                ).fetchone()
+                if previous and (
+                    event["created_at"] < previous["created_at"]
+                    or (
+                        event["created_at"] == previous["created_at"]
+                        and event["id"] >= previous["id"]
+                    )
+                ):
+                    return False
             registrations.check_capacity(self, event, key)
             cursor = self.db.execute(
                 """

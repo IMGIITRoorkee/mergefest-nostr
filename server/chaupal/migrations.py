@@ -240,8 +240,33 @@ def _remaining_schema(db: sqlite3.Connection) -> None:
     )
 
 
+def _housekeeping(db: sqlite3.Connection) -> None:
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS expired_ids (
+            id TEXT PRIMARY KEY,
+            swept_at INTEGER NOT NULL
+        ) WITHOUT ROWID"""
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS expired_by_time ON expired_ids (swept_at)")
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS expired_slots (
+            kind INTEGER,
+            pubkey TEXT,
+            replacement_key TEXT,
+            created_at INTEGER,
+            id TEXT,
+            PRIMARY KEY (kind, pubkey, replacement_key)
+        ) WITHOUT ROWID"""
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS events_expires_at"
+        " ON events (expires_at) WHERE expires_at IS NOT NULL"
+    )
+    db.execute("INSERT OR IGNORE INTO relay_state (key, value) VALUES ('housekeeping', '-1')")
+
+
 # Append only. Each position is the user_version after that function succeeds.
-MIGRATIONS = (_replacements, _tags, _expirations, _trending, _remaining_schema)
+MIGRATIONS = (_replacements, _tags, _expirations, _trending, _remaining_schema, _housekeeping)
 VERSION = len(MIGRATIONS)
 
 

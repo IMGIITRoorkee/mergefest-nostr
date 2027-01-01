@@ -107,6 +107,56 @@ Retry with a fresh filename.
    before resuming sync jobs. If replacing the primary from a secondary, follow the
    [sync recovery instructions](../CONTRIBUTING.md#keeping-a-backup-relay-in-sync).
 
+## Housekeeping and reclaiming disk space
+
+The relay runs periodic background housekeeping to delete NIP-40 expired events and
+rows that belong only to them, preventing `chaupal.db`, backups and sync snapshots
+from growing indefinitely.
+
+### What is deleted and what is kept
+
+- **Deleted:**
+  - Events expired for more than 30 days, except hidden slots, along with their `event_tags` (via
+    `ON DELETE CASCADE`)
+  - Moderation metadata for expired post IDs (`hidden_posts` and `hide_reasons`)
+  - Likes (`kind 7`) whose last `e` tag (NIP-25) targets an expired event, because
+    the target can no longer be fetched or displayed
+  - Poll votes (`kind 1018`) targeting an expired poll, because the poll and its
+    results are no longer available
+  - Reports and dismissals when the target is removed. Public queries enforce
+    expiry immediately, but moderators can review late reports for 30 days.
+    Hidden addresses stay until unhidden, including across edits.
+  - Club approvals (kind 4550) in the same transaction as the post, because
+    their content includes a copy of it.
+  - Workshop registrations and pending signup tickets for expired `kind 31923`
+    events. If a club extends the workshop after cleanup, attendees must sign
+    up again. Extending it before cleanup preserves their seats.
+- **Kept:**
+  - Each relay keeps swept IDs for another 30 days to reject late dependent
+    writes. After that, an old dependent event can arrive again. The expired
+    original still fails its own expiration check.
+  - Per replaceable slot, expiry retains the winning timestamp and ID indefinitely.
+    A lower ID can win a tie. Author deletion blocks the entire timestamp,
+    so its inclusive cutoff is stored separately.
+  - Non-expired events and events without an `expiration` tag
+  - Replies (`kind 1` with an `e` tag referencing an expired post), because replies
+    are standalone posts that remain readable and may still hold their own context
+  - `hidden_slots`, because a moderation hide on a replaceable slot (`kind:pubkey:d`)
+    must stay in effect if the author later publishes a new version
+  - `p`-only user reports and reports pointing at a slot that has a live newer event
+
+### Coordination and disk usage
+
+One conditional update of the last start time lets one worker begin per
+interval (CHAUPAL_HOUSEKEEPING_INTERVAL, default 300 seconds). It scans
+reports once outside the write transaction. Each batch selects up to
+CHAUPAL_HOUSEKEEPING_BATCH_SIZE expired events (default 100). Dependent
+likes, votes and reports can take additional batches. Approvals always
+go with their target. The worker waits 150 ms between batches.
+
+SQLite reuses freed pages for later writes. The relay does not run VACUUM
+or force checkpoints. The file can stay the same size.
+
 ## Club pages (NIP-72)
 
 Clubs, bhawans, and departments can publish a NIP-72 community definition (`kind 34550`) listing their moderators (`["p", "<pubkey>", "", "moderator"]`). Any member can submit posts (`kind 1111`) referencing the community, and listed moderators approve them with `kind 4550`.
