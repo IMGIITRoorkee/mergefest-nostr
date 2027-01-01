@@ -81,6 +81,23 @@ def make_posts(secret: str, count: int, created_at: int) -> list[dict]:
     return [sign_event(secret, 1, f"post {i}", created_at=created_at + i) for i in range(count)]
 
 
+def test_first_subscription_gets_posts_made_before_the_reader_polls(relay, store, member_key):
+    first, later = make_posts(member_key, 2, created_at=1000)
+
+    async def run():
+        socket = FakeSocket()
+        # Both messages are ready as soon as the first connection opens.
+        socket.say("REQ", "feed", {"kinds": [1]})
+        socket.say("EVENT", first)
+        async with connected(relay, socket):
+            await until(lambda: any(m[0] == "OK" and m[2] for m in socket.got))
+            store.add_event(later)
+            await until(lambda: ["EVENT", "feed", later] in socket.got)
+            assert [m[2] for m in socket.got if m[0] == "EVENT"] == [first, later]
+
+    asyncio.run(run())
+
+
 def test_steady_client_gets_its_whole_feed_while_others_post(relay, store, member_key):
     saved = make_posts(member_key, 500, created_at=1000)
     for event in saved:

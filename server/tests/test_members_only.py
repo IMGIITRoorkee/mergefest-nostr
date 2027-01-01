@@ -1,9 +1,14 @@
+import asyncio
 import json
+import sqlite3
 from contextlib import closing
 
 import pytest
+from test_relay_queue import FakeSocket, connected, until
 
-from chaupal.events import sign_event
+from chaupal import migrations
+from chaupal.events import public_key, sign_event
+from chaupal.relay import COUNT_CONCURRENCY, Relay
 from chaupal.store import AccessError, Store
 
 URL = "wss://campus.example"
@@ -102,10 +107,129 @@ def test_migrate_existing_posts(tmp_path, member_key):
     path = str(tmp_path / "old.db")
     public = sign_event(member_key, 1, "public")
     protected = sign_event(member_key, 1, "campus", [MARK])
+    legacy = sign_event(member_key, 1, "legacy", [["members-only", "legacy"]])
+    with closing(sqlite3.connect(path)) as raw:
+        for number, apply in enumerate(migrations.MIGRATIONS[:5], start=1):
+            apply(raw)
+            raw.execute(f"PRAGMA user_version = {number}")
+        for event in (public, protected, legacy):
+            raw.execute(
+                "INSERT INTO events"
+                " (id, pubkey, created_at, kind, raw, replacement_key, expires_at)"
+                " VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+                (
+                    event["id"],
+                    event["pubkey"],
+                    event["created_at"],
+                    event["kind"],
+                    json.dumps(event),
+                ),
+            )
+        raw.commit()
+    assert migrations.migrate(path) == 5
     with closing(Store(path)) as db:
-        db.add_event(public)
-        db.add_event(protected)
-        db.db.execute("ALTER TABLE events DROP COLUMN members_only")
-    with closing(Store(path)) as db:
+        assert migrations.version(db.db) == migrations.VERSION
         assert db.query([{}], 10) == [public]
-        assert db.count([{}], member=True) == 2
+        assert db.count([{}], member=True) == 3
+
+
+def test_repost_of_members_only_note_refused(store, member_key):
+    # Repost arriving first (target note not stored yet)
+    unstored = sign_event(member_key, 1, "secret unstored", [MARK])
+    for kind in (6, 16):
+        with pytest.raises(AccessError):
+            store.add_event(sign_event(member_key, kind, json.dumps(unstored)))
+
+    # Repost of a deleted members-only note
+    deleted = sign_event(member_key, 1, "secret deleted", [MARK])
+    assert store.add_event(deleted)
+    deletion = sign_event(member_key, 5, "remove", [["e", deleted["id"]]])
+    assert store.add_event(deletion)
+    assert not store.has_event(deleted["id"])
+    for kind in (6, 16):
+        with pytest.raises(AccessError):
+            store.add_event(sign_event(member_key, kind, json.dumps(deleted)))
+
+    # Repost of a repost (nested), both unstored and after deletion
+    for inner_kind in (6, 16):
+        for outer_kind in (6, 16):
+            inner_unstored = sign_event(member_key, inner_kind, json.dumps(unstored))
+            with pytest.raises(AccessError):
+                store.add_event(sign_event(member_key, outer_kind, json.dumps(inner_unstored)))
+            inner_deleted = sign_event(member_key, inner_kind, json.dumps(deleted))
+            with pytest.raises(AccessError):
+                store.add_event(sign_event(member_key, outer_kind, json.dumps(inner_deleted)))
+
+    # Embedded note with malformed members-only tag
+    malformed = sign_event(member_key, 1, "bad tag", [["members-only", "true"]])
+    with pytest.raises(AccessError):
+        store.add_event(sign_event(member_key, 6, json.dumps(malformed)))
+
+
+def test_kind_1111_and_uppercase_e_tag_refused(store, member_key):
+    parent = sign_event(member_key, 1, "campus", [MARK])
+    public = sign_event(member_key, 1, "public")
+    store.add_event(parent)
+    store.add_event(public)
+    for tag in (["e", parent["id"]], ["E", parent["id"]], ["q", parent["id"]]):
+        with pytest.raises(AccessError, match="publicly reference"):
+            store.add_event(sign_event(member_key, 1111, "comment", [tag]))
+    with pytest.raises(AccessError, match="publicly reference"):
+        store.add_event(sign_event(member_key, 1, "reply", [["E", parent["id"]]]))
+    assert store.add_event(sign_event(member_key, 1111, "ok", [["E", public["id"]]]))
+
+
+def test_count_refresh_error_does_not_leak_slot(settings, store, member_key, monkeypatch):
+    settings.public_url = URL
+    relay = Relay(store, settings)
+    store.add_event(sign_event(member_key, 1, "campus", [MARK]))
+
+    async def run():
+        reader = FakeSocket()
+        async with connected(relay, reader):
+            await until(lambda: reader.got)
+            proof = sign_event(
+                member_key,
+                22242,
+                "",
+                [["challenge", reader.got[0][1]], ["relay", URL]],
+            )
+            reader.say("AUTH", proof)
+            await until(lambda: len(reader.got) == 2)
+            assert reader.got[1][:3] == ["OK", proof["id"], True]
+
+            def fail_active(_pubkeys):
+                raise sqlite3.OperationalError("db busy")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(store, "active_members", fail_active)
+                for i in range(COUNT_CONCURRENCY + 1):
+                    reader.say("COUNT", f"c{i}", {})
+                    await until(lambda n=i + 3: len(reader.got) == n)
+                    assert reader.got[-1] == ["CLOSED", f"c{i}", "error: could not execute count"]
+                    assert relay.active_counts == 0
+
+            reader.say("COUNT", "ok", {})
+            await until(lambda: len(reader.got) == COUNT_CONCURRENCY + 4)
+            assert reader.got[-1] == ["COUNT", "ok", {"count": 1}]
+            assert relay.active_counts == 0
+
+    asyncio.run(run())
+
+
+def test_no_membership_triggers_and_connected_keys_query(store, member_key, new_key):
+    triggers = [
+        row[0] for row in store.db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+    ]
+    assert not any("membership" in name for name in triggers)
+    assert not store.db.execute("SELECT 1 FROM relay_state WHERE key = 'membership'").fetchone()
+
+    active_pk = public_key(member_key)
+    banned_key = new_key()
+    banned_pk = public_key(banned_key)
+    store.add_member(banned_pk, "banned")
+    store.ban_member("banned")
+    unknown_pk = public_key(new_key())
+
+    assert store.active_members([active_pk, banned_pk, unknown_pk]) == {active_pk}
+    assert store.active_members([]) == set()

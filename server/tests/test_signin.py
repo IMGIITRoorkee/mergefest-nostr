@@ -16,6 +16,7 @@ from chaupal.app import create_app
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
 from chaupal.fake_provider import CLIENT_ID, CLIENT_SECRET, create_provider
+from chaupal.migrations import migrate
 from chaupal.signin import account_id
 
 SECRET = "s" * 64
@@ -37,6 +38,7 @@ def provider_app():
 
 @pytest.fixture
 def signin_settings(tmp_path):
+    migrate(str(tmp_path / "signin.db"))
     return Settings(
         db_path=str(tmp_path / "signin.db"),
         open_join=False,
@@ -233,6 +235,7 @@ def test_sign_in_needs_the_secret_when_it_is_configured(signin_settings):
 
 
 def test_without_sign_in_configured_the_secret_is_not_needed(tmp_path):
+    migrate(str(tmp_path / "plain.db"))
     app = create_app(Settings(db_path=str(tmp_path / "plain.db"), open_join=False))
     with TestClient(app) as client:
         assert client.get("/api/auth/status").json() == {
@@ -244,6 +247,7 @@ def test_without_sign_in_configured_the_secret_is_not_needed(tmp_path):
 
 
 def test_open_joining_still_works_without_sign_in(tmp_path, new_key):
+    migrate(str(tmp_path / "open.db"))
     app = create_app(Settings(db_path=str(tmp_path / "open.db")))
     with TestClient(app) as client:
         assert join(client, new_key(), "meera").status_code == 201

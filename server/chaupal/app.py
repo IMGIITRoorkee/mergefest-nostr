@@ -22,6 +22,7 @@ from .calendar import CALENDAR_KINDS, build_ics
 from .config import Settings
 from .events import HEX_64
 from .feedback import router as feedback_router
+from .migrations import SchemaError
 from .peer import router as peer_router
 from .relay import Relay
 from .signin import (
@@ -50,7 +51,10 @@ def create_app(
     """`oauth_transport` lets tests answer the provider's requests in-process."""
     settings = settings or Settings.from_env()
     settings.check()
-    store = Store(settings.db_path)
+    try:
+        store = Store(settings.db_path)
+    except SchemaError as error:
+        raise SystemExit(str(error)) from None
     relay = Relay(store, settings)
 
     app = FastAPI(title="Chaupal", version=__version__)
@@ -404,7 +408,7 @@ def relay_info(settings: Settings) -> dict:
         "description": settings.description,
         "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
         "version": __version__,
-        "supported_nips": [1, 5, 11, 40, 42, 45, 52, 70, 77, 88, 98],
+        "supported_nips": [1, 5, 9, 11, 40, 42, 45, 52, 70, 77, 88, 98],
         "limitation": {
             "max_message_length": settings.max_message_bytes,
             "max_limit": settings.max_limit,

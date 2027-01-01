@@ -22,7 +22,7 @@ from .negentropy import Negentropy
 from .nip77 import IDLE_SECONDS, MAX_ROUNDS, MAX_SCAN
 from .peer import BATCH_SIZE, encode, etag, fits_message
 from .registrations import CapacityError
-from .store import REPORT_KIND, Store
+from .store import REPORT_KIND, AccessError, Store
 
 
 def authorization(secret: str, url: str, method: str, body: bytes | None) -> str:
@@ -95,7 +95,7 @@ class Sync:
             try:
                 if self.store.add_event(event):
                     self.received += 1
-            except CapacityError as error:
+            except (CapacityError, AccessError) as error:
                 self.skip(str(error))
 
     def snapshot(self, http):

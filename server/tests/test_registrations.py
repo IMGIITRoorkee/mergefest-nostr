@@ -10,6 +10,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.registrations import registration
 from chaupal.store import Store
 
@@ -63,7 +64,11 @@ def test_legacy_workshop_queue_survives_feedback_setup(settings, new_key):
         for key, name in [(first, "tara"), (second, "mira")]:
             store.add_member(public_key(key), name)
             registration(store, public_key(key), address, "join", 0)
+        store.db.execute("DROP TABLE registrations")
         store.db.execute("ALTER TABLE workshop_registrations RENAME TO registrations")
+        store.db.execute("PRAGMA user_version = 4")
+
+    migrate(settings.db_path)
 
     with closing(create_app(settings).state.store) as store:
         assert registration(store, public_key(first), address)["seated"]

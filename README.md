@@ -99,10 +99,11 @@ The relay listens on `ws://localhost:8000`, so you can also point any other Nost
 To use more than one CPU core, run several relay processes on the same database:
 
 ```sh
+python -m chaupal.migrations
 uvicorn chaupal.app:create_app --factory --workers 4
 ```
 
-They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
+They behave like one relay: a post sent to any of them reaches subscribers on all of them, hiding a post updates feeds on all of them, and you can restart them one at a time when the database version stays the same. For a schema change, [stop all workers and migrate once](server/README.md#upgrade-the-relay) before starting the new release. `python scripts/multiprocess_demo.py` (in `server/`) shows this by killing one in the middle of a burst of posts.
 
 From `server/`, run `python -m chaupal.backup snapshot.db` to save a verified copy while the relay is running. See [backing up and restoring the relay](server/README.md) before replacing a database.
 
@@ -137,6 +138,38 @@ Signed-in members can choose **Report** below a post. Admins can open **Review r
 
 If you run a reverse proxy, preserve the public host and scheme for signed admin requests. The web feed uses subscription IDs starting with `chaupal-feed:` to receive `["VISIBILITY", subscription_id, version]` over the existing relay WebSocket. A changed version triggers a fresh query, including after a disconnect. Run one relay process for live updates. Older versions of the relay can serve stored reports and hidden posts. Do not run them against a moderated database.
 
+## Club signer (optional)
+
+Clubs can share posting access without sharing a secret key by running the separate NIP-46 remote signer process (`chaupal.signer`). Club secret keys are encrypted at rest in a separate SQLite database (`CHAUPAL_SIGNER_DB`) using a 32-byte hex master key (`CHAUPAL_SIGNER_KEY`) and never leave the signer.
+
+Generate `CHAUPAL_SIGNER_KEY` **once** and save it (for example in a `.env` file or secret store). Running the generator again creates a different key that cannot decrypt clubs already in `CHAUPAL_SIGNER_DB`, and the signer will refuse to start if the key does not match the database.
+
+From `server/`:
+
+```sh
+# Generate once and save the output:
+python -c 'import secrets; print(secrets.token_hex(32))'
+
+export CHAUPAL_SIGNER_KEY="<saved-64-char-hex-key>"
+export CHAUPAL_SIGNER_DB="signer.db"
+export CHAUPAL_RELAY_URL="ws://127.0.0.1:8000"
+export CHAUPAL_ADMINS="<relay-admin-pubkey-hex>"
+
+# Create a club key with an initial secretary as admin, then add its pubkey to the relay allowlist
+python -m chaupal.signer create-club --name "Robotics Club" --admin <secretary-pubkey-hex>
+
+# Add or remove members from the CLI (or via the "Clubs" panel in the web app)
+python -m chaupal.signer add-member <club-pubkey-hex> <member-pubkey-hex> --role member
+python -m chaupal.signer remove-member <club-pubkey-hex> <member-pubkey-hex>
+
+# Start the signer HTTP API (port 8001) and NIP-46 relay listener
+python -m chaupal.signer serve
+```
+
+In development, Vite proxies `/api/clubs` to `http://localhost:8001` with `changeOrigin: false`. In production behind a reverse proxy, route `/api/clubs/` to the signer while passing the original `Host` header and `X-Forwarded-Proto` so NIP-98 exact-URL verification succeeds.
+
+If an existing club moves to a signer-managed key, a relay admin can hide the old key's profile (kind `0`).
+
 ## Contributing
 
 Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
@@ -152,8 +185,12 @@ Set `CHAUPAL_PUBLIC_URL` to the WebSocket URL browsers use, for example
 and point the web app's `VITE_RELAY_URL` at the same address. Without a
 configured URL the relay refuses AUTH.
 
+**Upgrade the backup before the primary** if you use `CHAUPAL_PUBLIC_URL`.
+The primary sends an `AUTH` challenge first. Older backups expect `NEG-MSG`
+and stop syncing with "expected NEG-MSG" when they receive the challenge.
+
 Only kind 1 notes can carry the exact `["members-only", "1"]` marker.
-The relay refuses unmarked replies, quotes, reposts, likes and votes that
+The relay refuses unmarked replies, comments, quotes, reposts, likes and votes that
 reference a known members-only note. A public reply arriving before its
 parent stays public. Clients must mark sensitive replies themselves.
 

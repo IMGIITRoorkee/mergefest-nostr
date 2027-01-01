@@ -6,11 +6,14 @@ from fastapi.testclient import TestClient
 from chaupal.app import create_app
 from chaupal.config import Settings
 from chaupal.events import public_key
+from chaupal.migrations import migrate
 
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(db_path=str(tmp_path / "test.db"))
+    path = str(tmp_path / "test.db")
+    migrate(path)
+    return Settings(db_path=path)
 
 
 @pytest.fixture

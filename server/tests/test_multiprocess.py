@@ -22,6 +22,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.store import Store
 
 pytestmark = pytest.mark.multiprocess
@@ -95,6 +96,7 @@ class Relays:
 @pytest.fixture
 def relays(tmp_path):
     relays = Relays(tmp_path)
+    migrate(relays.db)
     yield relays
     relays.stop()
 

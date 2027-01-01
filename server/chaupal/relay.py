@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 
 from fastapi import WebSocket
 
-from . import polls
+from . import communities, polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, check_expiration, is_text
@@ -244,8 +244,6 @@ class Relay:
         self.store = store
         self.settings = settings
         self.now = now or time.time
-        self.roster_version = None
-        self.active_members: set[str] = set()
         self.clients: set[Client] = set()
         self.metrics = Metrics() if settings.metrics_token else None
         self.count_starts: deque[float] = deque()
@@ -268,13 +266,16 @@ class Relay:
         client = Client(websocket, self.settings.max_queue)
         if self.settings.public_url:
             client.answer("AUTH", client.challenge)
+        if client.loop not in self.readers:
+            # Start before the first REQ can take its snapshot, or a post arriving
+            # between that snapshot and the reader's first poll could be skipped.
+            seen = self.store.latest_seq()
+            self.wakers[client.loop] = asyncio.Event()
+            self.readers[client.loop] = asyncio.create_task(self.read_feed(client.loop, seen))
         reader = asyncio.create_task(self.read(client))
         client.writer = asyncio.create_task(client.write())
         tasks = (reader, client.writer)
         self.clients.add(client)
-        if client.loop not in self.readers:
-            self.wakers[client.loop] = asyncio.Event()
-            self.readers[client.loop] = asyncio.create_task(self.read_feed(client.loop))
         try:
             # The reader ends when the client disconnects, the writer when it can't be sent to
             # any more or drop() stopped it.
@@ -387,13 +388,12 @@ class Relay:
             client.answer("NOTICE", f"error: can't handle this {name} message")
 
     def refresh_members(self) -> None:
-        version = self.store.membership_version()
-        if version == self.roster_version:
+        authed = [client for client in self.clients if client.auth_key is not None]
+        if not authed:
             return
-        self.active_members = self.store.active_members()
-        self.roster_version = version
-        for client in self.clients:
-            if client.auth_key not in self.active_members:
+        active = self.store.active_members({client.auth_key for client in authed})
+        for client in authed:
+            if client.auth_key not in active:
                 client.auth_key = None
 
     def authenticate(self, client: Client, event: object) -> None:
@@ -404,7 +404,6 @@ class Relay:
         challenges = [t[1:] for t in event["tags"] if t and t[0] == "challenge"]
         relays = [t[1:] for t in event["tags"] if t and t[0] == "relay"]
         url = self.settings.public_url
-        self.refresh_members()
         if (
             event["kind"] != 22242
             or event["content"]
@@ -416,7 +415,7 @@ class Relay:
             or not same_relay(relays[0][0], url)
         ):
             client.answer("OK", event["id"], False, "invalid: wrong authentication event")
-        elif event["pubkey"] not in self.active_members:
+        elif event["pubkey"] not in self.store.active_members((event["pubkey"],)):
             client.answer("OK", event["id"], False, "restricted: current members only")
         else:
             client.auth_key = event["pubkey"]
@@ -467,6 +466,28 @@ class Relay:
                     False,
                     "restricted: only clubs, bhawans, and departments can post calendar events",
                 )
+            if event["kind"] == communities.COMMUNITY_KIND:
+                if member["role"] not in communities.COMMUNITY_ROLES:
+                    return (
+                        False,
+                        "restricted: only clubs, bhawans, and departments can create club pages",
+                    )
+                try:
+                    communities.validate_community(event)
+                except ValueError as error:
+                    return False, f"invalid: {error}"
+            elif event["kind"] == communities.COMMUNITY_POST_KIND:
+                try:
+                    communities.validate_post(event)
+                except ValueError as error:
+                    return False, f"invalid: {error}"
+            elif event["kind"] == communities.APPROVAL_KIND:
+                try:
+                    communities.validate_approval(event, self.store, check_state=client is not None)
+                except communities.PermissionError_ as error:
+                    return False, f"restricted: {error}"
+                except ValueError as error:
+                    return False, f"invalid: {error}"
             # A resend of a saved event (say, a bridge catching up after a restart) changes
             # nothing, so it's answered before the limit and doesn't use up a slot.
             if self.store.has_event(event["id"]):
@@ -482,6 +503,8 @@ class Relay:
                 if problem:
                     return False, f"rate-limited: {problem}"
             if not self.store.add_event(event):
+                if self.store.is_deleted(event):
+                    return False, "blocked: deleted by its author"
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"
@@ -571,17 +594,23 @@ class Relay:
             if problem:
                 client.answer("CLOSED", query_id, f"invalid: {problem}")
                 return
+        if client.auth_key is not None:
+            try:
+                self.refresh_members()
+            except sqlite3.Error:
+                client.answer("CLOSED", query_id, "error: could not execute count")
+                return
+        member = client.auth_key is not None
         if not self.reserve_count(client):
             client.answer("CLOSED", query_id, "rate-limited: too many counts, try again later")
             return
         try:
-            self.refresh_members()
-            member = client.auth_key is not None
             count = await self.run_count(filters, member)
-            self.refresh_members()
-            if member and not client.auth_key:
-                client.answer("CLOSED", query_id, "error: visibility changed, retry count")
-                return
+            if member:
+                self.refresh_members()
+                if not client.auth_key:
+                    client.answer("CLOSED", query_id, "error: visibility changed, retry count")
+                    return
         except TimeoutError:
             client.answer("CLOSED", query_id, "error: count timed out")
         except (sqlite3.Error, OverflowError, ValueError):
@@ -628,7 +657,8 @@ class Relay:
         # Nothing may await between the snapshot and subscribing, or the reader could pass
         # rows this subscription should get.
         try:
-            self.refresh_members()
+            if client.auth_key is not None:
+                self.refresh_members()
             since, version, events = self.store.snapshot(
                 filters, self.settings.max_limit, member=bool(client.auth_key)
             )
@@ -658,9 +688,8 @@ class Relay:
         if waker:
             waker.set()
 
-    async def read_feed(self, loop: asyncio.AbstractEventLoop) -> None:
+    async def read_feed(self, loop: asyncio.AbstractEventLoop, seen: int) -> None:
         """Send new feed rows to this loop's clients, in order, until they've all gone."""
-        seen = self.store.latest_seq()
         pruned_at = time.monotonic()
         waker = self.wakers[loop]
         while True:
@@ -731,6 +760,8 @@ class Relay:
 
         def allowed(client: Client) -> bool:
             nonlocal checked
+            if client.auth_key is None:
+                return False
             if not checked:
                 self.refresh_members()
                 checked = True
