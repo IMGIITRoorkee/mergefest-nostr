@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Event, Relay } from "nostr-tools";
 import { checkClock } from "../src/lib/clock";
 import { publishToRelays } from "../src/lib/myRelays";
-import { RelayPool } from "../src/lib/pool";
+import { RelayPool, retryDelay } from "../src/lib/pool";
 import { resetPostStatus, resultsFor } from "../src/lib/postStatus";
 import { FakeRelay } from "./fakeRelay";
 
@@ -179,5 +179,35 @@ describe("RelayPool", () => {
     at(C)[0].fail();
     await flush();
     expect(eose).toBe(1);
+  });
+
+  it("adds random jitter to retry delays across exponential steps", () => {
+    const failures = Array.of(0, 1, 2, 3, 4, 5, 6);
+    const bases = Array.of(1000, 2000, 4000, 8000, 16000, 30000, 30000);
+    for (let i = 0; i < failures.length; i += 1) {
+      expect(retryDelay(failures[i], () => 0)).toBe(bases[i] * 0.5);
+      expect(retryDelay(failures[i], () => 0.5)).toBe(bases[i] * 0.75);
+      expect(retryDelay(failures[i], () => 1)).toBe(bases[i]);
+    }
+  });
+
+  it("uses jittered reconnect timing in RelayPool when a relay drops", async () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const { pool } = setup();
+      pool.subscribe(B, [{ kinds: [1] }], { onevent() {} });
+      await flush();
+      at(B)[0].succeed();
+      await flush();
+      at(B)[0].drop();
+
+      // With random() === 0, equal jitter schedules the retry at 500 ms instead of 1000 ms.
+      await vi.advanceTimersByTimeAsync(499);
+      expect(at(B)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(at(B)).toHaveLength(2);
+    } finally {
+      random.mockRestore();
+    }
   });
 });

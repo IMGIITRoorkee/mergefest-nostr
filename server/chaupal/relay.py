@@ -87,6 +87,11 @@ def expire_counts(starts: deque[float], now: float) -> None:
         starts.popleft()
 
 
+def expire_reqs(starts: deque[float], now: float, window: float) -> None:
+    while starts and starts[0] <= now - window:
+        starts.popleft()
+
+
 class Client:
     """One connection, and the queue of messages waiting to be sent to it.
 
@@ -104,6 +109,7 @@ class Client:
         self.websocket = websocket
         self.max_queue = max_queue
         self.count_starts: deque[float] = deque()
+        self.req_starts: deque[float] = deque()
         # Subscription id -> the filters it asked for.
         self.subscriptions: dict[str, list[dict]] = {}
         # Subscription id -> the newest feed row its saved events already include.
@@ -219,6 +225,8 @@ class Relay:
         self.count_starts: deque[float] = deque()
         self.count_lock = Lock()
         self.active_counts = 0
+        self.req_starts: deque[float] = deque()
+        self.req_lock = Lock()
         self.negentropy = Sessions(store)
         # Held while an EVENT is handled, so that a burst of them is taken one at a time.
         self.posting = asyncio.Lock()
@@ -525,6 +533,22 @@ class Relay:
         else:
             client.answer("COUNT", query_id, {"count": count})
 
+    def reserve_req(self, client: Client) -> str | None:
+        limit = self.settings.max_reqs
+        process_limit = self.settings.max_process_reqs
+        window = self.settings.req_window_seconds
+        with self.req_lock:
+            now = self.clock()
+            expire_reqs(client.req_starts, now, window)
+            expire_reqs(self.req_starts, now, window)
+            if len(client.req_starts) >= limit:
+                return f"rate-limited: at most {limit} REQs every {window}s on one connection"
+            if len(self.req_starts) >= process_limit:
+                return f"rate-limited: at most {process_limit} REQs every {window}s on this worker"
+            client.req_starts.append(now)
+            self.req_starts.append(now)
+            return None
+
     async def on_req(self, client: Client, sub_id: object, filters: list) -> None:
         started = time.perf_counter() if self.metrics else 0.0
         if not is_text(sub_id) or not 1 <= len(sub_id) <= 64:
@@ -545,6 +569,13 @@ class Relay:
             client.subscriptions.pop(sub_id, None)
             client.since.pop(sub_id, None)
             client.answer("CLOSED", sub_id, problem)
+            return
+        # Replacing an open subscription with the same id still runs a query, so it counts.
+        rate_problem = self.reserve_req(client)
+        if rate_problem:
+            client.subscriptions.pop(sub_id, None)
+            client.since.pop(sub_id, None)
+            client.answer("CLOSED", sub_id, rate_problem)
             return
         # Replacing an open subscription doesn't add one, so it's always allowed.
         if (

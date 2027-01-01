@@ -26,11 +26,13 @@ async function expectRetryAfter(seconds: number) {
 describe("useRelay", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
     vi.stubGlobal("fetch", async () => Response.json({}));
     FakeRelay.all = [];
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -146,5 +148,31 @@ describe("useRelay", () => {
       expect(vi.getTimerCount()).toBe(0);
       expect(FakeRelay.all).toHaveLength(1);
     });
+  });
+
+  it("adds random jitter to reconnect delays so clients do not reconnect in lockstep", async () => {
+    const random = vi.spyOn(Math, "random");
+
+    random.mockReturnValue(0);
+    const first = renderHook(() => useRelay("ws://relay.test/a"));
+    await act(async () => FakeRelay.latest.succeed());
+    await act(async () => FakeRelay.latest.drop());
+
+    random.mockReturnValue(1);
+    const second = renderHook(() => useRelay("ws://relay.test/b"));
+    await act(async () => FakeRelay.latest.succeed());
+    await act(async () => FakeRelay.latest.drop());
+
+    // At 500 ms, the random=0 client reconnects while the random=1 client is still waiting.
+    await wait(500);
+    expect(FakeRelay.all.filter((r) => r.url === "ws://relay.test/a")).toHaveLength(2);
+    expect(FakeRelay.all.filter((r) => r.url === "ws://relay.test/b")).toHaveLength(1);
+
+    // At 1000 ms, the random=1 client reconnects too.
+    await wait(500);
+    expect(FakeRelay.all.filter((r) => r.url === "ws://relay.test/b")).toHaveLength(2);
+
+    first.unmount();
+    second.unmount();
   });
 });

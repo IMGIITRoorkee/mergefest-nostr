@@ -63,6 +63,10 @@ class Settings:
     # Subscriptions one connection can have open, and filters one REQ can have.
     max_subscriptions: int = 20
     max_filters: int = 10
+    # Sliding-window rate limits for REQ messages, per connection and per worker process.
+    max_reqs: int = 20
+    max_process_reqs: int = 100
+    req_window_seconds: int = 5
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
@@ -129,6 +133,9 @@ class Settings:
             ),
             max_subscriptions=_positive_int("CHAUPAL_MAX_SUBSCRIPTIONS", cls.max_subscriptions),
             max_filters=_positive_int("CHAUPAL_MAX_FILTERS", cls.max_filters),
+            max_reqs=_positive_int("CHAUPAL_MAX_REQS", cls.max_reqs),
+            max_process_reqs=_positive_int("CHAUPAL_MAX_PROCESS_REQS", cls.max_process_reqs),
+            req_window_seconds=_positive_int("CHAUPAL_REQ_WINDOW_SECONDS", cls.req_window_seconds),
         )
 
     def check(self) -> None:

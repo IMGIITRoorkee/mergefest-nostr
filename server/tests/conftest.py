@@ -10,7 +10,7 @@ from chaupal.events import public_key
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(db_path=str(tmp_path / "test.db"))
+    return Settings(db_path=str(tmp_path / "test.db"), max_reqs=100_000, max_process_reqs=100_000)
 
 
 @pytest.fixture
