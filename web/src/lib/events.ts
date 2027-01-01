@@ -53,7 +53,7 @@ export function isValidIsoDate(raw?: string): raw is string {
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
-function isValidUnixSeconds(raw?: string): raw is string {
+export function isValidUnixSeconds(raw?: string): raw is string {
   if (!raw || !DIGITS.test(raw)) return false;
   const value = Number(raw);
   return Number.isSafeInteger(value) && value > 0 && value <= MAX_UNIX_SECONDS;
@@ -169,7 +169,10 @@ export function addDaysToIsoDate(isoDate: string, days: number): string {
 }
 
 /** Format event date & time in Asia/Kolkata (IST). */
-export function formatEventSchedule(cal: CalendarEvent): { dateLabel: string; timeLabel: string } {
+export function formatEventSchedule(cal: Pick<CalendarEvent, "kind" | "start" | "end">): {
+  dateLabel: string;
+  timeLabel: string;
+} {
   if (cal.kind === 31922) {
     const startDate = isoDateToUtcNoon(cal.start);
     const startLabel = IST_DATE_FORMATTER.format(startDate);

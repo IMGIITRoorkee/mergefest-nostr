@@ -167,11 +167,26 @@ label textarea {
   color: var(--error);
 }
 
-.clock-warning {
+.clock-warning,
+.signup-changes {
   padding: 10px 12px;
   border: 1px solid var(--connecting);
   border-radius: 8px;
   background: var(--card);
+}
+
+.signup-changes {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+
+.signup-changes p {
+  margin: 0 0 8px;
+  white-space: pre-line;
+}
+
+.signup-changes > div + div {
+  margin-top: 14px;
 }
 
 .join,

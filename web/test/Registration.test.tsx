@@ -28,7 +28,14 @@ function mount(...replies: (typeof open | Error)[]) {
       close() {}
     },
   );
-  render(<Registration secret={newSecretKey()} workshop="31923:club:lab" capacity="1" />);
+  render(
+    <Registration
+      secret={newSecretKey()}
+      workshop="31923:club:lab"
+      capacity="1"
+      details={{ start: "2000000000", end: "", place: "LHC 101" }}
+    />,
+  );
   return {
     actions,
     push: (value: typeof open) => act(() => receive({ data: JSON.stringify(value) })),
