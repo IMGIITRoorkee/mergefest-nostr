@@ -54,10 +54,45 @@ Run pytest after installing the assets to exercise real proofs in CI.
    closed boxes below five are emptied. Otherwise answers are returned shuffled.
    The browser checks signatures, reconstructed root, proofs and unique
    nullifiers. Compare the organiser key and downloaded snapshot independently.
-   A dishonest server can omit answers or show different views.
+   A dishonest server can omit answers or show different views. People can
+   notice both: see [Check that your answer was counted](#check-that-your-answer-was-counted).
 6. An admin signs the box, nullifier and reason. Hiding clears the text but
    keeps its digest, proof and spent nullifier. Compare the moderator key with
    the published admin list. Copies already downloaded cannot be recalled.
+
+## Check that your answer was counted
+
+After a box closes, open it, type your backup password at the top and press
+"Check that my answer was counted". Use the backup you had when the box opened.
+
+Your backup makes one anonymous ID for each box, and your answer carries it.
+Nobody can tell whose ID it is without your backup. The page works yours out
+again and looks for it in the results, all in your browser. The relay isn't asked,
+so it doesn't learn who is checking.
+
+| The page says | What it means |
+| --- | --- |
+| Your answer is counted | It's in the results, and the words weren't changed. |
+| A moderator hid its text | It's still counted, but nobody can read it. |
+| Couldn't find an answer linked to this backup | You didn't answer, your answer never reached the relay, or the relay dropped it. The page can't tell which. |
+| This backup wasn't enrolled when this box opened | Restore the one you had then. Your answer may still be there. |
+| Fewer than five answers, so none were kept | This is on purpose, as a few answers are easy to link to people. |
+
+Each closed box also has a **results code**. Two people who open the same box
+should see the same code. If they don't, the relay showed them different
+results, or changed them in between. Hiding an answer doesn't change the code.
+
+What this can't do:
+
+- It can't prove to anyone else that the relay dropped your answer. If several
+  people can't find theirs, tell whoever opened the box.
+- It can't see a missing answer for you. Each person has to check their own.
+- The code can't say which results are right, only that they differ. Compare
+  it in person or in another app, not through this relay.
+- Someone with both your backup and its password can also see that you answered,
+  and which answer is yours.
+
+It works for boxes that closed before this was added, too.
 
 ## Measurement
 

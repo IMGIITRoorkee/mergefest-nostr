@@ -4,7 +4,15 @@ import { encrypt, decrypt } from "nostr-tools/nip49";
 import { bytesToHex } from "nostr-tools/utils";
 import { nowSeconds } from "../lib/clock";
 import { loadSecretKey, publicKeyOf } from "../lib/keys";
-import { Group, Identity, prove, verifyProof, type Proof } from "../lib/feedback";
+import {
+  Group,
+  Identity,
+  nullifierOf,
+  prove,
+  resultsCode,
+  verifyProof,
+  type Proof,
+} from "../lib/feedback";
 
 type Summary = { id: string; question: string; closed: boolean };
 type Reply = { answer: string | null; proof: Proof; moderation: Event | null };
@@ -95,12 +103,22 @@ function download(name: string, text: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+/** What a closed box says about the answer sent with `identity`. Nothing leaves the browser. */
+function findAnswer(box: Box, group: Group, identity: Identity) {
+  if (group.indexOf(identity.commitment) < 0)
+    return "This backup wasn't enrolled when this box opened. If you replaced it since, use the older one.";
+  const nullifier = nullifierOf(identity, box.event.id);
+  const mine = box.answers.find(({ proof }) => proof.nullifier === nullifier);
+  if (!mine) return "Couldn't find an answer linked to this backup. This page can't tell why.";
+  if (mine.answer === null) return "Your answer is counted, but a moderator hid its text.";
+  return "Your answer is counted.";
+}
 export default function Feedback() {
   const key = loadSecretKey();
   const pub = key ? publicKeyOf(key) : "";
   const storage = "feedback:" + pub;
   const [boxes, setBoxes] = useState<Summary[]>([]);
-  const [selected, setSelected] = useState<{ box: Box; group: Group } | null>(null);
+  const [selected, setSelected] = useState<{ box: Box; group: Group; code: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("Loading boxes...");
   const [password, setPassword] = useState("");
@@ -185,13 +203,24 @@ export default function Feedback() {
     const box: Box = await request("/boxes/" + encodeURIComponent(id));
     check(box.event.id === id);
     const group = await audit(box);
-    setSelected({ box, group });
+    const code = await resultsCode(
+      id,
+      box.answers.map((reply) => reply.proof),
+    );
+    setSelected({ box, group, code });
     return "Signatures and proofs checked. Confirm the organiser's key independently.";
   }
-  async function submit(box: Box, answer: string) {
+  function unlock() {
     const backup = localStorage.getItem(storage);
     if (!backup) throw Error("Restore your feedback backup first.");
-    const identity = new Identity(decrypt(backup, password));
+    try {
+      return new Identity(decrypt(backup, password));
+    } catch {
+      throw Error("Could not open your backup. Check the backup password.");
+    }
+  }
+  async function submit(box: Box, answer: string) {
+    const identity = unlock();
     if (selected?.box !== box) throw Error("Select this box again.");
     const group = selected.group;
     if (group.indexOf(identity.commitment) < 0)
@@ -312,7 +341,7 @@ export default function Feedback() {
       )}
       {selected &&
         (() => {
-          const { box } = selected;
+          const { box, group, code } = selected;
           const { question, closes } = JSON.parse(box.event.content);
           const id = box.event.id;
           return (
@@ -330,7 +359,25 @@ export default function Feedback() {
                   <p>
                     {box.answers.length
                       ? box.answers.length + " verified answers"
-                      : "Fewer than five answers"}
+                      : "Fewer than five answers, so none were kept"}
+                  </p>
+                  {box.answers.length > 0 && (
+                    <>
+                      <button
+                        disabled={busy}
+                        onClick={() => run(async () => findAnswer(box, group, unlock()))}
+                      >
+                        Check that my answer was counted
+                      </button>
+                      <p>
+                        This uses your feedback backup and the backup password above. Nothing is
+                        sent.
+                      </p>
+                    </>
+                  )}
+                  <p>
+                    Results code: <code>{code}</code> Anyone who opens this box should see the same
+                    code. If yours is different, the relay showed you different results.
                   </p>
                   {box.answers.map(({ answer, proof, moderation }) => (
                     <article key={proof.nullifier}>
