@@ -7,33 +7,51 @@ Run the commands from `server/` with the virtual environment active. Set
 a fresh installation, run `python -m chaupal.migrations` before starting the relay.
 For local development, `python -m chaupal.seed` also prepares a new database.
 
-If a release changes the schema, use this order.
+**Version 6 is the first release that understands rolling schema upgrades.**
+Stop all workers to upgrade from version 5 or earlier. The first rolling schema
+upgrade is a compatible change *after* version 6.
+
+SQLite stores the schema version in `PRAGMA user_version` and the oldest worker
+version it supports in the `min_worker_version` entry of `relay_state`. A worker
+(including the members and sync commands) starts when its version falls between
+these numbers, inclusive. A missing or invalid minimum blocks startup. A missing
+database or an older schema requires migration first.
+
+### Rolling upgrade
+
+Use this path only when **every** pending migration is marked `compatible=True`
+in `chaupal/migrations.py`. For example, a new column with a default can be safe
+when old writers omit it and new readers accept the default. Wait until the
+last old writer has stopped before backfilling values it could not supply.
 
 1. [Back up the database](#back-up-a-running-relay) and keep the old release.
-2. Stop all workers, the supervisor and sync jobs. If writes continued during
-   the backup, take a final snapshot before changing the database.
-3. Install the new release and run `python -m chaupal.migrations` once. It
-   reports the previous and current versions. A second command waits for the
-   SQLite writer lock, then checks the version again. If the upgrade fails,
-   leave workers stopped, correct the error and rerun the command.
-4. Start the workers, check a known post and member, then resume sync.
-   A backup relay has its own database. Upgrade it separately and keep sync
-   paused until both ends can read the same snapshot format.
+2. With the old workers still running, run `python -m chaupal.migrations` once
+   from the new release. If asked to stop workers, answer `no` and follow the
+   offline procedure below.
+3. Replace one worker at a time. Check a known member and a new post before
+   continuing. Old workers can restart because the minimum has not changed.
+   To roll back, put the previous workers back without downgrading the database.
 
-Restart workers one at a time only for releases with the same schema version.
-Code released before the version check cannot detect a newer database.
-To roll back a schema change, restore the pre-upgrade snapshot with the
-matching release. Writes after that snapshot will be lost.
+### Offline upgrade
 
-| Process | Database older than code | Database newer than code |
-| --- | --- | --- |
-| Relay, `members`, `sync` | Stop and request migration | Stop and request matching code or an older backup |
-| `python -m chaupal.migrations` | Apply pending changes | Refuse to downgrade |
-| `python -m chaupal.backup` | Copy as-is | Copy as-is |
+Use this path for any incompatible step, including a rename, removal or change
+that old writers cannot maintain. Startup checks cannot stop running workers.
 
-A missing database counts as version 0. Workers never create it on startup.
-Run the upgrade before launching a supervisor so it cannot repeatedly restart
-workers that refused a mismatched database.
+1. Stop all workers, supervisors, sync jobs and other writers. Take a
+   [final backup](#back-up-a-running-relay) and keep the matching release.
+2. Run `python -m chaupal.migrations` once from the new release. Confirm with
+   `yes` only after all workers have stopped. A blank answer, EOF or `no`
+   cancels without applying any steps. On failure, keep workers stopped,
+   correct the error and retry.
+3. Start the new workers and check a known post and member. Upgrade backup
+   relays separately. Resume sync only when both ends use the same snapshot format.
+4. To roll back across an incompatible step, stop all writers and restore the
+   pre-upgrade snapshot with the matching release. Later writes will be lost.
+
+Each incompatible migration raises the minimum to its own version. The schema,
+backfills and both version numbers commit together. The migration command refuses
+to downgrade even if old workers are allowed to start. A fresh installation or
+a repeat run at the current version needs no confirmation.
 
 ## Back up a running relay
 
@@ -99,9 +117,9 @@ Retry with a fresh filename.
    directory. Leave `restore-check.db` there.
 4. Run `CHAUPAL_DB=/srv/chaupal/chaupal.db python -m chaupal.migrations` with
    the release you plan to start. Check that the printed path matches the restored
-   copy from step 2. This upgrades an older snapshot and leaves
-   the saved backup untouched. If the version is newer, install matching code
-   or restore an older snapshot. Keep workers stopped on failure.
+   copy from step 2. Confirm that workers are stopped if prompted. This upgrades
+   an older snapshot and leaves the saved backup untouched. If the version is newer,
+   install matching code or restore an older snapshot. Keep workers stopped on failure.
 5. On success, restart the relay with its original `CHAUPAL_DB` and worker settings.
    SQLite recreates the WAL and shared-memory files. Check a known post and member
    before resuming sync jobs. If replacing the primary from a secondary, follow the

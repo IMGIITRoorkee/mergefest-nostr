@@ -82,7 +82,7 @@ def test_existing_database_only_returns_current_events(tmp_path, new_key, kind):
     db.commit()
     db.close()
 
-    migrate(path)
+    migrate(path, workers_stopped=True)
     store = Store(path)
     assert store.query([{}], 10) == [new, note]
     store.close()

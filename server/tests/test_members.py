@@ -123,7 +123,7 @@ def test_existing_database_keeps_members(tmp_path, new_key):
         )
         db.execute("INSERT INTO members VALUES (?, 'mathsdept', 'department', 1)", (pubkey,))
 
-    migrate(path)
+    migrate(path, workers_stopped=True)
     with closing(Store(path)) as store:
         assert store.member(pubkey) == {
             "pubkey": pubkey,

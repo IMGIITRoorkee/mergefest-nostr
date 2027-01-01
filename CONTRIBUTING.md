@@ -195,19 +195,27 @@ Many issues link the NIP they're about; read it before you start.
 ## Adding a migration
 
 1. Put the schema change and any required backfill in a function in
-   `server/chaupal/migrations.py`. Append it to `MIGRATIONS`. Its position,
+   `server/chaupal/migrations.py`. Append it to `MIGRATIONS` with an explicit
+   compatibility flag, e.g. `Migration(_add_index, compatible=True)`. Its position,
    starting at 1, is the new SQLite `user_version`. Leave released entries
    in place. If two branches add the same next version, the second to merge
    rebases on `main` and appends its function after the first.
-2. Use `db.execute` or `db.executemany` on the supplied connection. The runner
+2. Mark a step compatible only if it adds a table, an index or a column
+   with a default and existing readers and writers still work. Check positional
+   inserts and reads, and make sure new readers can handle rows written by old
+   workers. A new index table that old writers would leave stale needs
+   `compatible=False`, as do renames, removals and changes in meaning.
+   When in doubt, require downtime.
+3. Use `db.execute` or `db.executemany` on the supplied connection. The runner
    holds the writer lock and commits the changes and version together.
    Avoid `executescript`, commits and nested connection context managers
    because they can commit part of the upgrade early.
-3. Test upgrades with existing rows, a fresh database and a second run.
+4. Test upgrades with existing rows, a fresh database and a second run.
+   For a compatible change, test old writes and restarts alongside new writes.
    Add a small fixture from the last release if needed. From `server/`,
    `python scripts/migration_fixtures.py` rebuilds the checked-in SQL dumps
    from local Git history. Tests use those dumps offline.
-4. Update the [deployment instructions](server/README.md#upgrade-the-relay)
+5. Update the [deployment instructions](server/README.md#upgrade-the-relay)
    and describe the rollback risk in the pull request.
 
 ## Checks

@@ -47,7 +47,7 @@ def test_upgrade_matches_fresh_database(tmp_path, number):
     path, fresh = tmp_path / "old.db", tmp_path / "new.db"
     restore(path, number)
     migrations.migrate(str(fresh))
-    assert migrations.migrate(str(path)) == number
+    assert migrations.migrate(str(path), workers_stopped=True) == number
     assert schema(path) == schema(fresh)
     with closing(Store(str(path))) as store:
         assert store.member_by_handle("example")["pubkey"] == "a" * 64
@@ -59,10 +59,11 @@ def test_upgrade_matches_fresh_database(tmp_path, number):
     assert path.read_bytes() == before
 
 
-def command(path, module, *args):
+def command(path, module, *args, answer=""):
     return subprocess.run(
         [sys.executable, "-m", f"chaupal.{module}", *args],
         env={**os.environ, "CHAUPAL_DB": str(path), "CHAUPAL_SYNC_SECRET": "unused"},
+        input=answer,
         text=True,
         capture_output=True,
         timeout=20,
@@ -99,7 +100,7 @@ def test_version_gate_before_writes_or_sync(tmp_path, newer):
     with closing(sqlite3.connect(copy)) as db:
         assert migrations.version(db) == number
     if not newer:
-        assert command(copy, "migrations").returncode == 0
+        assert command(copy, "migrations", answer="yes\n").returncode == 0
         with closing(Store(str(copy))) as store:
             assert store.member_by_handle("example")
     assert path.read_bytes() == before
@@ -117,7 +118,7 @@ def test_migration_reports_restored_path_even_when_already_current(tmp_path):
     path = tmp_path / "restored copy.db"
     restore(path, 4)
     for message in ("Migrated database", "Nothing to do"):
-        result = command(path, "migrations")
+        result = command(path, "migrations", answer="yes\n")
         assert result.returncode == 0, result.stderr
         assert str(path) in result.stdout and message in result.stdout
         with closing(sqlite3.connect(path)) as db:
@@ -158,11 +159,15 @@ def test_failed_upgrade_rolls_back_schema_data_and_version(tmp_path, monkeypatch
         raise sqlite3.OperationalError("interrupted")
 
     with monkeypatch.context() as patch:
-        patch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS[:-1], fail))
+        patch.setattr(
+            migrations,
+            "MIGRATIONS",
+            (*migrations.MIGRATIONS[:-1], migrations.Migration(fail, compatible=False)),
+        )
         with pytest.raises(sqlite3.OperationalError, match="interrupted"):
-            migrations.migrate(str(path))
+            migrations.migrate(str(path), workers_stopped=True)
     assert path.read_bytes() == before
-    assert migrations.migrate(str(path)) == 0
+    assert migrations.migrate(str(path), workers_stopped=True) == 0
 
 
 @pytest.mark.multiprocess
@@ -180,7 +185,7 @@ def test_four_processes_on_old_database(tmp_path):
 
         def run(_):
             start.wait()
-            return command(relays.db, "migrations")
+            return command(relays.db, "migrations", answer="yes\n")
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(run, range(4)))
@@ -220,7 +225,7 @@ def test_already_deployed_tables_keep_their_rows(tmp_path):
             );
             INSERT INTO deleted_slots VALUES ('author', 30023, 'notice', 123);
         """)
-    migrations.migrate(str(path))
+    migrations.migrate(str(path), workers_stopped=True)
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT event_id FROM dismissed_reports").fetchall() == [("event",)]
         assert db.execute("SELECT * FROM deletions").fetchall() == [("post", "author")]
@@ -230,3 +235,102 @@ def test_already_deployed_tables_keep_their_rows(tmp_path):
         assert db.execute("SELECT value FROM relay_state WHERE key='visibility'").fetchone() == (
             "fixture",
         )
+
+
+def test_upgrade_requires_confirmation_before_any_changes(tmp_path):
+    path = tmp_path / "existing.db"
+    restore(path, 0)
+    before = path.read_bytes()
+    for answer in ("", "no\n"):
+        result = command(path, "migrations", answer=answer)
+        assert result.returncode == 1
+        assert "stop all workers first" in result.stderr
+        assert path.read_bytes() == before
+    assert command(path, "migrations", answer="yes\n").returncode == 0
+    for target in (path, tmp_path / "fresh.db"):
+        result = command(target, "migrations")
+        assert result.returncode == 0
+        assert "stop all workers first" not in result.stderr
+
+
+def add_steps(monkeypatch, *steps):
+    # Only this process gets the new release. CLI subprocesses still run the old code.
+    pending = (*migrations.MIGRATIONS, *steps)
+    monkeypatch.setattr(migrations, "MIGRATIONS", pending)
+    monkeypatch.setattr(migrations, "VERSION", len(pending))
+
+
+def test_old_worker_can_write_and_restart_after_additive_change(settings, monkeypatch):
+    path = settings.db_path
+    old_version = migrations.VERSION
+
+    def add_column(db):
+        db.execute("ALTER TABLE members ADD COLUMN badge TEXT NOT NULL DEFAULT 'pending'")
+
+    with closing(Store(path)) as old:
+        add_steps(monkeypatch, migrations.Migration(add_column, compatible=True))
+        assert migrations.migrate(path) == old_version
+        with closing(Store(path)) as new:
+            # An already running worker omits the new column.
+            old.add_member("a" * 64, "alpha")
+            assert new.member_by_handle("alpha")["badge"] == "pending"
+            with new.db:
+                new.db.execute(
+                    "INSERT INTO members (pubkey, handle, role, joined_at, badge)"
+                    " VALUES (?, 'beta', 'student', 123, 'active')",
+                    ("b" * 64,),
+                )
+            assert old.member_by_handle("beta")["role"] == "student"
+            # A restarted old worker can still write. Its migrator cannot downgrade.
+            result = command(
+                path, "members", "add", "gamma", "--pubkey", "c" * 64, "--role", "student"
+            )
+            assert result.returncode == 0, result.stderr
+            assert new.member_by_handle("gamma")["badge"] == "pending"
+            assert command(path, "migrations").returncode == 1
+            assert migrations.version(new.db) == old_version + 1
+
+
+def test_incompatible_step_raises_minimum_atomically(settings, monkeypatch):
+    path = settings.db_path
+    original = migrations.VERSION
+
+    def change(db):
+        db.execute("ALTER TABLE members RENAME COLUMN role TO membership")
+
+    def add_index(db):
+        db.execute("CREATE INDEX members_joined ON members(joined_at)")
+
+    def fail(db):
+        raise sqlite3.OperationalError("interrupted")
+
+    breaking = migrations.Migration(change, compatible=False)
+    with monkeypatch.context() as patch:
+        add_steps(patch, breaking, migrations.Migration(fail, compatible=True))
+        with pytest.raises(migrations.StopWorkersRequired):
+            migrations.migrate(path)
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            migrations.migrate(path, workers_stopped=True)
+    with closing(Store(path)) as old:
+        assert migrations.version(old.db) == original
+        old.db.execute("SELECT role FROM members")
+
+    add_steps(monkeypatch, breaking, migrations.Migration(add_index, compatible=True))
+    migrations.migrate(path, workers_stopped=True)
+    with closing(Store(path)) as new:
+        assert migrations.version(new.db) == original + 2
+        assert migrations.minimum_worker_version(new.db, original + 2) == original + 1
+    result = command(path, "members", "list")
+    assert result.returncode == 1
+    assert f"requires worker version {original + 1}" in result.stderr
+
+
+@pytest.mark.parametrize("value", [None, "invalid", "0", "999"])
+def test_worker_rejects_missing_or_invalid_minimum(settings, value):
+    with closing(sqlite3.connect(settings.db_path)) as db, db:
+        if value is None:
+            db.execute("DELETE FROM relay_state WHERE key='min_worker_version'")
+        else:
+            db.execute("UPDATE relay_state SET value=? WHERE key='min_worker_version'", (value,))
+    with pytest.raises(migrations.SchemaError, match="minimum worker version"):
+        Store(settings.db_path)

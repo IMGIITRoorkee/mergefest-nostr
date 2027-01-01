@@ -113,7 +113,7 @@ class Store:
         for attempt in range(WAL_TRIES):
             try:
                 # Check before changing the journal mode, including after a lock retry.
-                migrations.check_version(migrations.version(self.db))
+                migrations.check_worker(self.db)
                 self.db.execute("PRAGMA journal_mode=WAL")
                 return
             except sqlite3.OperationalError as error:
