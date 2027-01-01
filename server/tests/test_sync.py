@@ -9,6 +9,7 @@ import uvicorn
 
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.peer import encode
 from chaupal.store import REPORT_KIND, Store
 from chaupal.sync import Sync, authorization
@@ -23,7 +24,9 @@ def peer(settings, new_key):
 
 @pytest.fixture
 def backup(tmp_path):
-    with closing(Store(str(tmp_path / "backup.db"))) as store:
+    path = str(tmp_path / "backup.db")
+    migrate(path)
+    with closing(Store(path)) as store:
         yield store
 
 
@@ -350,7 +353,6 @@ def test_replacements_converge_and_kind_five_is_transferred(
     assert store.query([{}], 10) == backup.query([{}], 10) == [request, winner]
 
 
-@pytest.mark.skipif(not hasattr(Store, "is_deleted"), reason="Requires the deletion records in #5")
 def test_deleted_post_does_not_come_back(primary, backup, settings, store, member_key, peer):
     post = sign_event(member_key, 1, "gone")
     backup.add_event(post)

@@ -8,10 +8,11 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from chaupal import registrations
+from chaupal import migrations, registrations
 from chaupal.app import _run_housekeeping_cycle, create_app
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.polls import POLL, VOTE
 from chaupal.store import REACTION_KIND, REPORT_KIND, WORKSHOP_KIND, Store
 
@@ -34,7 +35,9 @@ def clock():
 
 @pytest.fixture
 def store(tmp_path, clock):
-    s = Store(str(tmp_path / "hk.db"), now=clock)
+    db_path = str(tmp_path / "hk.db")
+    migrate(db_path)
+    s = Store(db_path, now=clock)
     yield s
     s.close()
 
@@ -333,6 +336,7 @@ def test_legacy_auto_vacuum_none_db_still_cleans_rows(tmp_path, clock, new_key):
     raw.commit()
     raw.close()
 
+    migrate(str(db_path))
     store = Store(str(db_path), now=clock)
     assert store.db.execute("PRAGMA auto_vacuum").fetchone()[0] == 0
     author = new_key()
@@ -347,28 +351,114 @@ def test_legacy_auto_vacuum_none_db_still_cleans_rows(tmp_path, clock, new_key):
     store.close()
 
 
-def test_user_version_4_migrates_to_5_with_expires_index(tmp_path, clock):
-    db_path = tmp_path / "v4.db"
-    store = Store(str(db_path), now=clock)
-    assert store.db.execute("PRAGMA user_version").fetchone()[0] == 5
-    store.db.execute("DROP INDEX IF EXISTS events_expires_at")
-    store.db.execute("PRAGMA user_version = 4")
-    store.db.commit()
-    store.close()
+def test_migration_adds_housekeeping_schema(tmp_path, clock):
+    db_path = tmp_path / "v5.db"
+    migrate(str(db_path))
+    with sqlite3.connect(db_path) as db:
+        assert migrations.version(db) == migrations.VERSION == 6
+        db.execute("DROP TABLE expired_ids")
+        db.execute("DROP TABLE expired_slots")
+        db.execute("DROP INDEX IF EXISTS events_expires_at")
+        db.execute("DELETE FROM relay_state WHERE key = 'housekeeping'")
+        db.execute("PRAGMA user_version = 5")
+        db.commit()
 
+    assert migrate(str(db_path)) == 5
     reopened = Store(str(db_path), now=clock)
     try:
-        assert reopened.db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert migrations.version(reopened.db) == 6
+        tables = {
+            r[0] for r in reopened.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
         indexes = {
             r[0] for r in reopened.db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
         }
-        assert "events_expires_at" in indexes
+        assert {"expired_ids", "expired_slots"} <= tables
+        assert {"expired_by_time", "events_expires_at"} <= indexes
+        assert (
+            reopened.db.execute(
+                "SELECT value FROM relay_state WHERE key = 'housekeeping'"
+            ).fetchone()[0]
+            == "-1"
+        )
     finally:
         reopened.close()
 
 
+def test_housekeeping_batch_holds_lock_briefly(store, clock, new_key):
+    author = new_key()
+    other = new_key()
+    expired_time = str(int(clock.t) - 10)
+    expired_ids = []
+    for i in range(500):
+        post = sign_event(
+            author,
+            1,
+            f"expired {i} " + ("x" * 120),
+            [["t", f"old{i % 5}"], ["expiration", expired_time]],
+            created_at=100 + i,
+        )
+        store.add_event(post)
+        expired_ids.append(post["id"])
+    for post_id in expired_ids[:50]:
+        store.add_event(sign_event(other, REACTION_KIND, "+", [["e", post_id]], 200))
+    for post_id in expired_ids[50:70]:
+        store.set_hidden(post_id, True, "spam")
+    for post_id in expired_ids[70:90]:
+        store.add_event(
+            sign_event(other, REPORT_KIND, "", [["e", post_id, "spam"], ["p", public_key(author)]])
+        )
+    poll = sign_event(
+        author,
+        POLL,
+        "Old poll?",
+        [["option", "a", "A"], ["option", "b", "B"], ["expiration", expired_time]],
+        created_at=250,
+    )
+    store.add_event(poll)
+    for _ in range(20):
+        voter = new_key()
+        store.add_event(sign_event(voter, VOTE, "", [["e", poll["id"]], ["response", "a"]], 260))
+    club_post = sign_event(author, 1111, "club post", [["expiration", expired_time]], 270)
+    store.add_event(club_post)
+    store.add_event(sign_event(other, 4550, json.dumps(club_post), [["e", club_post["id"]]], 271))
+    workshop = sign_event(
+        author,
+        WORKSHOP_KIND,
+        "Old workshop",
+        [["d", "ws-1"], ["start", "100"], ["expiration", expired_time]],
+        created_at=280,
+    )
+    store.add_event(workshop)
+    ws_address = f"{WORKSHOP_KIND}:{public_key(author)}:ws-1"
+    store.db.execute(
+        "INSERT INTO workshop_registrations (workshop, member, revision, active)"
+        " VALUES (?, ?, 1, 1)",
+        (ws_address, public_key(other)),
+    )
+    store.db.commit()
+
+    clock.advance(31 * 86400)
+    plan = store.start_housekeeping(store.db, 0)
+    assert plan is not None
+    durations = []
+    while True:
+        t0 = time.perf_counter()
+        _stats, more = store.housekeep_batch(store.db, plan, 100)
+        durations.append(time.perf_counter() - t0)
+        if not more:
+            break
+
+    assert durations
+    assert max(durations) < 0.1
+    assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+    assert store.db.execute("SELECT COUNT(*) FROM hidden_posts").fetchone()[0] == 0
+    assert store.db.execute("SELECT COUNT(*) FROM workshop_registrations").fetchone()[0] == 0
+
+
 def test_lifespan_runs_background_housekeeping(tmp_path, new_key):
     db_path = tmp_path / "lifespan.db"
+    migrate(str(db_path))
     settings = Settings(db_path=str(db_path), housekeeping_interval=1, housekeeping_batch_size=10)
     author = new_key()
     now = int(time.time())

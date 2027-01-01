@@ -10,21 +10,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .config import Settings
-from .store import Store
+from .migrations import version
 
 
 def _verify(path: Path) -> tuple[int, int]:
-    with closing(Store(str(path))) as store:
-        events = store.db.execute("SELECT count(*) FROM events").fetchone()[0]
-        members = store.db.execute("SELECT count(*) FROM members").fetchone()[0]
-
-    # Store enables WAL. Ensure the file we publish stands alone, then check it.
+    # Never run migrations on a backup. The previous release may need to open it.
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=DELETE")
         result = db.execute("PRAGMA integrity_check").fetchone()
         if result != ("ok",):
             raise sqlite3.DatabaseError(f"integrity check failed: {result}")
-    return events, members
+        events = db.execute("SELECT count(*) FROM events").fetchone()[0]
+        members = db.execute("SELECT count(*) FROM members").fetchone()[0]
+        return events, members
 
 
 def _publish(copy: Path, target: Path) -> None:
@@ -71,7 +69,7 @@ def backup(source: Path, target: Path, *, progress=None) -> tuple[int, int]:
             closing(sqlite3.connect(copy)) as dest,
         ):
             # Pin a read snapshot so continuous WAL writes cannot restart the copy.
-            # Check both tables before Store has a chance to initialise an empty database.
+            # Reject an empty or unrelated SQLite file.
             live.execute("BEGIN")
             live.execute("SELECT id FROM events LIMIT 1").fetchone()
             live.execute("SELECT pubkey FROM members LIMIT 1").fetchone()
@@ -92,10 +90,12 @@ def main() -> int:
     source = Path(Settings.from_env().db_path)
     try:
         events, members = backup(source, args.path)
+        with closing(sqlite3.connect(args.path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+            schema = version(db)
     except (OSError, sqlite3.Error) as error:
         print(f"Backup failed for {source}: {error}", file=sys.stderr)
         return 1
-    print(f"Verified {args.path} (events={events}, members={members})")
+    print(f"Verified {args.path} (events={events}, members={members}, version={schema})")
     return 0
 
 

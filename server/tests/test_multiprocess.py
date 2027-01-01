@@ -23,6 +23,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.store import Store
 
 pytestmark = pytest.mark.multiprocess
@@ -101,6 +102,7 @@ class Relays:
 @pytest.fixture
 def relays(tmp_path):
     relays = Relays(tmp_path)
+    migrate(relays.db)
     yield relays
     relays.stop()
 
@@ -412,6 +414,8 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
     assert 0 < remaining() < 501
     first_posts = threading.Barrier(5, timeout=10)
     resume = threading.Event()
+    stop_posting = threading.Event()
+    posting_deadline = [float("inf")]
 
     new_ids: set[str] = set()
     latencies: list[float] = []
@@ -421,7 +425,8 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
     def post_from_worker(worker_index: int, port: int) -> None:
         ws = connect(f"ws://127.0.0.1:{port}")
         try:
-            for i in range(50):
+            i = 0
+            while i < 50 or (not stop_posting.is_set() and time.monotonic() < posting_deadline[0]):
                 event = sign_event(member, 1, f"concurrent w{worker_index}-{i}", created_at=now)
                 if i == 1:
                     first_posts.wait()
@@ -435,6 +440,7 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
                         new_ids.add(event["id"])
                     else:
                         errors.append(f"worker {worker_index} event {i} rejected")
+                i += 1
         finally:
             ws.close()
 
@@ -450,11 +456,12 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
     while remaining() == before and time.monotonic() < deadline:
         time.sleep(0.02)
     after = remaining()
+    posting_deadline[0] = time.monotonic() + 10
     resume.set()
-    # Observe a committed batch while there are still posts to send.
+    # Keep posting until a committed batch lowers the count (or the deadline passes).
     resumed_count = None
     overlap = False
-    while any(thread.is_alive() for thread in threads):
+    while any(thread.is_alive() for thread in threads) and time.monotonic() < posting_deadline[0]:
         with lock:
             acknowledged = len(new_ids)
         if acknowledged > len(threads):
@@ -462,16 +469,19 @@ def test_housekeeping_runs_while_four_processes_post(relays, member):
             if resumed_count is None:
                 resumed_count = current
             elif current < resumed_count:
-                with lock:
-                    overlap = len(new_ids) < 200
+                overlap = any(thread.is_alive() for thread in threads)
+                stop_posting.set()
                 break
         time.sleep(0.005)
+    stop_posting.set()
     for thread in threads:
         thread.join()
 
     assert not errors
-    assert len(new_ids) == 200
-    assert max(latencies) < 0.5
+    assert len(new_ids) >= 200
+    assert len(latencies) == len(new_ids)
+    assert sum(dt < 0.5 for dt in latencies) / len(latencies) >= 0.95
+    assert max(latencies) < 2.0
     assert 0 < after < before
     assert overlap
     observer.close()

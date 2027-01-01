@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from chaupal import migrations
 from chaupal.filters import check_filter, matches
 from chaupal.store import Store
 
@@ -84,22 +85,23 @@ def test_backfill_rolls_back_then_retries(tmp_path, monkeypatch):
     db.commit()
     db.close()
 
-    insert = Store._insert_tags
+    insert = migrations.insert_tags
 
-    def interrupt(self, event):
-        insert(self, event)
+    def interrupt(db, event):
+        insert(db, event)
         raise RuntimeError("interrupted")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Store, "_insert_tags", interrupt)
+        patch.setattr(migrations, "insert_tags", interrupt)
         with pytest.raises(RuntimeError, match="interrupted"):
-            Store(path)
+            migrations.migrate(path)
     db = sqlite3.connect(path)
     assert db.execute("PRAGMA user_version").fetchone()[0] == 1
     assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='event_tags'").fetchone()
     db.close()
 
     for _ in range(2):
+        migrations.migrate(path)
         store = Store(path)
         assert store.db.execute("SELECT count(*) FROM event_tags").fetchone()[0] == len(events)
         assert store.query([{"#t": ["quiz"]}], 10) == events[::-1]
@@ -214,6 +216,7 @@ def test_expiration_backfill_and_replacement(tmp_path):
         )
     db.close()
     for _ in range(2):
+        migrations.migrate(path)
         store = Store(path, now=lambda: 50)
         try:
             assert store.has_event(expiring["id"])

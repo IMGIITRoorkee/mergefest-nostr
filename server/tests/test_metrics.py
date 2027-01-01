@@ -11,6 +11,7 @@ from chaupal import relay as relay_module
 from chaupal.app import create_app
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.peer import encode
 from chaupal.sync import authorization
 
@@ -45,6 +46,7 @@ def test_metrics_off_by_default(monkeypatch, tmp_path):
     assert not Settings.from_env().metrics_token
     monkeypatch.setenv("CHAUPAL_METRICS_TOKEN", "   ")
     monkeypatch.setenv("CHAUPAL_DB", str(tmp_path / "off.db"))
+    migrate(Settings.from_env().db_path)
     app = create_app()
     with TestClient(app) as client:
         assert client.get("/metrics").status_code == 404
