@@ -1466,3 +1466,93 @@ label.poll-choice {
 .tag-header a {
   color: var(--accent);
 }
+
+.post-as {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.post-as select {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.posted-by {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.club-members-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 16px;
+  background: var(--surface);
+}
+
+.club-members-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.club-members-subtitle {
+  margin: 0 0 10px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.club-members-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.club-members-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.club-members-form input {
+  flex: 1 1 200px;
+}
+
+.club-members-list {
+  list-style: none;
+  padding-left: 0;
+  margin: 0;
+}
+
+.club-members-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+
+.club-member-role {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: var(--border);
+}
+
+.club-members-empty {
+  margin: 6px 0 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
