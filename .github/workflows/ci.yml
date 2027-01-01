@@ -94,6 +94,9 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      - name: Get the files that feedback proofs need
+        run: node proofs.mjs
+
       - name: Run tests
         run: npm test
 
