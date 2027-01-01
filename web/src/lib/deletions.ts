@@ -1,5 +1,6 @@
 import { finalizeEvent, type Event } from "nostr-tools";
 import { nowSeconds } from "./clock";
+import { embeddedOriginal, REPOST_KIND, repostedId } from "./reposts";
 
 export const DELETION_KIND = 5;
 
@@ -29,6 +30,13 @@ export function removeDeleted(items: Event[], deletion: Event): Event[] {
   const targets = new Set(
     deletion.tags.filter((tag) => tag[0] === "e" && tag[1]).map((tag) => tag[1]),
   );
-  const kept = items.filter((item) => !(targets.has(item.id) && item.pubkey === deletion.pubkey));
+  const author = deletion.pubkey;
+  const kept = items.filter((item) => {
+    if (targets.has(item.id) && item.pubkey === author) return false;
+    // A repost carries a copy of the post, so it goes when the post does.
+    if (item.kind !== REPOST_KIND || !targets.has(repostedId(item) ?? "")) return true;
+    const named = item.tags.some(([name, key]) => name === "p" && key === author);
+    return !named && embeddedOriginal(item)?.pubkey !== author;
+  });
   return kept.length === items.length ? items : kept;
 }

@@ -48,6 +48,20 @@ _HIDDEN_APPROVAL = (
     " JOIN hidden_posts h ON h.id = t.value WHERE t.event_id = events.id AND t.letter = 'e')"
 )
 
+
+def _reposted(repost: dict) -> list[tuple[str, str]]:
+    """The (id, author) pairs a repost names, in its tags or in the copy it carries."""
+    ids = [t[1] for t in repost["tags"] if len(t) >= 2 and t[0] == "e"]
+    authors = [t[1] for t in repost["tags"] if len(t) >= 2 and t[0] == "p"]
+    pairs = [(i, a) for i in ids for a in authors]
+    try:
+        original = json.loads(repost["content"])
+        pairs.append((original["id"], original["pubkey"]))
+    except (ValueError, KeyError, TypeError):
+        pass
+    return [(i, a) for i, a in pairs if isinstance(i, str) and isinstance(a, str)]
+
+
 ROLES = ("student", "club", "bhawan", "department")
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
 HANDLE = re.compile(r"^[a-z0-9._-]{3,30}$")
@@ -433,6 +447,14 @@ class Store:
             (event["id"], event["pubkey"]),
         ).fetchone():
             return True
+        if event["kind"] == REPOST_KIND:
+            # A repost carries a copy of the post, so it goes when the post does.
+            return any(
+                self.db.execute(
+                    "SELECT 1 FROM deletions WHERE event_id = ? AND pubkey = ?", pair
+                ).fetchone()
+                for pair in _reposted(event)
+            )
         key = _replacement_key(event)
         return (
             key is not None
@@ -475,11 +497,20 @@ class Store:
             if row:
                 target = json.loads(row["raw"])
                 self._delete_slot(target, max(target["created_at"], request["created_at"]))
+            self._delete_reposts(tag[1], request["pubkey"])
             # Deleting a deletion request has no effect (NIP-09).
             self.db.execute(
                 "DELETE FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
                 (tag[1], request["pubkey"], DELETION_KIND),
             )
+
+    def _delete_reposts(self, post_id: str, author: str) -> None:
+        rows = self.db.execute(
+            "SELECT id, raw FROM events WHERE kind = ?", (REPOST_KIND,)
+        ).fetchall()
+        for row in rows:
+            if (post_id, author) in _reposted(json.loads(row["raw"])):
+                self.db.execute("DELETE FROM events WHERE id = ?", (row["id"],))
 
     # -------------------------------------------------------------------- feed
 

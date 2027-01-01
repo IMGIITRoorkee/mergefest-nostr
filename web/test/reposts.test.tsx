@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { finalizeEvent } from "nostr-tools";
+import { removeDeleted, signDeletion } from "../src/lib/deletions";
 import { newSecretKey } from "../src/lib/keys";
 import { buildRepost, embeddedOriginal, mergeReposts } from "../src/lib/reposts";
 
@@ -51,5 +52,15 @@ describe("reposts", () => {
   it("reposts the original when reposting a repost", () => {
     const again = buildRepost(good, "ws://relay.test", author);
     expect(again.tags[0][1]).toBe(original.id);
+  });
+
+  it("removes reposts of a post its author deleted", () => {
+    const deletion = signDeletion(original, author);
+    expect(removeDeleted([good, original], deletion)).toEqual([]);
+    expect(removeDeleted([withContent("")], deletion)).toEqual([]);
+  });
+
+  it("keeps reposts when someone else asks for the deletion", () => {
+    expect(removeDeleted([good], signDeletion(original, meera))).toEqual([good]);
   });
 });
