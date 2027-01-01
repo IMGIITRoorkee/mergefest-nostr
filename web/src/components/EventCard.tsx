@@ -8,6 +8,7 @@ import {
 } from "../lib/events";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import type { Profile } from "../lib/posts";
+import { detailsOf } from "../lib/signups";
 import { Registration } from "./Registration";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
@@ -146,6 +147,7 @@ export function EventCard({
               secret={secretKey}
               workshop={`31923:${event.pubkey}:${event.dTag}`}
               capacity={capacity}
+              details={detailsOf(event.rawTags)}
             />
           )}
           <div className="event-actions">

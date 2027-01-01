@@ -13,6 +13,7 @@ import { Feed } from "./components/Feed";
 import { FollowingFeed } from "./components/FollowingFeed";
 import { Join } from "./components/Join";
 import { SharedPost } from "./components/SharedPost";
+import { SignupChanges } from "./components/SignupChanges";
 import { VerifyNotice } from "./components/VerifyNotice";
 import { PendingPosts } from "./components/PendingPosts";
 import { RelaySettings } from "./components/RelaySettings";
@@ -344,6 +345,7 @@ export default function App() {
           <>
             {error && <p className="error">{error}</p>}
             <ClockWarning />
+            {secretKey && <SignupChanges key={pubkey} secret={secretKey} handles={handles} />}
             {postCode !== null && (
               <SharedPost
                 key={postCode}

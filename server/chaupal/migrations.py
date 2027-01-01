@@ -8,6 +8,7 @@ from contextlib import closing
 
 from .config import Settings
 from .event_index import REPORT_KIND, expires_at, insert_tags, replacement_key
+from .registrations import event_details
 
 
 def _replacements(db: sqlite3.Connection) -> None:
@@ -240,8 +241,31 @@ def _remaining_schema(db: sqlite3.Connection) -> None:
     )
 
 
+def _seen_details(db: sqlite3.Connection) -> None:
+    """What each person last saw of the event they signed up for, as JSON."""
+    db.execute("ALTER TABLE workshop_registrations ADD COLUMN seen TEXT NOT NULL DEFAULT '{}'")
+    db.execute("CREATE INDEX registrations_member ON workshop_registrations (member, active)")
+    # Nobody is told about changes from before this. Events that are already gone count as seen.
+    workshops = db.execute("SELECT DISTINCT workshop FROM workshop_registrations").fetchall()
+    for (workshop,) in workshops:
+        _, author, key = workshop.split(":", 2)
+        row = db.execute(
+            "SELECT raw, EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = e.pubkey"
+            " AND h.kind = e.kind AND h.key = e.replacement_key) FROM events e"
+            " WHERE kind = 31923 AND pubkey = ? AND replacement_key = ?",
+            (author, key),
+        ).fetchone()
+        seen = event_details(json.loads(row[0])) if row else {}
+        if not row or row[1]:
+            seen["removed"] = True
+        db.execute(
+            "UPDATE workshop_registrations SET seen = ? WHERE workshop = ?",
+            (json.dumps(seen), workshop),
+        )
+
+
 # Append only. Each position is the user_version after that function succeeds.
-MIGRATIONS = (_replacements, _tags, _expirations, _trending, _remaining_schema)
+MIGRATIONS = (_replacements, _tags, _expirations, _trending, _remaining_schema, _seen_details)
 VERSION = len(MIGRATIONS)
 
 

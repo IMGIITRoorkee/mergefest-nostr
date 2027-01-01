@@ -1,41 +1,26 @@
-import { finalizeEvent, nip98 } from "nostr-tools";
 import { useEffect, useState } from "react";
-import { nowSeconds } from "../lib/clock";
+import {
+  describeChange,
+  signupRequest,
+  signupsChanged,
+  type EventDetails,
+  type SignupStatus,
+} from "../lib/signups";
 
-type Status = {
-  revision: number;
-  seated: boolean;
-  position: number;
-  available: number;
-  taken?: number;
-  waiting?: number;
+type Props = {
+  secret: Uint8Array;
+  workshop: string;
+  capacity: string;
+  /** What the card shows. Saved on joining, to say later what changed. */
+  details: EventDetails;
 };
 
-async function request(secret: Uint8Array, workshop: string, action: string, revision?: number) {
-  const url = new URL("/api/registrations", window.location.origin);
-  const payload = { workshop, action, revision };
-  const authorization = await nip98.getToken(
-    url.href,
-    "POST",
-    (event) => finalizeEvent({ ...event, created_at: nowSeconds() }, secret),
-    true,
-    payload,
-  );
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { Authorization: authorization, "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(10000),
-  });
-  if (response.status === 403 || response.status === 404) return null;
-  if (!response.ok) throw new Error((await response.json()).detail);
-  return response.json();
+function sameDetails(a: EventDetails, b: EventDetails) {
+  return a.start === b.start && a.end === b.end && a.place === b.place;
 }
 
-type Props = { secret: Uint8Array; workshop: string; capacity: string };
-
-export function Registration({ secret, workshop, capacity }: Props) {
-  const [status, setStatus] = useState<Status>();
+export function Registration({ secret, workshop, capacity, details }: Props) {
+  const [status, setStatus] = useState<SignupStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -50,7 +35,7 @@ export function Registration({ secret, workshop, capacity }: Props) {
     }
     async function connect() {
       try {
-        const result = await request(secret, workshop, "ticket");
+        const result = await signupRequest(secret, { workshop, action: "ticket" });
         if (!result) {
           if (!disposed) {
             setStatus(undefined);
@@ -60,7 +45,7 @@ export function Registration({ secret, workshop, capacity }: Props) {
         }
         const { ticket, ...snapshot } = result;
         if (disposed) return;
-        setStatus(snapshot as Status);
+        setStatus(snapshot as SignupStatus);
         setError("");
         const url = new URL("/api/registrations/live", location.origin);
         url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -88,7 +73,13 @@ export function Registration({ secret, workshop, capacity }: Props) {
     if (!status) return;
     setBusy(true);
     try {
-      await request(secret, workshop, registered ? "leave" : "join", status.revision);
+      const { revision } = status;
+      await signupRequest(
+        secret,
+        registered
+          ? { workshop, action: "leave", revision }
+          : { workshop, action: "join", revision, seen: details },
+      );
     } catch {
       setError("Reply unavailable. Checking your registration…");
     } finally {
@@ -96,6 +87,22 @@ export function Registration({ secret, workshop, capacity }: Props) {
       setStatus(undefined);
       setRefresh((value) => value + 1);
       setBusy(false);
+      signupsChanged();
+    }
+  }
+  async function gotIt(seen: EventDetails) {
+    setBusy(true);
+    try {
+      await signupRequest(secret, { workshop, action: "seen", seen });
+      // Only this message: if the event changed again meanwhile, the relay sends the newer one.
+      setStatus((now) =>
+        now?.changed && sameDetails(now.changed.new, seen) ? { ...now, changed: undefined } : now,
+      );
+    } catch {
+      // The message stays, so they can press it again.
+    } finally {
+      setBusy(false);
+      signupsChanged();
     }
   }
   return (
@@ -114,6 +121,19 @@ export function Registration({ secret, workshop, capacity }: Props) {
                     ? `${status.available} of ${capacity} places available`
                     : "Full · Waitlist open")}
       </p>
+      {status?.changed && (
+        <div className="signup-changes" role="status">
+          <p>{describeChange(status.changed)}</p>
+          <button
+            type="button"
+            className="event-btn"
+            disabled={busy || !!error}
+            onClick={() => status.changed && gotIt(status.changed.new)}
+          >
+            Got it
+          </button>
+        </div>
+      )}
       {status && status.taken === undefined && (
         <>
           {!registered && (

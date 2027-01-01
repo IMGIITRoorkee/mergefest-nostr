@@ -36,14 +36,14 @@ def event(club, limit, offset):
     return sign_event(club, 31923, "", tags, int(time.time()) - 10 + offset)
 
 
-def signed(secret, address, action="status", revision=0):
-    body = json.dumps(dict(workshop=address, action=action, revision=revision)).encode()
+def signed(secret, address, action="status", revision=0, origin="http://testserver", **extra):
+    body = json.dumps(dict(workshop=address, action=action, revision=revision, **extra)).encode()
     auth = sign_event(
         secret,
         27235,
         "",
         [
-            ["u", "http://testserver" + PATH],
+            ["u", origin + PATH],
             ["method", "POST"],
             ["payload", hashlib.sha256(body).hexdigest()],
         ],
@@ -64,6 +64,8 @@ def test_legacy_workshop_queue_survives_feedback_setup(settings, new_key):
         for key, name in [(first, "tara"), (second, "mira")]:
             store.add_member(public_key(key), name)
             registration(store, public_key(key), address, "join", 0)
+        store.db.execute("DROP INDEX registrations_member")
+        store.db.execute("ALTER TABLE workshop_registrations DROP COLUMN seen")
         store.db.execute("DROP TABLE registrations")
         store.db.execute("ALTER TABLE workshop_registrations RENAME TO registrations")
         store.db.execute("PRAGMA user_version = 4")

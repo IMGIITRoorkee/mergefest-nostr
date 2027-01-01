@@ -127,7 +127,14 @@ describe("other things we sign, with the computer's clock 20 minutes fast", () =
 
   it("dates the request to sign up for a workshop by the relay's clock", async () => {
     const fetched = vi.mocked(fetch);
-    render(<Registration secret={newSecretKey()} workshop="31923:club:lab" capacity="1" />);
+    render(
+      <Registration
+        secret={newSecretKey()}
+        workshop="31923:club:lab"
+        capacity="1"
+        details={{ start: "2000000000", end: "", place: "LHC 101" }}
+      />,
+    );
     await act(() => vi.advanceTimersByTimeAsync(0));
     const call = fetched.mock.calls.find(([url]) => String(url).endsWith("/api/registrations"));
     const token = new Headers(call?.[1]?.headers).get("Authorization")!.replace("Nostr ", "");
