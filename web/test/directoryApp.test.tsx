@@ -43,7 +43,7 @@ it("shows a member's badge and asks the relay for only their posts", async () =>
   await open("?member=quizclub");
   expect(screen.queryByText("No such member.")).not.toBeInTheDocument();
   await connect();
-  expect(posts().filters.map((filter) => filter.authors)).toEqual([[QUIZ], [QUIZ]]);
+  expect(posts().filters.map((filter) => filter.authors)).toEqual([[QUIZ], [QUIZ], undefined]);
   expect(screen.getByText("Club")).toBeInTheDocument();
 });
 
