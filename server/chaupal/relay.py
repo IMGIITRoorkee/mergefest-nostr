@@ -31,12 +31,14 @@ import asyncio
 import json
 import logging
 import math
+import secrets
 import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from threading import Lock
+from urllib.parse import urlsplit
 
 from fastapi import WebSocket
 
@@ -87,6 +89,20 @@ def expire_counts(starts: deque[float], now: float) -> None:
         starts.popleft()
 
 
+def same_relay(signed: str, configured: str) -> bool:
+    def address(url: str):
+        parts = urlsplit(url)
+        if parts.username is not None or parts.fragment or any(c.isspace() for c in url):
+            raise ValueError
+        port = parts.port if parts.port is not None else (443 if parts.scheme == "wss" else 80)
+        return parts.scheme, parts.hostname, port, parts.path.rstrip("/"), parts.query
+
+    try:
+        return address(signed) == address(configured)
+    except ValueError:
+        return False
+
+
 class Client:
     """One connection, and the queue of messages waiting to be sent to it.
 
@@ -101,6 +117,8 @@ class Client:
     """
 
     def __init__(self, websocket: WebSocket, max_queue: int):
+        self.challenge = secrets.token_urlsafe(32)
+        self.auth_key: str | None = None
         self.websocket = websocket
         self.max_queue = max_queue
         self.count_starts: deque[float] = deque()
@@ -234,6 +252,8 @@ class Relay:
         """Look after one connection until it ends. Its two tasks never outlive this call."""
         await websocket.accept()
         client = Client(websocket, self.settings.max_queue)
+        if self.settings.public_url:
+            client.answer("AUTH", client.challenge)
         if client.loop not in self.readers:
             # Start before the first REQ can take its snapshot, or a post arriving
             # between that snapshot and the reader's first poll could be skipped.
@@ -337,6 +357,8 @@ class Relay:
                 # Let the writers send it before the next one is taken. Without this, a burst
                 # fills every queue before any writer has a turn, and healthy clients are dropped.
                 await asyncio.sleep(0)
+        elif kind == "AUTH" and len(message) == 2:
+            self.authenticate(client, message[1])
         elif kind == "COUNT":
             await self.on_count(client, message[1] if len(message) > 1 else "", message[2:])
         elif kind == "REQ" and len(message) >= 3:
@@ -352,6 +374,31 @@ class Relay:
             # Only echo the type back if it's short; it's whatever the client sent.
             name = kind if len(kind) <= 16 else kind[:16] + "…"
             client.answer("NOTICE", f"error: can't handle this {name} message")
+
+    def authenticate(self, client: Client, event: object) -> None:
+        problem = check_event(event, self.settings.max_future_seconds)
+        if problem:
+            client.answer("OK", "", False, f"invalid: {problem}")
+            return
+        challenges = [t[1:] for t in event["tags"] if t and t[0] == "challenge"]
+        relays = [t[1:] for t in event["tags"] if t and t[0] == "relay"]
+        url = self.settings.public_url
+        if (
+            event["kind"] != 22242
+            or event["content"]
+            or abs(self.now() - event["created_at"]) > 600
+            or challenges != [[client.challenge]]
+            or not url
+            or len(relays) != 1
+            or len(relays[0]) != 1
+            or not same_relay(relays[0][0], url)
+        ):
+            client.answer("OK", event["id"], False, "invalid: wrong authentication event")
+        elif self.store.member(event["pubkey"]) is None:
+            client.answer("OK", event["id"], False, "restricted: current members only")
+        else:
+            client.auth_key = event["pubkey"]
+            client.answer("OK", event["id"], True, "")
 
     def on_event(self, client: Client, event: object) -> None:
         event_id = event.get("id", "") if isinstance(event, dict) else ""
@@ -373,6 +420,8 @@ class Relay:
         if problem:
             return False, f"invalid: {problem}"
         try:
+            if event["kind"] == 22242:
+                return False, "invalid: use AUTH for authentication"
             if self.store.is_banned(event["pubkey"]):
                 return False, "restricted: this key has been banned"
             problem = check_expiration(event, self.now())
