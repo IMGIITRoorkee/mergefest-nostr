@@ -544,7 +544,7 @@ def test_failed_req_answers_with_closed_and_keeps_other_subscriptions(
         send(ws, "REQ", "ok-sub", {})
         assert receive(ws) == ["EOSE", "ok-sub"]
 
-        def fail_snapshot(_filters, _max_limit):
+        def fail_snapshot(_filters, _max_limit, *, member=False):
             raise sqlite3.OperationalError("disk I/O error: /var/db")
 
         monkeypatch.setattr(store, "snapshot", fail_snapshot)

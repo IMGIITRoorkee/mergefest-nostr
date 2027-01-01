@@ -277,6 +277,35 @@ def test_disconnecting_while_loading_leaves_no_tasks(relay, store, member_key):
     asyncio.run(run())
 
 
+def test_ban_during_saved_req(relay, store, member_key):
+    relay.settings.public_url = "wss://campus.example"
+    for i in range(30):
+        store.add_event(sign_event(member_key, 1, str(i), [["members-only", "1"]]))
+
+    class Reader(FakeSocket):
+        async def send_text(self, text):
+            await super().send_text(text)
+            if self.got[-1][0] == "EVENT":
+                store.ban_member("meera")
+
+    async def run():
+        reader = Reader()
+        async with connected(relay, reader):
+            await until(lambda: reader.got)
+            proof = sign_event(
+                member_key,
+                22242,
+                "",
+                [["challenge", reader.got[0][1]], ["relay", relay.settings.public_url]],
+            )
+            reader.say("AUTH", proof)
+            reader.say("REQ", "feed", {})
+            await until(lambda: reader.got[-1][0] == "EOSE")
+            assert [msg[0] for msg in reader.got] == ["AUTH", "OK", "EVENT", "EOSE"]
+
+    asyncio.run(run())
+
+
 def test_event_becomes_json_once_per_broadcast(relay, member_key, monkeypatch):
     event = sign_event(member_key, 1, "नमस्ते")
     made = []

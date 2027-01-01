@@ -177,3 +177,22 @@ Chaupal is part of MergeFest by IMG, IIT Roorkee. See [CONTRIBUTING.md](CONTRIBU
 ## License
 
 The `/feedback` page uses GPL-3.0 libraries (snarkjs and its dependencies). The rest of the app remains MIT-licensed.
+
+## Relay authentication
+
+Set `CHAUPAL_PUBLIC_URL` to the WebSocket URL browsers use, for example
+`ws://localhost:8000` locally. Behind a proxy, use the public `wss://` URL
+and point the web app's `VITE_RELAY_URL` at the same address. Without a
+configured URL the relay refuses AUTH.
+
+**Upgrade the backup before the primary** if you use `CHAUPAL_PUBLIC_URL`.
+The primary sends an `AUTH` challenge first. Older backups expect `NEG-MSG`
+and stop syncing with "expected NEG-MSG" when they receive the challenge.
+
+Only kind 1 notes can carry the exact `["members-only", "1"]` marker.
+The relay refuses unmarked replies, comments, quotes, reposts, likes and votes that
+reference a known members-only note. A public reply arriving before its
+parent stays public. Clients must mark sensitive replies themselves.
+
+Members-only notes are excluded from backup sync. Restoring from that
+backup loses these notes. A full SQLite copy still contains them.

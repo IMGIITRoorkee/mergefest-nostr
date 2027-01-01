@@ -120,6 +120,34 @@ def test_expired_and_invalid_events_are_skipped_in_both_directions(
         assert relay.has_event(valid["id"])
 
 
+def test_backup_stays_public_with_auth(primary, backup, settings, store, member_key, peer):
+    settings.public_url = primary
+    public = sign_event(member_key, 1, "public")
+    protected = sign_event(member_key, 1, "campus", [["members-only", "1"]])
+    store.add_event(public)
+    store.add_event(protected)
+    Sync(backup, settings, peer).run(primary)
+    assert backup.has_event(public["id"])
+    assert not backup.has_event(protected["id"])
+
+
+def test_sync_skips_access_error_and_continues(primary, backup, settings, store, member_key, peer):
+    protected = sign_event(member_key, 1, "campus", [["members-only", "1"]])
+    backup.add_event(protected)
+    reply = sign_event(member_key, 1, "public reply", [["e", protected["id"]]])
+    valid = sign_event(member_key, 1, "valid public")
+    store.add_event(reply)
+    store.add_event(valid)
+    sync = Sync(backup, settings, peer)
+    sync.run(primary)
+    assert sync.skipped >= 1
+    assert not backup.has_event(reply["id"])
+    assert backup.has_event(valid["id"])
+    before = sync.skipped
+    sync.save(sign_event(member_key, 1, "bad", [["members-only", "true"]]))
+    assert sync.skipped == before + 1
+
+
 def test_expired_posts_and_reports_stay_out_of_sync(
     primary, backup, settings, store, member_key, peer
 ):

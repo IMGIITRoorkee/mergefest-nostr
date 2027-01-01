@@ -164,7 +164,7 @@ def test_largest_and_smallest_numbers_are_still_accepted(client, member_key):
 def test_unexpected_errors_are_logged_and_the_connection_stays_open(
     ws, client, member_key, store, monkeypatch, caplog
 ):
-    def broken_query(*args):
+    def broken_query(*args, **kwargs):
         raise RuntimeError("secret detail about the database")
 
     with monkeypatch.context() as patch:

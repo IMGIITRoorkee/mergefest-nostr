@@ -8,7 +8,6 @@ import base64
 import json
 import os
 import secrets
-import signal
 import socket
 import subprocess
 import sys
@@ -201,7 +200,7 @@ def test_killing_a_process_mid_burst_loses_nothing_that_was_accepted(relays, mem
     accepted = set()
     for i, event in enumerate(events):
         if i == 100:
-            victim.send_signal(signal.SIGKILL)
+            victim.kill()
         if publish(publishers[i % 4], event):
             accepted.add(event["id"])
     assert len(accepted) >= 150  # the three survivors took their share
@@ -282,6 +281,41 @@ def admin_post(relays: Relays, port: int, path: str) -> int:
     request = urllib.request.Request(url, method="POST", headers={"Authorization": header})
     with urllib.request.urlopen(request, timeout=5) as response:
         return response.status
+
+
+def test_ban_revokes_an_authenticated_socket_on_another_process(relays, member, monkeypatch):
+    url = "wss://campus.example"
+    monkeypatch.setenv("CHAUPAL_PUBLIC_URL", url)
+    author = secrets.token_hex(32)
+    store = Store(relays.db)
+    store.add_member(public_key(author), "resident")
+    store.close()
+    a, _ = relays.start()
+    b, _ = relays.start()
+    relays.wait_ready(a)
+    relays.wait_ready(b)
+    reader = relays.connect(a)
+    poster = relays.connect(b)
+    assert receive(poster)[0] == "AUTH"
+    kind, challenge = receive(reader)
+    assert kind == "AUTH"
+    proof = sign_event(member, 22242, "", [["challenge", challenge], ["relay", url]])
+    send(reader, "AUTH", proof)
+    assert receive(reader)[:3] == ["OK", proof["id"], True]
+    send(reader, "REQ", "feed", {"kinds": [1]})
+    assert receive(reader) == ["EOSE", "feed"]
+
+    tags = [["members-only", "1"]]
+    first = sign_event(author, 1, "before", tags)
+    assert publish(poster, first)
+    assert receive(reader) == ["EVENT", "feed", first]
+    assert admin_post(relays, b, f"/api/admin/bans/{public_key(member)}") == 200
+    assert publish(poster, sign_event(author, 1, "after", tags))
+    public = sign_event(author, 1, "public")
+    assert publish(poster, public)
+    assert receive(reader) == ["EVENT", "feed", public]
+    send(reader, "COUNT", "n", {"kinds": [1]})
+    assert receive(reader) == ["COUNT", "n", {"count": 1}]
 
 
 def test_hiding_a_post_reaches_feeds_on_every_process(relays, member):

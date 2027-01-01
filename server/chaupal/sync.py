@@ -22,7 +22,7 @@ from .negentropy import Negentropy
 from .nip77 import IDLE_SECONDS, MAX_ROUNDS, MAX_SCAN
 from .peer import BATCH_SIZE, encode, etag, fits_message
 from .registrations import CapacityError
-from .store import REPORT_KIND, Store
+from .store import REPORT_KIND, AccessError, Store
 
 
 def authorization(secret: str, url: str, method: str, body: bytes | None) -> str:
@@ -95,7 +95,7 @@ class Sync:
             try:
                 if self.store.add_event(event):
                     self.received += 1
-            except CapacityError as error:
+            except (CapacityError, AccessError) as error:
                 self.skip(str(error))
 
     def snapshot(self, http):
@@ -127,8 +127,11 @@ class Sync:
         have, need = set(), set()
         self.send(ws, "NEG-OPEN", "s", {}, peer.initiate().hex())
         try:
-            for _ in range(MAX_ROUNDS):
+            for round_index in range(MAX_ROUNDS):
                 reply = self.receive(ws)
+                # Stay a public reader even if the primary offers NIP-42.
+                if round_index == 0 and reply[0] == "AUTH":
+                    reply = self.receive(ws)
                 if len(reply) == 3 and reply[:2] == ["NEG-ERR", "s"]:
                     raise ValueError(f"reconciliation refused: {reply[2]}")
                 if len(reply) != 3 or reply[:2] != ["NEG-MSG", "s"]:

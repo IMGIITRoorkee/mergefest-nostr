@@ -31,12 +31,15 @@ import asyncio
 import json
 import logging
 import math
+import secrets
 import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from threading import Lock
+from urllib.parse import urlsplit
 
 from fastapi import WebSocket
 
@@ -48,7 +51,7 @@ from .filters import check_filter, matches_any
 from .metrics import Metrics
 from .nip77 import Sessions
 from .registrations import CapacityError
-from .store import Store
+from .store import AccessError, Store
 
 # Only the web feed opts into this extension. Other Nostr subscriptions are unchanged.
 FEED_PREFIX = "chaupal-feed:"
@@ -87,6 +90,24 @@ def expire_counts(starts: deque[float], now: float) -> None:
         starts.popleft()
 
 
+def same_relay(signed: str, configured: str) -> bool:
+    def address(url: str):
+        parts = urlsplit(url)
+        if parts.username is not None or parts.fragment or any(c.isspace() for c in url):
+            raise ValueError
+        port = parts.port if parts.port is not None else (443 if parts.scheme == "wss" else 80)
+        return parts.scheme, parts.hostname, port, parts.path.rstrip("/"), parts.query
+
+    try:
+        return address(signed) == address(configured)
+    except ValueError:
+        return False
+
+
+# A slow reader can lose membership while an event waits in the queue.
+Outgoing = str | Callable[[], str | None]
+
+
 class Client:
     """One connection, and the queue of messages waiting to be sent to it.
 
@@ -101,6 +122,8 @@ class Client:
     """
 
     def __init__(self, websocket: WebSocket, max_queue: int):
+        self.challenge = secrets.token_urlsafe(32)
+        self.auth_key: str | None = None
         self.websocket = websocket
         self.max_queue = max_queue
         self.count_starts: deque[float] = deque()
@@ -113,7 +136,7 @@ class Client:
         self.loop = asyncio.get_running_loop()
 
         # Each message, and what to call once it is sent.
-        self.queue: asyncio.Queue[tuple[str, Callable[[], None] | None]] = asyncio.Queue()
+        self.queue: asyncio.Queue[tuple[Outgoing, Callable[[], None] | None]] = asyncio.Queue()
         self.answers_waiting = 0
         self.live_waiting = 0
         # Set while there is room for another answer.
@@ -125,7 +148,7 @@ class Client:
         # The subscription whose saved events are being queued, and its live events, which have
         # to come after the EOSE.
         self.loading_sub: str | None = None
-        self.held: list[str] = []
+        self.held: list[Outgoing] = []
 
         # When the message being sent now was started, or None between messages.
         self.sending_since: float | None = None
@@ -135,6 +158,10 @@ class Client:
     def answer(self, *message) -> None:
         """Queue an answer. Wait for `room` first if one request can have many."""
         self._queue_answer(to_json(list(message)), self._answer_sent)
+
+    def saved_event(self, sub_id: str, event: dict, allowed: Callable[["Client"], bool]) -> None:
+        text = to_json(["EVENT", sub_id, event])
+        self._queue_answer(lambda: text if allowed(self) else None, self._answer_sent)
 
     def start_load(self, sub_id: str) -> None:
         self.loads += 1
@@ -161,7 +188,7 @@ class Client:
         self.held = []
         self.loading_sub = None
 
-    def live(self, sub_id: str, text: str) -> bool:
+    def live(self, sub_id: str, text: Outgoing) -> bool:
         """Queue a live event. Returns False if too many are waiting already."""
         if sub_id == self.loading_sub:
             self.held.append(text)
@@ -180,7 +207,10 @@ class Client:
             text, when_sent = await self.queue.get()
             self.sending_since = time.monotonic()
             try:
-                await self.websocket.send_text(text)
+                if callable(text):
+                    text = text()
+                if text is not None:
+                    await self.websocket.send_text(text)
             except Exception:
                 # The client has gone. serve() tidies up.
                 return
@@ -194,7 +224,7 @@ class Client:
             and time.monotonic() - self.sending_since >= STUCK_SECONDS
         )
 
-    def _queue_answer(self, text: str, when_sent: Callable[[], None]) -> None:
+    def _queue_answer(self, text: Outgoing, when_sent: Callable[[], None]) -> None:
         self.queue.put_nowait((text, when_sent))
         self.answers_waiting += 1
         if self.answers_waiting >= self.max_queue:
@@ -234,6 +264,8 @@ class Relay:
         """Look after one connection until it ends. Its two tasks never outlive this call."""
         await websocket.accept()
         client = Client(websocket, self.settings.max_queue)
+        if self.settings.public_url:
+            client.answer("AUTH", client.challenge)
         if client.loop not in self.readers:
             # Start before the first REQ can take its snapshot, or a post arriving
             # between that snapshot and the reader's first poll could be skipped.
@@ -337,6 +369,8 @@ class Relay:
                 # Let the writers send it before the next one is taken. Without this, a burst
                 # fills every queue before any writer has a turn, and healthy clients are dropped.
                 await asyncio.sleep(0)
+        elif kind == "AUTH" and len(message) == 2:
+            self.authenticate(client, message[1])
         elif kind == "COUNT":
             await self.on_count(client, message[1] if len(message) > 1 else "", message[2:])
         elif kind == "REQ" and len(message) >= 3:
@@ -352,6 +386,40 @@ class Relay:
             # Only echo the type back if it's short; it's whatever the client sent.
             name = kind if len(kind) <= 16 else kind[:16] + "…"
             client.answer("NOTICE", f"error: can't handle this {name} message")
+
+    def refresh_members(self) -> None:
+        authed = [client for client in self.clients if client.auth_key is not None]
+        if not authed:
+            return
+        active = self.store.active_members({client.auth_key for client in authed})
+        for client in authed:
+            if client.auth_key not in active:
+                client.auth_key = None
+
+    def authenticate(self, client: Client, event: object) -> None:
+        problem = check_event(event, self.settings.max_future_seconds)
+        if problem:
+            client.answer("OK", "", False, f"invalid: {problem}")
+            return
+        challenges = [t[1:] for t in event["tags"] if t and t[0] == "challenge"]
+        relays = [t[1:] for t in event["tags"] if t and t[0] == "relay"]
+        url = self.settings.public_url
+        if (
+            event["kind"] != 22242
+            or event["content"]
+            or abs(self.now() - event["created_at"]) > 600
+            or challenges != [[client.challenge]]
+            or not url
+            or len(relays) != 1
+            or len(relays[0]) != 1
+            or not same_relay(relays[0][0], url)
+        ):
+            client.answer("OK", event["id"], False, "invalid: wrong authentication event")
+        elif event["pubkey"] not in self.store.active_members((event["pubkey"],)):
+            client.answer("OK", event["id"], False, "restricted: current members only")
+        else:
+            client.auth_key = event["pubkey"]
+            client.answer("OK", event["id"], True, "")
 
     def on_event(self, client: Client, event: object) -> None:
         event_id = event.get("id", "") if isinstance(event, dict) else ""
@@ -373,6 +441,13 @@ class Relay:
         if problem:
             return False, f"invalid: {problem}"
         try:
+            if event["kind"] == 22242:
+                return False, "invalid: use AUTH for authentication"
+            if ["-"] in event["tags"]:
+                if not self.settings.public_url:
+                    return False, "auth-required: relay AUTH is disabled (CHAUPAL_PUBLIC_URL unset)"
+                if not client or client.auth_key != event["pubkey"]:
+                    return False, "auth-required: authenticate this connection with the signing key"
             if self.store.is_banned(event["pubkey"]):
                 return False, "restricted: this key has been banned"
             problem = check_expiration(event, self.now())
@@ -418,6 +493,8 @@ class Relay:
             if self.store.has_event(event["id"]):
                 return True, "duplicate: already have this event"
             try:
+                if event["kind"] == 1018 or self.store.members_only(event):
+                    self.store.check_access(event)
                 polls.validate(event, self.store)
             except ValueError as error:
                 return False, f"invalid: {error}"
@@ -431,7 +508,7 @@ class Relay:
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"
-        except CapacityError as error:
+        except (CapacityError, AccessError) as error:
             return False, f"invalid: {error}"
         except Exception:
             log.exception("unexpected error saving EVENT %s", event["id"])
@@ -484,10 +561,11 @@ class Relay:
         with self.count_lock:
             self.active_counts -= 1
 
-    async def run_count(self, filters: list) -> int:
+    async def run_count(self, filters: list, member: bool = False) -> int:
+        count = partial(self.store.count, member=True) if member else self.store.count
         if self.store.count_uri is None:
             try:
-                return self.store.count(filters)
+                return count(filters)
             finally:
                 self.release_count()
 
@@ -495,7 +573,7 @@ class Relay:
         # Keep its slot until the actual job finishes, even if the reader goes away.
         loop = asyncio.get_running_loop()
         try:
-            job = loop.run_in_executor(None, self.store.count, filters)
+            job = loop.run_in_executor(None, count, filters)
         except Exception:
             self.release_count()
             raise
@@ -516,11 +594,23 @@ class Relay:
             if problem:
                 client.answer("CLOSED", query_id, f"invalid: {problem}")
                 return
+        if client.auth_key is not None:
+            try:
+                self.refresh_members()
+            except sqlite3.Error:
+                client.answer("CLOSED", query_id, "error: could not execute count")
+                return
+        member = client.auth_key is not None
         if not self.reserve_count(client):
             client.answer("CLOSED", query_id, "rate-limited: too many counts, try again later")
             return
         try:
-            count = await self.run_count(filters)
+            count = await self.run_count(filters, member)
+            if member:
+                self.refresh_members()
+                if not client.auth_key:
+                    client.answer("CLOSED", query_id, "error: visibility changed, retry count")
+                    return
         except TimeoutError:
             client.answer("CLOSED", query_id, "error: count timed out")
         except (sqlite3.Error, OverflowError, ValueError):
@@ -567,7 +657,11 @@ class Relay:
         # Nothing may await between the snapshot and subscribing, or the reader could pass
         # rows this subscription should get.
         try:
-            since, version, events = self.store.snapshot(filters, self.settings.max_limit)
+            if client.auth_key is not None:
+                self.refresh_members()
+            since, version, events = self.store.snapshot(
+                filters, self.settings.max_limit, member=bool(client.auth_key)
+            )
             client.subscriptions[sub_id] = filters
             client.since[sub_id] = since
             client.start_load(sub_id)
@@ -578,7 +672,7 @@ class Relay:
                 await client.room.wait()
                 # A moderator may have hidden a result while this waited for room.
                 if not self.store.is_event_hidden(event):
-                    client.answer("EVENT", sub_id, event)
+                    client.saved_event(sub_id, event, self.delivery_check(event))
             await client.room.wait()
             client.finish_load(sub_id, self.metrics, started)
         except Exception:
@@ -654,6 +748,28 @@ class Relay:
                     else:
                         client.answer(*message)
 
+    def delivery_check(self, event: dict) -> Callable[[Client], bool]:
+        if not self.store.members_only(event):
+            return lambda client: True
+
+        checked = False
+
+        def invalidate():
+            nonlocal checked
+            checked = False
+
+        def allowed(client: Client) -> bool:
+            nonlocal checked
+            if client.auth_key is None:
+                return False
+            if not checked:
+                self.refresh_members()
+                checked = True
+                client.loop.call_soon(invalidate)
+            return client.auth_key is not None
+
+        return allowed
+
     def broadcast(self, event: dict, seq: float = math.inf, loop=None) -> None:
         """Queue a new event for every open subscription on this loop that it matches, and
         that doesn't have it already as a saved event. read_feed() passes the event's feed
@@ -663,14 +779,18 @@ class Relay:
         """
         if self.store.is_event_hidden(event):
             return
+        allowed = self.delivery_check(event)
         event_json = to_json(event)
         loop = loop or asyncio.get_running_loop()
         for client in list(self.clients):
             if client.loop is not loop:
                 continue
+            if not allowed(client):
+                continue
             for sub_id, filters in client.subscriptions.items():
                 if seq > client.since[sub_id] and matches_any(filters, event):
-                    if not client.live(sub_id, f'["EVENT", {to_json(sub_id)}, {event_json}]'):
+                    text = f'["EVENT", {to_json(sub_id)}, {event_json}]'
+                    if not client.live(sub_id, lambda c=client, t=text: t if allowed(c) else None):
                         self.drop(
                             client,
                             "error: you read too slowly, so you were disconnected",

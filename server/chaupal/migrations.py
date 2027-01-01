@@ -240,8 +240,21 @@ def _remaining_schema(db: sqlite3.Connection) -> None:
     )
 
 
+def _members_only(db: sqlite3.Connection) -> None:
+    if not any(row[1] == "members_only" for row in db.execute("PRAGMA table_info(events)")):
+        db.execute("ALTER TABLE events ADD COLUMN members_only INTEGER NOT NULL DEFAULT 0")
+    # Quarantine legacy malformed markers as well. New writes reject them.
+    for row in db.execute("SELECT id, raw FROM events"):
+        event = json.loads(row[1])
+        tags = event.get("tags")
+        if isinstance(tags, list) and any(
+            isinstance(tag, list) and tag and tag[0] == "members-only" for tag in tags
+        ):
+            db.execute("UPDATE events SET members_only = 1 WHERE id = ?", (row[0],))
+
+
 # Append only. Each position is the user_version after that function succeeds.
-MIGRATIONS = (_replacements, _tags, _expirations, _trending, _remaining_schema)
+MIGRATIONS = (_replacements, _tags, _expirations, _trending, _remaining_schema, _members_only)
 VERSION = len(MIGRATIONS)
 
 
