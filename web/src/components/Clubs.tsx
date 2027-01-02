@@ -15,6 +15,7 @@ import {
 } from "../lib/communities";
 import type { Handles } from "../lib/handles";
 import { shortKey } from "../lib/keys";
+import { useShownProfiles } from "../lib/misleadingNames";
 import { parseProfile, type Profile } from "../lib/posts";
 import { subscribeToPosts } from "../lib/relay";
 import { Post } from "./Post";
@@ -57,7 +58,8 @@ export function Clubs({
 
   const [postsById, setPostsById] = useState((): Map<string, Event> => new Map());
   const [approvalsById, setApprovalsById] = useState((): Map<string, Event> => new Map());
-  const [profiles, setProfiles] = useState<Record<string, Profile>>({});
+  const [savedProfiles, setProfiles] = useState<Record<string, Profile>>({});
+  const profiles = useShownProfiles(savedProfiles);
   const [loadedPostsKey, setLoadedPostsKey] = useState<string | null>(null);
   const [postsAttempt, setPostsAttempt] = useState(0);
   const [visibilityVersion, setVisibilityVersion] = useState(0);

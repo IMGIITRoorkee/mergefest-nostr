@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Relay } from "nostr-tools";
 import type { Handles } from "./handles";
+import { useShownProfiles } from "./misleadingNames";
 import { parseProfile, type Profile } from "./posts";
 
 type Profiles = Record<string, Profile>;
@@ -83,5 +84,5 @@ export function useMemberProfiles(relay: Relay, handles?: Handles): Profiles {
     },
     [relay, handles, shared],
   );
-  return useSyncExternalStore(subscribe, () => shared.profiles);
+  return useShownProfiles(useSyncExternalStore(subscribe, () => shared.profiles));
 }

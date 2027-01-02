@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Relay } from "nostr-tools";
+import { setMisleadingNames } from "./misleadingNames";
 import { saveHandles, saveRoles } from "./savedMembers";
 
 /** Public key -> handle, for everyone who is a member of this relay. */
@@ -35,14 +36,18 @@ export async function fetchHandles(): Promise<Handles> {
 export async function fetchRoles(): Promise<Roles> {
   const response = await fetch("/api/members");
   if (!response.ok) throw new Error(`members returned ${response.status}`);
-  const body: { members?: Array<{ pubkey: string; handle: string; role: MemberRole }> } =
-    await response.json();
+  const body: {
+    members?: Array<{ pubkey: string; handle: string; role: MemberRole; name_hidden?: boolean }>;
+  } = await response.json();
   if (!Array.isArray(body?.members)) throw new Error("members has no list");
   const roles: Roles = new Map();
   for (const member of body.members) {
     roles.set(member.pubkey, member.role);
   }
   saveRoles(roles);
+  setMisleadingNames(
+    body.members.filter((member) => member.name_hidden === true).map((member) => member.pubkey),
+  );
   return roles;
 }
 

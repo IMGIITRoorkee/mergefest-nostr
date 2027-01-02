@@ -21,5 +21,10 @@ _SHAPES = str.maketrans(
 )
 
 
+def shapes(text: str) -> str:
+    """Fold the characters people swap for each other, so lookalikes compare equal."""
+    return text.translate(_SHAPES)
+
+
 def lookalike(handle: str, protected: str) -> bool:
-    return handle.translate(_SHAPES) == protected.translate(_SHAPES)
+    return shapes(handle) == shapes(protected)

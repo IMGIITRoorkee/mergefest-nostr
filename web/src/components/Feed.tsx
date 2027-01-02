@@ -60,6 +60,7 @@ import { Report } from "./Report";
 import { Post } from "./Post";
 import { RelayStatus } from "./RelayStatus";
 import { navigate } from "../lib/route";
+import { useShownProfiles } from "../lib/misleadingNames";
 
 const PROFILE_KIND = 0;
 const POST_KIND = 1;
@@ -437,7 +438,8 @@ function PostList({
   const [restored] = useState(restore);
   const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(() => new Set(restored.keys()));
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const [profiles, setProfiles] = useState<Record<string, Profile>>({});
+  const [savedProfiles, setProfiles] = useState<Record<string, Profile>>({});
+  const profiles = useShownProfiles(savedProfiles);
   // The profile events themselves, so a member can report someone's profile.
   const [profileEvents, setProfileEvents] = useState<Record<string, Event>>({});
   const [loading, setLoading] = useState(true);

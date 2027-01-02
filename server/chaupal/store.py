@@ -20,6 +20,7 @@ from .communities import APPROVAL_KIND, COMMUNITY_POST_KIND
 from .event_index import REPORT_KIND, expires_at, insert_tags, replacement_key
 from .events import HEX_64, is_int, is_text
 from .handles import lookalike
+from .names import forbidden_characters, profile_names, skeleton
 from .polls import POLL, VOTE, Poll
 from .signin import SIGN_IN_SECONDS
 
@@ -1066,6 +1067,72 @@ class Store:
         )
         if any(lookalike(handle, row["handle"]) for row in rows):
             raise ValueError("that handle is reserved or looks too similar to a protected handle")
+
+    # ------------------------------------------------------------------ names
+
+    def _official_names(self) -> dict[str, dict[str, str]]:
+        """Skeleton of each protected name -> who may use it, as {pubkey: what to call them}.
+
+        Protected names are the handle and profile names of every club, bhawan and department,
+        and the reserved handles, which nobody may use.
+        """
+        owners: dict[str, dict[str, str]] = {}
+        rows = self.db.execute(
+            "SELECT m.pubkey, m.handle, e.raw FROM members m "
+            "LEFT JOIN events e ON e.pubkey = m.pubkey AND e.kind = 0 "
+            "WHERE m.role IN ('club', 'bhawan', 'department')"
+        )
+        for row in rows:
+            content = json.loads(row["raw"])["content"] if row["raw"] else ""
+            for name in (row["handle"], *profile_names(content)):
+                owners.setdefault(skeleton(name), {})[row["pubkey"]] = f"@{row['handle']}"
+        for handle in self.reserved_handles():
+            owners.setdefault(skeleton(handle), {})[""] = "a reserved name"
+        owners.pop("", None)
+        return owners
+
+    @staticmethod
+    def _passes_for(names: list[str], pubkey: str, official: dict[str, dict[str, str]]) -> str:
+        """Whose name one of these passes for, or "" if they are all this member's own."""
+        for name in names:
+            others = [who for key, who in official.get(skeleton(name), {}).items() if key != pubkey]
+            if others:
+                return others[0]
+        return ""
+
+    def profile_name_problem(self, event: dict) -> str | None:
+        """Why this kind 0 event's name can't be used, in words for the person who typed it."""
+        names = profile_names(event["content"])
+        for name in names:
+            problem = forbidden_characters(name)
+            if problem:
+                return problem
+        official = self._passes_for(names, event["pubkey"], self._official_names())
+        if official:
+            return (
+                f"that name looks like {official}, which is an official account here. "
+                "Please choose a different name"
+            )
+        return None
+
+    def misleading_names(self) -> list[str]:
+        """Members whose saved profile has a name no member could save now.
+
+        A profile can be older than the rule, or older than the club it now passes for.
+        """
+        official = self._official_names()
+        rows = self.db.execute(
+            "SELECT e.pubkey, e.raw FROM events e JOIN members m ON m.pubkey = e.pubkey "
+            "WHERE e.kind = 0 ORDER BY e.pubkey"
+        )
+        misleading = []
+        for row in rows:
+            names = profile_names(json.loads(row["raw"])["content"])
+            if any(forbidden_characters(name) for name in names) or self._passes_for(
+                names, row["pubkey"], official
+            ):
+                misleading.append(row["pubkey"])
+        return misleading
 
     # ------------------------------------------------------------------- bans
 
