@@ -43,9 +43,9 @@ export default function App() {
   const route = useRoute();
   const isAuthorRoute = route.page === "member" || route.page === "author";
   const [visitedFeed, setVisitedFeed] = useState(postCode === null && !isAuthorRoute);
-  useEffect(() => {
-    if (!isAuthorRoute && postCode === null) setVisitedFeed(true);
-  }, [isAuthorRoute, postCode]);
+  if (!visitedFeed && !isAuthorRoute && postCode === null) {
+    setVisitedFeed(true);
+  }
   const scrollToRestore = useRef<number | null>(null);
   const feedScroll = useRef(0);
   useLayoutEffect(() => {
