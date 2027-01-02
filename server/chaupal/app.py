@@ -39,6 +39,8 @@ from .signin import (
 from .store import Store
 
 TRENDING_CACHE_SECONDS = 60
+# A saved profile only starts or stops being misleading when an official account changes.
+MISLEADING_NAMES_CACHE_SECONDS = 30
 
 
 class HidePost(BaseModel):
@@ -121,11 +123,25 @@ def create_app(
         results = poll.results(store.poll_votes(poll_id), pubkey)
         return JSONResponse(results, headers={"Cache-Control": "no-store"})
 
+    misleading_cache: dict[str, object] = {"at": None, "keys": frozenset()}
+
     @app.get("/api/members")
     async def members_list():
+        now = store.now()
+        cached_at = misleading_cache["at"]
+        if cached_at is None or abs(now - cached_at) >= MISLEADING_NAMES_CACHE_SECONDS:
+            misleading_cache["keys"] = frozenset(store.misleading_names())
+            misleading_cache["at"] = now
+        misleading = misleading_cache["keys"]
         return {
             "members": [
-                {"pubkey": m["pubkey"], "handle": m["handle"], "role": m["role"]}
+                {
+                    "pubkey": m["pubkey"],
+                    "handle": m["handle"],
+                    "role": m["role"],
+                    # The profile's name passes for an official account's, so show the handle.
+                    **({"name_hidden": True} if m["pubkey"] in misleading else {}),
+                }
                 for m in store.members()
             ]
         }

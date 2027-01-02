@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Event } from "nostr-tools";
 import { NOTICE_KIND, upsertFeedItem } from "./events";
+import { useShownProfiles } from "./misleadingNames";
 import type { RelayPool } from "./pool";
 import { parseProfile, type Profile } from "./posts";
 import { RELAY_LIST_KIND, newer, parseRelayList, planOutbox, writeRelays } from "./relayList";
@@ -88,6 +89,7 @@ export function useOutboxFeed(follows: string[], options: OutboxOptions): Outbox
   const [items, setItems] = useState<Event[]>([]);
   const [seenOn, setSeenOn] = useState<Record<string, string[]>>({});
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
+  const shownProfiles = useShownProfiles(profiles);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   useEffect(() => {
     if (plan.size === 0) return;
@@ -138,7 +140,7 @@ export function useOutboxFeed(follows: string[], options: OutboxOptions): Outbox
 
   return {
     items: shown,
-    profiles,
+    profiles: shownProfiles,
     seenOn,
     loaded: follows.length === 0 || loadedFor === planKey,
     untrusted,

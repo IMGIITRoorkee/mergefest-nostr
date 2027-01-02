@@ -417,6 +417,11 @@ class Relay:
             # nothing, so it's answered before the limit and doesn't use up a slot.
             if self.store.has_event(event["id"]):
                 return True, "duplicate: already have this event"
+            # Saved events from the backup relay are kept as they are; the feed hides their name.
+            if client and event["kind"] == 0:
+                problem = self.store.profile_name_problem(event)
+                if problem:
+                    return False, f"blocked: {problem}"
             try:
                 polls.validate(event, self.store)
             except ValueError as error:
