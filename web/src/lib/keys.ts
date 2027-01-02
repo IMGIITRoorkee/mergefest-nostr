@@ -60,6 +60,19 @@ export function shortKey(pubkey: string): string {
 export function encodePublicKey(pubkey: string): string {
   return nip19.npubEncode(pubkey);
 }
+export function decodePublicKey(text: string): string | null {
+  const v = text.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(v)) return v.toLowerCase();
+  if (v.toLowerCase().startsWith("npub1")) {
+    try {
+      const d = nip19.decode(v.toLowerCase());
+      if (d.type === "npub") return d.data;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 /** Encode a secret key as "nsec1...". Only call when the user asks to reveal it. */
 export function encodeSecretKey(secretKey: Uint8Array): string {

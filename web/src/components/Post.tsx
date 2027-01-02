@@ -5,6 +5,8 @@ import { LongNotice, type NoticeEditor } from "./LongNotice";
 import { publishedAt } from "../lib/notices";
 import { formatFullTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
+import { authorHref, followLink } from "../lib/route";
+import { FollowButton } from "./FollowButton";
 import { postLink } from "../lib/post-links";
 import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
@@ -75,7 +77,6 @@ export function Post({
   isFollowing = false,
   onToggleFollow,
 }: Props) {
-  const [followingBusy, setFollowingBusy] = useState(false);
   const [followError, setFollowError] = useState("");
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
@@ -129,19 +130,6 @@ export function Post({
     }
   }
 
-  async function handleFollow() {
-    if (!onToggleFollow || followingBusy) return;
-    setFollowingBusy(true);
-    setFollowError("");
-    try {
-      await onToggleFollow(event.pubkey);
-    } catch (err) {
-      setFollowError(err instanceof Error ? err.message : "Could not update follow");
-    } finally {
-      setFollowingBusy(false);
-    }
-  }
-
   async function handleBookmark() {
     if (!canBookmark || bookmarking || !onBookmark) return;
     setBookmarking(true);
@@ -155,27 +143,52 @@ export function Post({
     }
   }
 
+  const profileHref = relayUrl ? authorHref(event.pubkey, handle) : null;
+  const avatarInner = showPicture ? (
+    <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
+  ) : (
+    name.charAt(0).toUpperCase()
+  );
+  const identity = (
+    <>
+      <strong className="post-name">{name}</strong>
+      {handle ? (
+        <span className="post-handle">
+          @{handle}
+          <span className="tick" title="Verified member of this relay" aria-label="verified">
+            ✓
+          </span>
+        </span>
+      ) : (
+        <span className="post-handle">{shortKey(event.pubkey)}</span>
+      )}
+    </>
+  );
   return (
     <article className="post" data-id={event.id}>
-      <div className="avatar" aria-hidden="true">
-        {showPicture ? (
-          <img src={picture} alt="" onError={() => setFailedUrl(picture)} />
-        ) : (
-          name.charAt(0).toUpperCase()
-        )}
-      </div>
+      {profileHref ? (
+        <a
+          className="avatar author-link"
+          href={profileHref}
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={followLink}
+        >
+          {avatarInner}
+        </a>
+      ) : (
+        <div className="avatar" aria-hidden="true">
+          {avatarInner}
+        </div>
+      )}
       <div className="post-body">
         <header className="post-header">
-          <strong className="post-name">{name}</strong>
-          {handle ? (
-            <span className="post-handle">
-              @{handle}
-              <span className="tick" title="Verified member of this relay" aria-label="verified">
-                ✓
-              </span>
-            </span>
+          {profileHref ? (
+            <a className="author-link" href={profileHref} onClick={followLink}>
+              {identity}
+            </a>
           ) : (
-            <span className="post-handle">{shortKey(event.pubkey)}</span>
+            identity
           )}
           <RoleBadge pubkey={event.pubkey} />
           {postedBy && (
@@ -196,17 +209,13 @@ export function Post({
             </span>
           )}
           {expiry && <span className="post-expiry">{expiry}</span>}
-          {canFollow && (
-            <button
-              type="button"
-              className={`follow-button${isFollowing ? " following" : ""}`}
-              aria-label={isFollowing ? "Unfollow" : "Follow"}
-              aria-pressed={isFollowing}
-              disabled={followingBusy}
-              onClick={handleFollow}
-            >
-              {isFollowing ? "Following" : "Follow"}
-            </button>
+          {canFollow && onToggleFollow && (
+            <FollowButton
+              pubkey={event.pubkey}
+              isFollowing={isFollowing}
+              onToggleFollow={onToggleFollow}
+              onError={setFollowError}
+            />
           )}
         </header>
         {context && <div className="reply-context">{context}</div>}

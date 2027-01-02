@@ -1231,6 +1231,7 @@ function PostList({
                 handles={handles}
                 key={replacementAddress(event)}
                 event={event}
+                relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 postedByHandle={postedByHandleOf(event, handles)}
@@ -1258,6 +1259,7 @@ function PostList({
                 handles={handles}
                 key={event.id}
                 event={event}
+                relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 postedByHandle={postedByHandleOf(event, handles)}

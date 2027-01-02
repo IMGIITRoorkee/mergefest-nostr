@@ -114,7 +114,7 @@ export function FollowingFeed(props: Props) {
               <Post
                 key={event.id}
                 event={event}
-                relayUrl={relays.find((url) => pool.isMain(url))}
+                relayUrl={relays.find((url) => pool.isMain(url)) ?? relays[0] ?? ourUrl}
                 expiry={expiry === null ? undefined : expiryLabel(expiry, now)}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
