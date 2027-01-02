@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { Event, Relay } from "nostr-tools";
 import { newSecretKey } from "../src/lib/keys";
 import { Feed } from "../src/components/Feed";
+import { checkClock } from "../src/lib/clock";
 import { FakeRelay } from "./fakeRelay";
 
 const NOW = 1765000000;
@@ -216,8 +217,13 @@ describe("Loading older posts", () => {
       class {
         observe = observe;
         disconnect = disconnect;
-        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-          intersect = () => callback([{ isIntersecting: true }]);
+        constructor(
+          callback: (entries: { isIntersecting: boolean }[]) => void,
+          options?: IntersectionObserverInit,
+        ) {
+          if (options?.rootMargin === "0px 0px 300px") {
+            intersect = () => callback([{ isIntersecting: true }]);
+          }
         }
       },
     );
@@ -270,7 +276,7 @@ describe("Feed after a reconnect", () => {
   it("asks only for what it missed, and shows no post twice", () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
-    expect(sinceAskedFor(first)).toEqual([undefined, undefined]);
+    expect(sinceAskedFor(first)).toEqual([undefined, undefined, undefined]);
     const quiz = post("quiz", NOW - 100);
     const movie = post("movie", NOW - 200);
     send(first, [quiz, movie]);
@@ -279,7 +285,7 @@ describe("Feed after a reconnect", () => {
     const second = connectedRelay();
     rerender(feed(second));
     expect(first.subscriptions[0].closed).toBe(true);
-    expect(sinceAskedFor(second)).toEqual([NOW - 160, undefined]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 160, undefined, NOW - 160]);
     // The old posts stay while it catches up.
     expect(shownPosts()).toEqual(["quiz", "movie"]);
 
@@ -296,6 +302,7 @@ describe("Feed after a reconnect", () => {
     expect(first.subscriptions[0].filters).toEqual([
       { kinds: [1, 1068, 31922, 31923, 30023], "#t": ["quiz"], limit: 200 },
       { kinds: [0], limit: 0 },
+      { kinds: [5], limit: 0 },
     ]);
     send(first, [post("round one", NOW - 100)]);
 
@@ -306,6 +313,7 @@ describe("Feed after a reconnect", () => {
     expect(second.subscriptions[0].filters).toEqual([
       { kinds: [1, 1068, 31922, 31923, 30023], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], limit: 0 },
+      { kinds: [5], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
     expect(shownPosts()).toEqual(["round two", "round one"]);
@@ -319,7 +327,7 @@ describe("Feed after a reconnect", () => {
 
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([NOW - 70, undefined]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 70, undefined, NOW - 70]);
   });
 
   it("isn't fooled by a post dated in the future", () => {
@@ -330,7 +338,22 @@ describe("Feed after a reconnect", () => {
     vi.setSystemTime((NOW + 600) * 1000);
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([NOW - 60, undefined]);
+    expect(sinceAskedFor(second)).toEqual([NOW - 60, undefined, NOW - 60]);
+  });
+
+  it("isn't fooled by one when the computer's clock is fast either", async () => {
+    vi.useFakeTimers({ now: (NOW + 1200) * 1000 });
+    vi.stubGlobal("fetch", async () =>
+      Response.json({}, { headers: { Date: new Date(NOW * 1000).toUTCString() } }),
+    );
+    await checkClock("ws://relay.test");
+    const first = connectedRelay();
+    const { rerender } = render(feed(first));
+    send(first, [post("from the future", NOW + 600)]);
+
+    const second = connectedRelay();
+    rerender(feed(second));
+    expect(sinceAskedFor(second)).toEqual([NOW - 60, undefined, NOW - 60]);
   });
 
   it("loads everything again if the connection dropped before EOSE", () => {
@@ -343,7 +366,7 @@ describe("Feed after a reconnect", () => {
 
     const second = connectedRelay();
     rerender(feed(second));
-    expect(sinceAskedFor(second)).toEqual([undefined, undefined]);
+    expect(sinceAskedFor(second)).toEqual([undefined, undefined, undefined]);
     send(second, [post("newest", NOW - 10), post("older", NOW - 1000)]);
     expect(shownPosts()).toEqual(["newest", "older"]);
   });
@@ -359,7 +382,7 @@ describe("Feed after a reconnect", () => {
 
     const third = connectedRelay();
     rerender(feed(third));
-    expect(sinceAskedFor(third)).toEqual([NOW - 560, undefined]);
+    expect(sinceAskedFor(third)).toEqual([NOW - 560, undefined, NOW - 560]);
   });
 
   it("doesn't go back to the loading message", () => {
@@ -477,12 +500,17 @@ function likes(relay: FakeRelay) {
 }
 
 describe("Feed likes subscriptions", () => {
-  it("subscribes only for new posts without reopening existing subscriptions", () => {
+  async function settleVisibility() {
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  }
+
+  it("keeps a single live reaction subscription when new posts arrive", async () => {
     const first = connectedRelay();
     render(feed(first));
     expect(likes(first)).toHaveLength(0);
 
     send(first, [post("quiz", NOW - 100), post("movie", NOW - 200)]);
+    await settleVisibility();
     expect(likes(first)).toHaveLength(1);
     expect(likes(first)[0].filters).toEqual([
       { kinds: [REACTION_KIND], "#e": ["quiz", "movie"], limit: 500 },
@@ -490,18 +518,24 @@ describe("Feed likes subscriptions", () => {
     expect(likes(first)[0].closed).toBe(false);
 
     send(first, [post("live", NOW - 10)], { eose: false });
+    send(first, [post("newest", NOW - 5)], { eose: false });
+    expect(likes(first)).toHaveLength(1);
+    await settleVisibility();
     expect(likes(first)).toHaveLength(2);
-    expect(likes(first)[0].closed).toBe(false);
+    expect(likes(first)[0].closed).toBe(true);
+    expect(likes(first)[1].closed).toBe(false);
     expect(likes(first)[1].filters).toEqual([
-      { kinds: [REACTION_KIND], "#e": ["live"], limit: 500 },
+      { kinds: [REACTION_KIND], "#e": ["newest", "live", "quiz", "movie"], limit: 500 },
     ]);
+    expect(likes(first).filter((s) => !s.closed)).toHaveLength(1);
   });
 
-  it("steps until back by 1s when a full page shares the same timestamp", () => {
+  it("steps until back by 1s when a full page shares the same timestamp", async () => {
     const first = connectedRelay();
     render(feed(first));
 
     send(first, [post("popular", NOW - 500), post("other", NOW - 600)]);
+    await settleVisibility();
     const initialLikeSub = likes(first)[0];
 
     const page1: Event[] = Array.from({ length: 500 }, (_, i) => ({
@@ -559,6 +593,223 @@ describe("Feed likes subscriptions", () => {
 
     expect(screen.getByRole("button", { name: "Like (1000)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Like (3)" })).toBeInTheDocument();
+  });
+
+  function mockObservers() {
+    type Rec = {
+      cb: (entries: IntersectionObserverEntry[]) => void;
+      targets: Set<Element>;
+    };
+    let recs: Rec[] = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        private rec: Rec;
+        constructor(cb: (entries: IntersectionObserverEntry[]) => void) {
+          this.rec = { cb, targets: new Set() };
+          recs.push(this.rec);
+        }
+        observe(el: Element) {
+          this.rec.targets.add(el);
+        }
+        unobserve(el: Element) {
+          this.rec.targets.delete(el);
+        }
+        disconnect() {
+          this.rec.targets.clear();
+          recs = recs.filter((r) => r !== this.rec);
+        }
+      },
+    );
+    return (predicate: (id: string) => boolean) => {
+      act(() => {
+        for (const rec of recs) {
+          const entries: IntersectionObserverEntry[] = [];
+          for (const target of rec.targets) {
+            const id = (target as HTMLElement).dataset?.id;
+            if (!id) continue;
+            entries.push({ target, isIntersecting: predicate(id) } as IntersectionObserverEntry);
+          }
+          if (entries.length > 0) rec.cb(entries);
+        }
+      });
+    };
+  }
+
+  function likeEvent(id: string, targetId: string, pubkey: string, createdAt = NOW): Event {
+    return {
+      id,
+      pubkey,
+      created_at: createdAt,
+      kind: REACTION_KIND,
+      tags: [["e", targetId]],
+      content: "+",
+      sig: "",
+    };
+  }
+
+  it("stays within a small subscription cap across repeated pagination", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 2 } }));
+    const notify = mockObservers();
+    const relay = connectedRelay();
+    const cap = 5;
+    let peakOpen = 0;
+    let peakReactionOpen = 0;
+
+    const origSubscribe = relay.subscribe.bind(relay);
+    relay.subscribe = (filters, handlers) => {
+      const openNow = relay.subscriptions.filter((s) => !s.closed).length;
+      expect(openNow).toBeLessThan(cap);
+      const res = origSubscribe(filters, handlers);
+      const totalOpen = relay.subscriptions.filter((s) => !s.closed).length;
+      const reactionOpen = relay.subscriptions.filter(
+        (s) => !s.closed && s.filters.some((f) => f.kinds?.includes(REACTION_KIND)),
+      ).length;
+      peakOpen = Math.max(peakOpen, totalOpen);
+      peakReactionOpen = Math.max(peakReactionOpen, reactionOpen);
+      expect(reactionOpen).toBeLessThanOrEqual(2);
+      return res;
+    };
+
+    render(feed(relay));
+    const pages = Array.from({ length: 5 }, (_, p) => [
+      post(`p${p}-a`, NOW - p * 2),
+      post(`p${p}-b`, NOW - p * 2 - 1),
+    ]);
+
+    send(relay, pages[0]);
+    for (const s of relay.subscriptions) {
+      if (!s.closed && s.filters.some((f) => f.kinds?.includes(0) && f.authors)) {
+        act(() => s.oneose());
+      }
+    }
+    notify((id) => id.startsWith("p0-"));
+    await settleVisibility();
+    act(() => likes(relay)[0].oneose());
+
+    for (let p = 1; p < pages.length; p++) {
+      fireEvent.click(await screen.findByText("Load older posts"));
+      send(relay, pages[p]);
+      notify((id) => id.startsWith(`p${p}-`));
+      await settleVisibility();
+      expect(likes(relay)).toHaveLength(p + 1);
+      for (const s of likes(relay)) {
+        if (!s.closed) act(() => s.oneose());
+      }
+    }
+
+    expect(shownPosts()).toHaveLength(10);
+    expect(peakReactionOpen).toBeLessThanOrEqual(2);
+    expect(peakOpen).toBeLessThanOrEqual(cap);
+  });
+
+  it("updates live likes on older pages and catches up when scrolling back", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 2 } }));
+    const notify = mockObservers();
+    const relay = connectedRelay();
+    render(feed(relay));
+
+    send(relay, [post("p1-a", NOW - 1), post("p1-b", NOW - 2)]);
+    notify((id) => id.startsWith("p1-"));
+    await settleVisibility();
+    act(() => likes(relay).at(-1)!.oneose());
+
+    fireEvent.click(await screen.findByText("Load older posts"));
+    send(relay, [post("p2-a", NOW - 3), post("p2-b", NOW - 4)]);
+    notify((id) => id.startsWith("p2-"));
+    await settleVisibility();
+    const p2LiveSub = likes(relay)
+      .filter((s) => !s.closed)
+      .at(-1)!;
+    expect(p2LiveSub.filters[0]["#e"]).toEqual(["p2-a", "p2-b"]);
+
+    // Live like arrives for older page post while visible.
+    const olderLike = likeEvent("like-p2", "p2-a", "b".repeat(64));
+    act(() => p2LiveSub.onevent(olderLike));
+    act(() => p2LiveSub.oneose());
+    const p2Article = document.querySelector('[data-id="p2-a"]')!;
+    expect(p2Article.querySelector("button.like-button")).toHaveAttribute("aria-label", "Like (1)");
+
+    // Scroll back to p1; a like created while p1 was off-screen is replayed on catch-up.
+    notify((id) => id.startsWith("p1-"));
+    await settleVisibility();
+    expect(p2LiveSub.closed).toBe(true);
+    const p1CatchupSub = likes(relay)
+      .filter((s) => !s.closed)
+      .at(-1)!;
+    expect(p1CatchupSub.filters[0]["#e"]).toEqual(["p1-a", "p1-b"]);
+    act(() => {
+      p1CatchupSub.onevent(likeEvent("like-p1-missed", "p1-a", "c".repeat(64)));
+      p1CatchupSub.oneose();
+    });
+    const p1Article = document.querySelector('[data-id="p1-a"]')!;
+    expect(p1Article.querySelector("button.like-button")).toHaveAttribute("aria-label", "Like (1)");
+  });
+
+  it("reconnects reaction subscriptions without double-counting", async () => {
+    const first = connectedRelay();
+    const { rerender } = render(feed(first));
+    send(first, [post("quiz", NOW - 10)]);
+    await settleVisibility();
+    const firstLikeSub = likes(first)[0];
+    const sharedLike = likeEvent("like-1", "quiz", "b".repeat(64));
+    act(() => {
+      firstLikeSub.onevent(sharedLike);
+      firstLikeSub.oneose();
+    });
+    expect(screen.getByRole("button", { name: "Like (1)" })).toBeInTheDocument();
+
+    first.drop();
+    const second = connectedRelay();
+    rerender(feed(second));
+    expect(firstLikeSub.closed).toBe(true);
+    await settleVisibility();
+
+    const secondLikeSub = likes(second)[0];
+    expect(secondLikeSub.closed).toBe(false);
+    act(() => {
+      secondLikeSub.onevent(sharedLike);
+      secondLikeSub.onevent(likeEvent("like-2", "quiz", "c".repeat(64)));
+      secondLikeSub.oneose();
+    });
+    expect(screen.getByRole("button", { name: "Like (2)" })).toBeInTheDocument();
+  });
+
+  it("closes previous feed reaction subscriptions when changing hashtag or tab", async () => {
+    try {
+      const relay = connectedRelay();
+      render(
+        <Feed
+          relay={relay as unknown as Relay}
+          handles={new Map()}
+          currentPubkey={"a".repeat(64)}
+        />,
+      );
+      send(relay, [post("quiz", NOW - 10)]);
+      await settleVisibility();
+      const initialSub = likes(relay)[0];
+      expect(initialSub.closed).toBe(false);
+
+      // Switching to empty Bookmarks tab closes the active live reaction subscription.
+      fireEvent.click(screen.getByRole("tab", { name: "Bookmarks" }));
+      await settleVisibility();
+      expect(initialSub.closed).toBe(true);
+
+      // Switch back, reopen, then switch hashtag feed and confirm cleanup.
+      fireEvent.click(screen.getByRole("tab", { name: "All posts" }));
+      await settleVisibility();
+      const restoredSub = likes(relay).at(-1)!;
+      expect(restoredSub.closed).toBe(false);
+
+      act(() => {
+        window.history.pushState(null, "", "/?tag=quiz");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await settleVisibility();
+      expect(restoredSub.closed).toBe(true);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("shows trending hashtags as links and hides the bar when none exist", async () => {
@@ -650,6 +901,7 @@ describe("Feed while you're reading", () => {
     scrollBy.mockClear();
     scrollIntoView.mockClear();
     vi.stubGlobal("scrollBy", scrollBy);
+    vi.spyOn(window, "scrollY", "get").mockImplementation(() => scrolled);
     Element.prototype.scrollIntoView = scrollIntoView;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
       this: HTMLElement,
@@ -723,6 +975,344 @@ describe("Feed while you're reading", () => {
     expect(newPostsButton()).not.toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
     expect(screen.getByRole("region", { name: "Posts" })).toHaveFocus();
+  });
+
+  describe("after a post is hidden or unhidden", () => {
+    const all = [1, 2, 3, 4, 5, 6].map((n) => post(`post ${n}`, NOW - n * 100));
+    const [first, second, third, fourth, fifth, sixth] = all;
+    let view: ReturnType<typeof render>;
+
+    const feedSubs = (relay: FakeRelay) =>
+      relay.subscriptions.filter((s) => !s.closed && s.filters.some((f) => f.kinds?.includes(1)));
+
+    /** The relay's answer to the newest request, from these posts, two at a time. */
+    function answer(relay: FakeRelay, visible: Event[]) {
+      // Older pages wait a second in case there are more changes.
+      act(() => vi.advanceTimersByTime(1000));
+      const { filters } = feedSubs(relay).at(-1)!;
+      const found = filters
+        .filter((f) => f.kinds?.includes(1))
+        .flatMap(({ since = 0, until = Infinity }) =>
+          visible.filter((p) => p.created_at >= since && p.created_at <= until).slice(0, 2),
+        );
+      send(relay, found);
+    }
+
+    /** The relay sends the version on every change, and first thing on a new subscription. */
+    function moderate(relay: FakeRelay, version: string) {
+      for (let i = 0; i < 2; i++) {
+        const sub = relay.subscriptions.filter((s) => !s.closed && s.oncustom).at(-1)!;
+        act(() => sub.oncustom!(["VISIBILITY", "chaupal-feed", version]));
+      }
+    }
+
+    /** Three pages of two posts, scrolled so that the row with this index is the first in view. */
+    async function readingPages(index: number, posts = all) {
+      vi.stubGlobal("fetch", async () => Response.json({ limitation: { max_limit: 2 } }));
+      const relay = connectedRelay();
+      view = render(feed(relay));
+      await act(async () => {});
+      moderate(relay, "v1");
+      answer(relay, posts);
+      for (let page = 0; page < 2; page++) {
+        fireEvent.click(screen.getByText("Load older posts"));
+        answer(relay, posts);
+      }
+      expect(shownPosts()).toHaveLength(posts.length);
+      if (index > 0) scrollTo(FEED_TOP + index * POST_HEIGHT + 50);
+      return relay;
+    }
+
+    const top = (content: string) =>
+      [...document.querySelectorAll<HTMLElement>(".feed .post")]
+        .find((element) => element.querySelector(".post-content")?.textContent === content)!
+        .getBoundingClientRect().top;
+
+    it("loads the older pages again and leaves out what was hidden on them", async () => {
+      const relay = await readingPages(0);
+      const seventh = post("post 7", NOW - 700);
+      const eighth = post("post 8", NOW - 800);
+      const visible = [first, second, third, fifth, sixth, seventh, eighth];
+      moderate(relay, "v2");
+      expect(shownPosts()).toEqual([]);
+
+      // At the top of the feed there's no place to keep, so the first page shows straight away.
+      answer(relay, visible);
+      expect(shownPosts()).toEqual(["post 1", "post 2"]);
+      expect(screen.getByText("Loading older posts…")).toBeDisabled();
+      answer(relay, visible);
+      answer(relay, visible);
+      expect(shownPosts()).toEqual(["post 1", "post 2", "post 3", "post 5", "post 6"]);
+
+      // It went as far back as before and no further, and paging goes on from there.
+      expect(feedSubs(relay)).toHaveLength(1);
+      fireEvent.click(screen.getByText("Load older posts"));
+      answer(relay, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+    });
+
+    it("keeps the post you're reading where it was when one above it is hidden", async () => {
+      const relay = await readingPages(3);
+      const before = top("post 4");
+      const visible = all.filter((p) => p !== first);
+      moderate(relay, "v2");
+      for (let page = 0; page < 2; page++) {
+        answer(relay, visible);
+        // Not all back yet, so nothing shows, rather than a different part of the feed.
+        expect(shownPosts()).toEqual([]);
+        expect(screen.getByText("Loading posts…")).toBeVisible();
+      }
+      answer(relay, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+      expect(top("post 4")).toBe(before);
+    });
+
+    // Newest first, "a reply" is on the first page, but it's shown under "post 6" from the last one.
+    const root = { ...sixth, id: "6".repeat(64) };
+    const reply = { ...post("a reply", NOW - 150), tags: [["e", root.id, "", "root"]] };
+    const withReply = [first, reply, second, third, fourth, root];
+    const threaded = ["post 1", "post 2", "post 3", "post 4", "post 6", "a reply"];
+
+    it.each([
+      ["below a reply", 1],
+      ["that is a reply", 5],
+    ])("keeps your place at a post %s whose thread starts on an older page", async (_, index) => {
+      const relay = await readingPages(index, withReply);
+      expect(shownPosts()).toEqual(threaded);
+      const reading = threaded[index];
+      const before = top(reading);
+      moderate(relay, "v2");
+      for (let page = 0; page < 2; page++) {
+        answer(relay, withReply);
+        // The reply would still move, so nothing shows until every page is back.
+        expect(shownPosts()).toEqual([]);
+      }
+      answer(relay, withReply);
+      expect(shownPosts()).toEqual(threaded);
+      expect(top(reading)).toBe(before);
+    });
+
+    it("goes to the next post when the one you're reading is hidden", async () => {
+      const relay = await readingPages(3);
+      const before = top("post 5");
+      const visible = all.filter((p) => p !== fourth);
+      moderate(relay, "v2");
+      answer(relay, visible);
+      answer(relay, visible);
+      answer(relay, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+      expect(top("post 5")).toBe(before);
+    });
+
+    it("goes to the post above when everything from there on is hidden", async () => {
+      const relay = await readingPages(4);
+      const before = top("post 4");
+      const visible = [second, third, fourth];
+      moderate(relay, "v2");
+      answer(relay, visible);
+      answer(relay, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+      expect(top("post 4")).toBe(before);
+    });
+
+    it("brings back an unhidden post on an older page", async () => {
+      const relay = await readingPages(5);
+      const back = post("unhidden", NOW - 350);
+      const visible = [first, second, third, back, fourth, fifth, sixth];
+      const before = top("post 6");
+      moderate(relay, "v2");
+      for (let page = 0; page < 4; page++) answer(relay, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+      expect(top("post 6")).toBe(before);
+    });
+
+    it("keeps your place when there's another change before it's back", async () => {
+      const relay = await readingPages(3);
+      const before = top("post 4");
+      moderate(relay, "v2");
+      answer(
+        relay,
+        all.filter((p) => p !== first),
+      );
+      const visible = all.slice(2);
+      moderate(relay, "v3");
+      answer(relay, visible);
+      expect(shownPosts()).toEqual([]);
+      answer(relay, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+      expect(top("post 4")).toBe(before);
+    });
+
+    it("loads the older pages once when several posts are hidden in a row", async () => {
+      const relay = await readingPages(5);
+      const before = top("post 6");
+      const olderPages = () =>
+        relay.subscriptions.filter((s) => s.filters.some((f) => f.until !== undefined)).length;
+      const loaded = olderPages();
+      for (let hidden = 1; hidden <= 3; hidden++) {
+        moderate(relay, `v${hidden + 1}`);
+        // The posts go straight away. Only loading the older ones waits.
+        expect(shownPosts()).toEqual([]);
+        send(relay, all.slice(hidden, hidden + 2));
+        act(() => vi.advanceTimersByTime(900));
+      }
+      expect(olderPages()).toBe(loaded);
+
+      act(() => vi.advanceTimersByTime(100));
+      answer(relay, all.slice(3));
+      expect(olderPages()).toBe(loaded + 1);
+      expect(shownPosts()).toEqual(["post 4", "post 5", "post 6"]);
+      expect(top("post 6")).toBe(before);
+    });
+
+    it("shows what has loaded after 3 seconds, even if posts keep being hidden", async () => {
+      const relay = await readingPages(3);
+      const before = top("post 4");
+      moderate(relay, "v2");
+      act(() => vi.advanceTimersByTime(900));
+      send(relay, [first, second]);
+      act(() => vi.advanceTimersByTime(900));
+      moderate(relay, "v3");
+      send(relay, [first, second]);
+      act(() => vi.advanceTimersByTime(1199));
+      expect(shownPosts()).toEqual([]);
+      act(() => vi.advanceTimersByTime(1));
+      expect(shownPosts()).toEqual(["post 1", "post 2"]);
+
+      // The next one doesn't start the wait again: posts show as soon as they're back.
+      moderate(relay, "v4");
+      send(relay, [first, second]);
+      expect(shownPosts()).toEqual(["post 1", "post 2"]);
+
+      // Once the post you were reading is here, it goes back where it was.
+      answer(relay, all);
+      expect(shownPosts()).toEqual(["post 1", "post 2", "post 3", "post 4"]);
+      expect(top("post 4")).toBe(before);
+      answer(relay, all);
+      expect(shownPosts()).toEqual(all.map((p) => p.content));
+      expect(top("post 4")).toBe(before);
+    });
+
+    it("doesn't load further back each time", async () => {
+      const relay = await readingPages(0);
+      let visible = all.concat([7, 8, 9, 10].map((n) => post(`post ${n}`, NOW - n * 100)));
+      for (let change = 1; change <= 3; change++) {
+        // Two new posts, and one hidden, so the pages end in different places every time.
+        visible = [
+          post(`new ${change}b`, NOW + change * 2 + 1),
+          post(`new ${change}a`, NOW + change * 2),
+          ...visible.filter((p) => p !== all[change]),
+        ];
+        moderate(relay, `v${change + 1}`);
+        while (!screen.queryByText("Load older posts")) answer(relay, visible);
+        expect(shownPosts().at(-1)).toBe("post 6");
+      }
+      fireEvent.click(screen.getByText("Load older posts"));
+      answer(relay, visible);
+      expect(shownPosts().slice(-3)).toEqual(["post 6", "post 7", "post 8"]);
+    });
+
+    it("leaves you where you are if you scroll while it's loading", async () => {
+      const relay = await readingPages(3);
+      moderate(relay, "v2");
+      answer(relay, all);
+      scrollTo(0);
+      // Still so after another change, which starts loading again.
+      moderate(relay, "v3");
+      scrollBy.mockClear();
+      for (let page = 0; page < 3; page++) answer(relay, all);
+      expect(shownPosts()).toEqual(all.map((p) => p.content));
+      expect(scrollBy).not.toHaveBeenCalled();
+      expect(scrolled).toBe(0);
+    });
+
+    it("keeps your place when the page gets shorter than where you were", async () => {
+      const relay = await readingPages(5);
+      const before = top("post 6");
+      // The browser never leaves you past the end of the page.
+      vi.spyOn(document.documentElement, "scrollHeight", "get").mockImplementation(
+        () => window.innerHeight + FEED_TOP + (shownPosts().length || 6) * POST_HEIGHT - 50,
+      );
+      vi.spyOn(window, "scrollY", "get").mockImplementation(
+        () =>
+          (scrolled = Math.min(
+            scrolled,
+            document.documentElement.scrollHeight - window.innerHeight,
+          )),
+      );
+      const visible = all.filter((p) => p !== first);
+      moderate(relay, "v2");
+      for (let page = 0; page < 3; page++) answer(relay, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+      expect(top("post 6")).toBe(before);
+    });
+
+    it("keeps new posts behind the button", async () => {
+      const relay = await readingPages(3);
+      const before = top("post 4");
+      const [seen, hidden, unseen] = [10, 20, 30].map((n) => post(`new ${n}`, NOW + n));
+      send(relay, [seen, hidden], { eose: false });
+      expect(screen.getByRole("button", { name: "2 new posts" })).toBeVisible();
+
+      // One of them is hidden, and another one is posted before the feed is back.
+      const visible = [unseen, seen, ...all];
+      moderate(relay, "v2");
+      for (let page = 0; page < 4; page++) answer(relay, visible);
+      expect(shownPosts()).toEqual(all.map((p) => p.content));
+      expect(top("post 4")).toBe(before);
+      fireEvent.click(screen.getByRole("button", { name: "2 new posts" }));
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+    });
+
+    it("carries on after the connection drops while it's loading", async () => {
+      const relay = await readingPages(3);
+      const before = top("post 4");
+      const visible = all.filter((p) => p !== first);
+      moderate(relay, "v2");
+      answer(relay, visible);
+      relay.connected = false;
+      view.rerender(feed(relay));
+      act(() => relay.subscriptions.filter((s) => !s.closed).forEach((s) => s.onclose?.()));
+      // It doesn't say "Loading posts…" until the connection is back.
+      act(() => vi.advanceTimersByTime(3000));
+      expect(shownPosts()).toEqual(["post 2", "post 3"]);
+
+      const next = connectedRelay();
+      view.rerender(feed(next));
+      moderate(next, "v2");
+      answer(next, visible);
+      answer(next, visible);
+      expect(shownPosts()).toEqual(visible.map((p) => p.content));
+      expect(top("post 4")).toBe(before);
+    });
+
+    it("shows what it has and offers a retry when an older page fails", async () => {
+      const relay = await readingPages(5);
+      moderate(relay, "v2");
+      answer(relay, all);
+      act(() => feedSubs(relay).at(-1)!.onclose!());
+      expect(shownPosts()).toEqual(["post 1", "post 2"]);
+      fireEvent.click(screen.getByText("Retry loading older posts"));
+      answer(relay, all);
+      expect(shownPosts()).toEqual(["post 1", "post 2", "post 3", "post 4"]);
+    });
+  });
+
+  it("keeps your place when a post above it is deleted", () => {
+    const relay = readingFeed();
+    const topOfThree = () =>
+      screen.getByText("three").closest(".post")!.getBoundingClientRect().top;
+    const before = topOfThree();
+    const deletion = (id: string) => ({
+      ...post(`delete ${id}`, NOW),
+      kind: 5,
+      tags: [["e", id]],
+    });
+    live(relay, deletion("a post that isn't here"));
+    expect(scrollBy).not.toHaveBeenCalled();
+    live(relay, deletion("one"));
+    expect(shownPosts()).toEqual(["two", "three"]);
+    expect(topOfThree()).toBe(before);
   });
 
   it("shows a reply in its thread straight away while you're reading, and keeps your place", () => {

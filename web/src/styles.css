@@ -167,6 +167,13 @@ label textarea {
   color: var(--error);
 }
 
+.clock-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--connecting);
+  border-radius: 8px;
+  background: var(--card);
+}
+
 .join,
 .composer {
   background: var(--card);
@@ -361,6 +368,12 @@ button.tab.active {
 .new-posts button {
   height: fit-content;
   box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+}
+
+/* Stays in sight while the posts you were reading further down load again. */
+.feed-loading {
+  position: sticky;
+  top: 12px;
 }
 
 .load-older {
@@ -1290,6 +1303,10 @@ label.poll-choice {
   margin: 0 0 6px;
 }
 
+.print-expiry {
+  font-weight: 700;
+}
+
 @media print {
   :root:has(body.printing-notice) {
     background: #fff;
@@ -1322,4 +1339,242 @@ label.poll-choice {
   .print-footer {
     break-inside: avoid;
   }
+}
+
+.mention-input {
+  position: relative;
+}
+.mention-options {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px #0002;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.mention-options button {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+  background: transparent;
+  color: inherit;
+  border-radius: 0;
+}
+.mention-options button[aria-selected="true"] {
+  background: var(--bg);
+}
+.mention {
+  font-weight: 600;
+}
+.mention.unknown {
+  color: var(--muted);
+  font-weight: normal;
+  text-decoration-style: dotted;
+}
+
+/* Club pages (NIP-72) */
+.clubs-directory-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.club-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.club-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 8px;
+}
+
+.club-create-form,
+.club-mod-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 8px;
+}
+
+.club-create-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+}
+
+.club-mod-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.club-mod-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.club-mod-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.club-mod-form input {
+  flex: 1;
+}
+
+.club-section {
+  margin-top: 1.25rem;
+}
+
+.role-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.role-club {
+  background: #6d28d9;
+}
+
+.role-bhawan {
+  background: #15803d;
+}
+
+.role-department {
+  background: #1d4ed8;
+}
+
+.directory ul {
+  padding-left: 0;
+  list-style: none;
+}
+
+.directory li a {
+  display: block;
+  padding: 10px 0;
+}
+
+.directory a,
+.tag-header a {
+  color: var(--accent);
+}
+
+.post-as {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.post-as select {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.posted-by {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.club-members-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 16px;
+  background: var(--surface);
+}
+
+.club-members-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.club-members-subtitle {
+  margin: 0 0 10px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.club-members-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.club-members-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.club-members-form input {
+  flex: 1 1 200px;
+}
+
+.club-members-list {
+  list-style: none;
+  padding-left: 0;
+  margin: 0;
+}
+
+.club-members-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+
+.club-member-role {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: var(--border);
+}
+
+.club-members-empty {
+  margin: 6px 0 0;
+  font-size: 0.9rem;
+  color: var(--muted);
 }

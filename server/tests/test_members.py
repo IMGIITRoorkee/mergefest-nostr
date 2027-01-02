@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.store import Store
 
 # Public key test vector from NIP-19.
@@ -112,16 +113,18 @@ def test_add_refuses_taken_handle_or_key(store, run_members, new_key):
         assert "Traceback" not in result.stderr
 
 
-def test_existing_database_keeps_members(settings, new_key):
+def test_existing_database_keeps_members(tmp_path, new_key):
+    path = str(tmp_path / "legacy.db")
     pubkey = public_key(new_key())
-    with closing(sqlite3.connect(settings.db_path)) as db, db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "CREATE TABLE members (pubkey TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE, "
             "role TEXT NOT NULL, joined_at INTEGER NOT NULL)"
         )
         db.execute("INSERT INTO members VALUES (?, 'mathsdept', 'department', 1)", (pubkey,))
 
-    with closing(Store(settings.db_path)) as store:
+    migrate(path)
+    with closing(Store(path)) as store:
         assert store.member(pubkey) == {
             "pubkey": pubkey,
             "handle": "mathsdept",
@@ -242,3 +245,21 @@ def test_club_can_fix_typo_in_own_handle(store, run_members, new_key):
     r2 = run_members("rename", "maths_club", "maths-club")
     assert r2.returncode == 0, r2.stderr
     assert store.member(maths_key)["handle"] == "maths-club"
+
+
+def test_api_members_lists_handle_key_and_role(client, store, new_key):
+    expected = []
+    for handle, role in [
+        ("maths", "department"),
+        ("meera", "student"),
+        ("quizclub", "club"),
+        ("ganga", "bhawan"),
+    ]:
+        pubkey = public_key(new_key())
+        store.add_member(pubkey, handle, role)
+        expected.append({"handle": handle, "pubkey": pubkey, "role": role})
+
+    response = client.get("/api/members")
+
+    assert response.status_code == 200
+    assert response.json() == {"members": sorted(expected, key=lambda m: m["handle"])}

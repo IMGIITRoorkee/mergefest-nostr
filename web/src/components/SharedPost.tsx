@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { verifyEvent, type Event, type Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
 import { NOTHING_MUTED, type Mutes } from "../lib/mutes";
@@ -79,7 +79,9 @@ export function SharedPost({
     });
   }, [relay, pubkey, connected]);
 
-  const { likesFor, toggleLike } = useLikes(relay, post ? [post] : [], secretKey);
+  const reactionPostId = post?.id;
+  const reactionPostIds = useMemo(() => (reactionPostId ? [reactionPostId] : []), [reactionPostId]);
+  const { likesFor, toggleLike } = useLikes(relay, reactionPostIds, secretKey);
   const profile =
     authorProfile?.relay === relay && authorProfile.pubkey === pubkey
       ? authorProfile.profile
@@ -115,6 +117,7 @@ export function SharedPost({
         <div className="feed">
           <div>
             <Post
+              handles={handles}
               event={post}
               profile={profile}
               handle={handles.get(post.pubkey)}

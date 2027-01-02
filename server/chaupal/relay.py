@@ -40,7 +40,7 @@ from threading import Lock
 
 from fastapi import WebSocket
 
-from . import polls
+from . import communities, polls
 from .calendar import CALENDAR_KINDS
 from .config import Settings
 from .events import check_event, check_expiration, is_text
@@ -234,13 +234,16 @@ class Relay:
         """Look after one connection until it ends. Its two tasks never outlive this call."""
         await websocket.accept()
         client = Client(websocket, self.settings.max_queue)
+        if client.loop not in self.readers:
+            # Start before the first REQ can take its snapshot, or a post arriving
+            # between that snapshot and the reader's first poll could be skipped.
+            seen = self.store.latest_seq()
+            self.wakers[client.loop] = asyncio.Event()
+            self.readers[client.loop] = asyncio.create_task(self.read_feed(client.loop, seen))
         reader = asyncio.create_task(self.read(client))
         client.writer = asyncio.create_task(client.write())
         tasks = (reader, client.writer)
         self.clients.add(client)
-        if client.loop not in self.readers:
-            self.wakers[client.loop] = asyncio.Event()
-            self.readers[client.loop] = asyncio.create_task(self.read_feed(client.loop))
         try:
             # The reader ends when the client disconnects, the writer when it can't be sent to
             # any more or drop() stopped it.
@@ -388,6 +391,28 @@ class Relay:
                     False,
                     "restricted: only clubs, bhawans, and departments can post calendar events",
                 )
+            if event["kind"] == communities.COMMUNITY_KIND:
+                if member["role"] not in communities.COMMUNITY_ROLES:
+                    return (
+                        False,
+                        "restricted: only clubs, bhawans, and departments can create club pages",
+                    )
+                try:
+                    communities.validate_community(event)
+                except ValueError as error:
+                    return False, f"invalid: {error}"
+            elif event["kind"] == communities.COMMUNITY_POST_KIND:
+                try:
+                    communities.validate_post(event)
+                except ValueError as error:
+                    return False, f"invalid: {error}"
+            elif event["kind"] == communities.APPROVAL_KIND:
+                try:
+                    communities.validate_approval(event, self.store, check_state=client is not None)
+                except communities.PermissionError_ as error:
+                    return False, f"restricted: {error}"
+                except ValueError as error:
+                    return False, f"invalid: {error}"
             # A resend of a saved event (say, a bridge catching up after a restart) changes
             # nothing, so it's answered before the limit and doesn't use up a slot.
             if self.store.has_event(event["id"]):
@@ -401,6 +426,8 @@ class Relay:
                 if problem:
                     return False, f"rate-limited: {problem}"
             if not self.store.add_event(event):
+                if self.store.is_deleted(event):
+                    return False, "blocked: deleted by its author"
                 if self.store.has_event(event["id"]):
                     return True, "duplicate: already have this event"
                 return False, "invalid: event has been superseded"
@@ -567,9 +594,8 @@ class Relay:
         if waker:
             waker.set()
 
-    async def read_feed(self, loop: asyncio.AbstractEventLoop) -> None:
+    async def read_feed(self, loop: asyncio.AbstractEventLoop, seen: int) -> None:
         """Send new feed rows to this loop's clients, in order, until they've all gone."""
-        seen = self.store.latest_seq()
         pruned_at = time.monotonic()
         waker = self.wakers[loop]
         while True:

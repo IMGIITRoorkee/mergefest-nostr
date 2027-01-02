@@ -2,7 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import { useFollowList } from "./lib/followList";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
+import { ClockWarning } from "./components/ClockWarning";
+import { ClubMembersPanel } from "./components/ClubMembersPanel";
+import { Clubs } from "./components/Clubs";
 import { Composer } from "./components/Composer";
+import { fetchMyClubs, type ManagedClub } from "./lib/clubSigner";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
@@ -26,6 +30,9 @@ import { RelayPool } from "./lib/pool";
 import { recordPost, usePendingPosts } from "./lib/postStatus";
 import { RELAY_URL, useRelay } from "./lib/relay";
 import { normalizeRelayUrl, readRelays, writeRelays } from "./lib/relayList";
+import { Directory } from "./components/Directory";
+import { RoleBadge, RolesContext } from "./components/RoleBadge";
+import { followLink, navigate, useRoute } from "./lib/route";
 
 const OUR_URL = normalizeRelayUrl(RELAY_URL) ?? RELAY_URL;
 
@@ -93,6 +100,20 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
   const [showKey, setShowKey] = useState(false);
+  const [myClubs, setMyClubs] = useState<ManagedClub[]>([]);
+  const [clubsVersion, setClubsVersion] = useState(0);
+  const [managingClubs, setManagingClubs] = useState(false);
+  const activeClubs = secretKey ? myClubs : [];
+  const adminClubs = activeClubs.filter((c) => c.role === "admin");
+
+  useEffect(() => {
+    if (!secretKey) return;
+    const controller = new AbortController();
+    void fetchMyClubs(secretKey, controller.signal).then((clubs) => {
+      if (!controller.signal.aborted) setMyClubs(clubs);
+    });
+    return () => controller.abort();
+  }, [secretKey, clubsVersion]);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
@@ -110,7 +131,12 @@ export default function App() {
     setHash("");
   }
   const [pool] = useState(() => new RelayPool());
-  const [view, setView] = useState<"campus" | "following" | "relays" | "muted">("campus");
+  const [view, setView] = useState<"campus" | "following" | "clubs" | "relays" | "muted">("campus");
+  const route = useRoute();
+  const memberPubkey =
+    route.page === "member"
+      ? [...handles].find(([, handle]) => handle === route.handle)?.[0]
+      : undefined;
 
   // The pool shares our relay's connection instead of opening a second one.
   useEffect(() => pool.setMain(OUR_URL, relay), [pool, relay]);
@@ -203,11 +229,58 @@ export default function App() {
   backUrl.searchParams.delete("post");
   const backHref = window.history.state?.chaupalFeed ?? backUrl.href;
 
-  return (
+  const page =
+    route.page === "directory" ? (
+      <Directory handles={handles} roles={roles} />
+    ) : route.page === "member" ? (
+      <>
+        <div className="tag-header">
+          <h2>
+            @{route.handle} {memberPubkey && <RoleBadge pubkey={memberPubkey} />}
+          </h2>
+          <a href="/?view=directory" onClick={followLink}>
+            Directory
+          </a>
+        </div>
+        {relay && memberPubkey ? (
+          <Feed
+            key={memberPubkey}
+            author={memberPubkey}
+            relay={relay}
+            handles={handles}
+            secretKey={secretKey}
+            currentPubkey={pubkey}
+            connected={canPost}
+            publishPost={publishPost}
+            onRetry={retry}
+            followingPubkeys={follows}
+            onToggleFollow={handleToggleFollow}
+            mutes={mutes}
+            onMute={handleMute}
+          />
+        ) : (
+          <p className="muted">
+            {handles.size && !memberPubkey ? "No such member." : "Loading member…"}
+          </p>
+        )}
+      </>
+    ) : null;
+
+  const content = (
     <div className="app">
       <header className="topbar">
         <div className="brand">
           <h1>Chaupal</h1>
+          <a
+            href="/?view=directory"
+            onClick={(event) => {
+              followLink(event);
+              setShowKey(false);
+              setView("campus");
+            }}
+          >
+            Directory
+          </a>
           <a href="/feedback" rel="noreferrer">
             Feedback
           </a>
@@ -222,22 +295,39 @@ export default function App() {
                   type="button"
                   className="link"
                   onClick={() => {
-                    setEditingProfile((open) => !open);
+                    setEditingProfile((open) => page !== null || !open);
                     setShowKey(false);
+                    if (page) navigate("/");
                   }}
                 >
-                  {editingProfile ? "Close profile" : "Edit profile"}
+                  {editingProfile && !page ? "Close profile" : "Edit profile"}
                 </button>
                 <button
                   type="button"
                   className="link"
                   onClick={() => {
-                    setView((v) => (v === "relays" ? "campus" : "relays"));
+                    setView((v) => (v === "relays" && !page ? "campus" : "relays"));
                     setShowKey(false);
+                    if (page) navigate("/");
                   }}
                 >
                   Relays
                 </button>
+                {adminClubs.length > 0 && (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => {
+                      setManagingClubs((open) => page !== null || !open);
+                      setEditingProfile(false);
+                      setShowKey(false);
+                      if (page) navigate("/");
+                    }}
+                    aria-expanded={managingClubs && !page}
+                  >
+                    {managingClubs && !page ? "Close clubs" : "Clubs"}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="link"
@@ -255,6 +345,7 @@ export default function App() {
                   onClick={() => {
                     setShowKey((open) => !open);
                     setEditingProfile(false);
+                    setManagingClubs(false);
                   }}
                   aria-expanded={showKey}
                 >
@@ -281,6 +372,7 @@ export default function App() {
         ) : (
           <>
             {error && <p className="error">{error}</p>}
+            <ClockWarning />
             {postCode !== null && (
               <SharedPost
                 key={postCode}
@@ -295,7 +387,9 @@ export default function App() {
             )}
             {visitedFeed && (
               <div hidden={postCode !== null}>
-                {secretKey && pubkey ? (
+                {page && !showKey ? (
+                  page
+                ) : secretKey && pubkey ? (
                   showKey ? (
                     <YourKey
                       key={pubkey}
@@ -315,6 +409,17 @@ export default function App() {
                               pubkey={pubkey}
                               connected={status === "connected"}
                               onClose={() => setEditingProfile(false)}
+                            />
+                          )}
+                          {managingClubs && adminClubs.length > 0 && (
+                            <ClubMembersPanel
+                              key={pubkey}
+                              secretKey={secretKey}
+                              myPubkey={pubkey}
+                              clubs={adminClubs}
+                              handles={handles}
+                              onClubsChanged={() => setClubsVersion((v) => v + 1)}
+                              onClose={() => setManagingClubs(false)}
                             />
                           )}
                           {view === "relays" ? (
@@ -337,17 +442,22 @@ export default function App() {
                             />
                           ) : (
                             <>
-                              <Composer
-                                key={editingEvent ? editingEvent.id : "new"}
-                                relay={relay}
-                                secretKey={secretKey}
-                                connected={canPost}
-                                publishPost={publishPost}
-                                canCreateEvents={allowEvents}
-                                isClub={myRole === "club"}
-                                editingEvent={editingEvent}
-                                onCancelEdit={() => setEditingEvent(null)}
-                              />
+                              {view !== "clubs" && (
+                                <Composer
+                                  handles={handles}
+                                  key={editingEvent ? editingEvent.id : "new"}
+                                  relay={relay}
+                                  secretKey={secretKey}
+                                  connected={canPost}
+                                  publishPost={publishPost}
+                                  canCreateEvents={allowEvents}
+                                  isClub={myRole === "club"}
+                                  clubs={activeClubs}
+                                  myHandle={myHandle}
+                                  editingEvent={editingEvent}
+                                  onCancelEdit={() => setEditingEvent(null)}
+                                />
+                              )}
                               <nav className="feed-tabs" aria-label="Feeds">
                                 <button
                                   type="button"
@@ -365,11 +475,28 @@ export default function App() {
                                 >
                                   Following
                                 </button>
+                                <button
+                                  type="button"
+                                  className={view === "clubs" ? "tab active" : "tab"}
+                                  aria-pressed={view === "clubs"}
+                                  onClick={() => setView("clubs")}
+                                >
+                                  Clubs
+                                </button>
                               </nav>
                               {view === "campus" && (
                                 <PendingPosts posts={pending} handles={handles} onRetry={retry} />
                               )}
-                              {view === "following" ? (
+                              {view === "clubs" ? (
+                                <Clubs
+                                  relay={relay}
+                                  handles={handles}
+                                  secretKey={secretKey}
+                                  pubkey={pubkey}
+                                  connected={status === "connected"}
+                                  canCreateCommunity={allowEvents}
+                                />
+                              ) : view === "following" ? (
                                 <FollowingFeed
                                   pool={pool}
                                   ourUrl={OUR_URL}
@@ -389,6 +516,7 @@ export default function App() {
                                 <Feed
                                   relay={relay}
                                   handles={handles}
+                                  reactionsPaused={postCode !== null}
                                   secretKey={secretKey}
                                   connected={canPost}
                                   publishPost={publishPost}
@@ -414,7 +542,41 @@ export default function App() {
                 ) : (
                   <>
                     <Join relay={relay} onReady={rememberKey} />
-                    {relay && <Feed relay={relay} handles={handles} />}
+                    {relay && (
+                      <>
+                        <nav className="feed-tabs" aria-label="Feeds">
+                          <button
+                            type="button"
+                            className={view !== "clubs" ? "tab active" : "tab"}
+                            aria-pressed={view !== "clubs"}
+                            onClick={() => setView("campus")}
+                          >
+                            Campus
+                          </button>
+                          <button
+                            type="button"
+                            className={view === "clubs" ? "tab active" : "tab"}
+                            aria-pressed={view === "clubs"}
+                            onClick={() => setView("clubs")}
+                          >
+                            Clubs
+                          </button>
+                        </nav>
+                        {view === "clubs" ? (
+                          <Clubs
+                            relay={relay}
+                            handles={handles}
+                            connected={status === "connected"}
+                          />
+                        ) : (
+                          <Feed
+                            relay={relay}
+                            handles={handles}
+                            reactionsPaused={postCode !== null}
+                          />
+                        )}
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -436,4 +598,5 @@ export default function App() {
       </div>
     </div>
   );
+  return <RolesContext.Provider value={roles}>{content}</RolesContext.Provider>;
 }

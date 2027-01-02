@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { finalizeEvent, type Event, type Relay } from "nostr-tools";
+import { nowSeconds } from "../lib/clock";
 import {
   addDaysToIsoDate,
   istDateTimeToUnix,
@@ -14,10 +15,16 @@ import { NoticeForm } from "./LongNotice";
 import { PollComposer } from "./PollComposer";
 import { replyTags } from "../lib/threads";
 import { publicKeyOf } from "../lib/keys";
+import { signAndPublishAsClub, type ManagedClub } from "../lib/clubSigner";
+
+import type { Handles } from "../lib/handles";
+import { mentionTags } from "../lib/mentions";
+import { MentionInput } from "./MentionInput";
 
 export type ReplyDraft = { text: string; removeAfter: RemoveAfter; removeAt: string };
 
 type Props = {
+  handles?: Handles;
   relay: Relay;
   secretKey: Uint8Array;
   /** Whether there's a relay to post to. Without one you can write, but not post. */
@@ -32,6 +39,8 @@ type Props = {
   };
   canCreateEvents?: boolean;
   isClub?: boolean;
+  clubs?: ManagedClub[];
+  myHandle?: string;
   editingEvent?: CalendarEvent | null;
   onCancelEdit?: () => void;
 };
@@ -106,12 +115,15 @@ function initialEventFields(editingEvent: CalendarEvent | null) {
 
 export function Composer({
   relay,
+  handles,
   secretKey,
   connected,
   publishPost,
   reply,
   canCreateEvents = false,
   isClub = false,
+  clubs,
+  myHandle,
   editingEvent = null,
   onCancelEdit,
 }: Props) {
@@ -131,6 +143,10 @@ export function Composer({
     saveReply?.({ text, removeAfter, removeAt });
   }, [text, removeAfter, removeAt, saveReply]);
   const removeAfterId = useId();
+  const postAsId = useId();
+  const [postAs, setPostAs] = useState("self");
+  const selectedClub =
+    !editingEvent && clubs ? (clubs.find((c) => c.pubkey === postAs) ?? null) : null;
   const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey);
   if (loadedDraftKey !== draftKey) {
     // Switched accounts: show that account's draft, not the previous one's.
@@ -197,7 +213,7 @@ export function Composer({
     const submitted = text;
     const content = submitted.trim();
     if (!content || !connected || sendingRef.current) return;
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSeconds();
     const expiration = expirationTags(removeAfter, removeAt, now);
     if (!expiration) {
       setError("Pick a time in the future for the post to be removed.");
@@ -208,16 +224,22 @@ export function Composer({
     setSending(true);
     setError("");
     try {
-      const event = finalizeEvent(
-        {
-          kind: 1,
-          created_at: now,
-          tags: [...(reply ? replyTags(reply.parent) : []), ...hashtagTags(content), ...expiration],
-          content,
-        },
-        secretKey,
-      );
-      await (publishPost ? publishPost(event) : relay.publish(event));
+      const template = {
+        kind: 1,
+        created_at: now,
+        tags: [
+          ...mentionTags(content, reply ? replyTags(reply.parent) : []),
+          ...hashtagTags(content),
+          ...expiration,
+        ],
+        content,
+      };
+      if (selectedClub) {
+        await signAndPublishAsClub(relay, secretKey, selectedClub.pubkey, template);
+      } else {
+        const event = finalizeEvent(template, secretKey);
+        await (publishPost ? publishPost(event) : relay.publish(event));
+      }
       // Only forget the draft once the relay has accepted the post, and only if the box still
       // holds what was posted: text typed while waiting is a newer draft and stays.
       setText((current) => (current === submitted ? "" : current));
@@ -337,16 +359,18 @@ export function Composer({
         }
       }
 
-      const event = finalizeEvent(
-        {
-          kind: activeKind,
-          created_at: Math.floor(Date.now() / 1000),
-          tags,
-          content: description.trim(),
-        },
-        secretKey,
-      );
-      await relay.publish(event);
+      const template = {
+        kind: activeKind,
+        created_at: nowSeconds(),
+        tags,
+        content: description.trim(),
+      };
+      if (selectedClub) {
+        await signAndPublishAsClub(relay, secretKey, selectedClub.pubkey, template);
+      } else {
+        const event = finalizeEvent(template, secretKey);
+        await relay.publish(event);
+      }
       // Another event may have been opened for editing meanwhile, so leave its form alone.
       if (!mountedRef.current) return;
       resetEventForm();
@@ -362,16 +386,43 @@ export function Composer({
     }
   }
 
-  const showEventForm = Boolean(editingEvent) || (canCreateEvents && mode === "event");
+  const allowEventTab = Boolean(canCreateEvents || selectedClub);
+  const showEventForm = Boolean(editingEvent) || (allowEventTab && mode === "event");
   const isWholeDay = editingEvent ? editingEvent.kind === 31922 : eventKind === 31922;
 
   return (
     <section className="composer">
+      {!editingEvent && clubs && clubs.length > 0 && (
+        <div className="post-as">
+          <label htmlFor={postAsId}>Post as</label>
+          <select
+            id={postAsId}
+            value={selectedClub ? selectedClub.pubkey : "self"}
+            onChange={(e) => {
+              const next = e.target.value;
+              setPostAs(next);
+              setError("");
+              if (next !== "self" && (mode === "poll" || mode === "notice")) {
+                setMode("post");
+              }
+            }}
+            disabled={sending}
+          >
+            <option value="self">{myHandle ? `@${myHandle}` : "Yourself"}</option>
+            {clubs.map((club) => (
+              <option key={club.pubkey} value={club.pubkey}>
+                {club.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       {!reply && !editingEvent && (
         <>
           <div className="composer-tabs" role="group" aria-label="Composer mode">
             {(["post", "poll", "event", "notice"] as const).map((item) =>
-              item === "event" && !canCreateEvents ? null : (
+              (item === "event" && !allowEventTab) ||
+              (selectedClub && (item === "poll" || item === "notice")) ? null : (
                 <button
                   type="button"
                   key={item}
@@ -405,9 +456,11 @@ export function Composer({
 
       {(mode === "poll" || mode === "notice") && !editingEvent ? null : !showEventForm ? (
         <form onSubmit={submitPost}>
-          <textarea
+          <MentionInput
+            relay={relay}
+            handles={handles}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={setText}
             onKeyDown={handlePostKeyDown}
             placeholder={reply ? "Write a reply…" : "What's happening on campus?"}
             aria-label={reply ? "New reply" : "New post"}

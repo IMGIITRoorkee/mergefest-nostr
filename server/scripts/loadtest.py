@@ -47,6 +47,7 @@ from websockets.exceptions import ConnectionClosed
 
 from chaupal.events import public_key, sign_event
 from chaupal.filters import matches
+from chaupal.migrations import migrate
 from chaupal.store import Store
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
@@ -87,6 +88,7 @@ def make_post(secret: str, rng: random.Random, created_at: int | None = None) ->
 
 
 def fill_database(path: Path, members: list[str], saved_posts: int, rng: random.Random) -> None:
+    migrate(str(path))
     store = Store(str(path))
     try:
         for number, secret in enumerate(members):
