@@ -3,6 +3,7 @@ import type { Event } from "nostr-tools";
 import { expiresAt, expiryLabel, isExpired, useExpiryClock } from "../lib/expiry";
 import type { Handles } from "../lib/handles";
 import { useOutboxFeed } from "../lib/outbox";
+import { NOTHING_MUTED, type Mutes } from "../lib/mutes";
 import type { RelayPool } from "../lib/pool";
 import { Post } from "./Post";
 import { RelayStatus } from "./RelayStatus";
@@ -21,6 +22,8 @@ type Props = {
   followListEvent?: Event | null;
   followListLoaded?: boolean;
   onToggleFollow?: (pubkey: string) => Promise<void> | void;
+  mutes?: Mutes;
+  onMute?: (pubkey: string, name: string) => Promise<void>;
 };
 
 /** The public keys in a NIP-02 follow list (kind 3). */
@@ -53,6 +56,8 @@ export function FollowingFeed(props: Props) {
     followListEvent = null,
     followListLoaded = true,
     onToggleFollow,
+    mutes = NOTHING_MUTED,
+    onMute,
   } = props;
   const lookIn = useMemo(() => [...new Set([ourUrl, ...readRelays])], [ourUrl, readRelays]);
   const follows = useMemo(() => followsOf(followListEvent), [followListEvent]);
@@ -71,7 +76,8 @@ export function FollowingFeed(props: Props) {
     trusted,
   });
   const now = useExpiryClock(all);
-  const items = all.filter((event) => !isExpired(event, now));
+  const current = all.filter((event) => !isExpired(event, now));
+  const items = current.filter((event) => !mutes.hides(event));
   const [notNow, setNotNow] = useState<string[]>([]);
   const asks = [...untrusted].filter(([url]) => !notNow.includes(url));
 
@@ -102,7 +108,11 @@ export function FollowingFeed(props: Props) {
       {!loaded && items.length === 0 ? (
         <p className="muted">Loading posts…</p>
       ) : items.length === 0 ? (
-        <p className="muted">No posts from people you follow yet.</p>
+        <p className="muted">
+          {current.length > 0
+            ? "You've muted everything here."
+            : "No posts from people you follow yet."}
+        </p>
       ) : (
         <section className="feed" aria-label="Following">
           {items.map((event) => {
@@ -121,6 +131,7 @@ export function FollowingFeed(props: Props) {
                 canFollow={Boolean(onToggleFollow && event.pubkey !== pubkey)}
                 isFollowing={follows.includes(event.pubkey)}
                 onToggleFollow={onToggleFollow}
+                onMute={event.pubkey === pubkey ? undefined : onMute}
               >
                 {elsewhere && (
                   <small className="post-via">via {relays.map(hostOf).join(", ")}</small>

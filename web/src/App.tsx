@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useFollowList } from "./lib/followList";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
@@ -15,6 +15,8 @@ import { Join } from "./components/Join";
 import { SharedPost } from "./components/SharedPost";
 import { VerifyNotice } from "./components/VerifyNotice";
 import { PendingPosts } from "./components/PendingPosts";
+import { MutedMessage } from "./components/MutedMessage";
+import { MutedSettings } from "./components/MutedSettings";
 import { RelaySettings } from "./components/RelaySettings";
 import { YourKey } from "./components/YourKey";
 import type { CalendarEvent } from "./lib/events";
@@ -22,6 +24,7 @@ import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { useAllowedRelays } from "./lib/allowedRelays";
 import { publishToRelays, useMyRelays } from "./lib/myRelays";
+import { useMuteList } from "./lib/muteList";
 import { isNoticeHash } from "./lib/noticeCode";
 import { RelayPool } from "./lib/pool";
 import { recordPost, usePendingPosts } from "./lib/postStatus";
@@ -128,7 +131,7 @@ export default function App() {
     setHash("");
   }
   const [pool] = useState(() => new RelayPool());
-  const [view, setView] = useState<"campus" | "following" | "clubs" | "relays">("campus");
+  const [view, setView] = useState<"campus" | "following" | "clubs" | "relays" | "muted">("campus");
   const route = useRoute();
   const memberPubkey =
     route.page === "member"
@@ -171,6 +174,18 @@ export default function App() {
     if (!secretKey) return;
     await setFollow(targetPubkey, !follows.includes(targetPubkey), secretKey);
   }
+  const {
+    mutes,
+    loaded: mutesLoaded,
+    changeMute,
+  } = useMuteList(pool, OUR_URL, myReadRelays, myWriteRelays, pubkey);
+  const [justMuted, setJustMuted] = useState<{ pubkey: string; name: string } | null>(null);
+  const hideJustMuted = useCallback(() => setJustMuted(null), []);
+  async function handleMute(target: string, name: string) {
+    if (!secretKey) return;
+    await changeMute({ type: "p", value: target, mute: true }, secretKey);
+    setJustMuted({ pubkey: target, name });
+  }
   useEffect(() => {
     if (status !== "connected" || !relay) return;
     for (const event of pendingRef.current) {
@@ -207,6 +222,7 @@ export default function App() {
     setEditingEvent(null);
     setShowKey(false);
     setEditingProfile(false);
+    setJustMuted(null);
   }
 
   const backUrl = new URL(window.location.href);
@@ -239,6 +255,8 @@ export default function App() {
             onRetry={retry}
             followingPubkeys={follows}
             onToggleFollow={handleToggleFollow}
+            mutes={mutes}
+            onMute={handleMute}
           />
         ) : (
           <p className="muted">
@@ -314,6 +332,17 @@ export default function App() {
                   type="button"
                   className="link"
                   onClick={() => {
+                    setView((v) => (v === "muted" ? "campus" : "muted"));
+                    setShowKey(false);
+                    setJustMuted(null);
+                  }}
+                >
+                  Muted
+                </button>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
                     setShowKey((open) => !open);
                     setEditingProfile(false);
                     setManagingClubs(false);
@@ -353,6 +382,7 @@ export default function App() {
                 handles={handles}
                 secretKey={secretKey}
                 backHref={backHref}
+                mutes={mutes}
               />
             )}
             {visitedFeed && (
@@ -399,6 +429,15 @@ export default function App() {
                               allowed={allowed}
                               onForget={forget}
                               onSave={(entries) => myRelays.save(entries, secretKey)}
+                              onClose={() => setView("campus")}
+                            />
+                          ) : view === "muted" ? (
+                            <MutedSettings
+                              mutes={mutes}
+                              loaded={mutesLoaded}
+                              relay={relay}
+                              handles={handles}
+                              onChange={(change) => changeMute(change, secretKey)}
                               onClose={() => setView("campus")}
                             />
                           ) : (
@@ -470,6 +509,8 @@ export default function App() {
                                   followListEvent={followListEvent}
                                   followListLoaded={followListLoaded}
                                   onToggleFollow={handleToggleFollow}
+                                  mutes={mutes}
+                                  onMute={handleMute}
                                 />
                               ) : (
                                 <Feed
@@ -483,6 +524,8 @@ export default function App() {
                                   currentPubkey={pubkey}
                                   followingPubkeys={follows}
                                   onToggleFollow={handleToggleFollow}
+                                  mutes={mutes}
+                                  onMute={handleMute}
                                   canCreateEvents={allowEvents}
                                   onEditEvent={(ev) => {
                                     setEditingEvent(ev);
@@ -541,6 +584,18 @@ export default function App() {
           </>
         )}
       </main>
+      <div role="status">
+        {justMuted && secretKey && (
+          <MutedMessage
+            key={justMuted.pubkey}
+            name={justMuted.name}
+            onUndo={() =>
+              changeMute({ type: "p", value: justMuted.pubkey, mute: false }, secretKey)
+            }
+            onDone={hideJustMuted}
+          />
+        )}
+      </div>
     </div>
   );
   return <RolesContext.Provider value={roles}>{content}</RolesContext.Provider>;

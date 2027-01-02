@@ -36,7 +36,8 @@ import { DELETION_KIND, removeDeleted } from "../lib/deletions";
 import type { Handles } from "../lib/handles";
 import { useLikes } from "../lib/likes";
 import { hiddenNotices, type HiddenNotice } from "../lib/reports";
-import { groupThreads } from "../lib/threads";
+import { NOTHING_MUTED, type Mutes } from "../lib/mutes";
+import { groupThreads, parseThread } from "../lib/threads";
 import { subscribeToPosts } from "../lib/relay";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import {
@@ -81,6 +82,8 @@ type Props = {
   onRetry?: (event: Event, urls: string[]) => void;
   followingPubkeys?: readonly string[];
   onToggleFollow?: (pubkey: string) => Promise<void> | void;
+  mutes?: Mutes;
+  onMute?: (pubkey: string, name: string) => Promise<void>;
   /** Show only this key's posts, for a member's page. */
   author?: string;
 };
@@ -121,9 +124,11 @@ function postElements(list: HTMLElement): HTMLElement[] {
 
 type Anchor = { id: string; top: number };
 
-/** The first post you can see, and where it is. */
-function firstVisiblePost(list: HTMLElement): Anchor | null {
-  const element = postElements(list).find((post) => post.getBoundingClientRect().bottom > 0);
+/** The first post you can see, and where it is, passing over any in `leaving`. */
+function firstVisiblePost(list: HTMLElement, leaving?: ReadonlySet<string>): Anchor | null {
+  const element = postElements(list).find(
+    (post) => !leaving?.has(post.dataset.id!) && post.getBoundingClientRect().bottom > 0,
+  );
   return element ? { id: element.dataset.id!, top: pageTop(element) } : null;
 }
 
@@ -409,6 +414,8 @@ function PostList({
   onRetry,
   followingPubkeys,
   onToggleFollow,
+  mutes: latestMutes = NOTHING_MUTED,
+  onMute,
   tag,
   view,
   pageSize,
@@ -430,12 +437,15 @@ function PostList({
   const [bookmarkEvents, setBookmarkEvents] = useState<Event[]>([]);
   const [loadedBookmarksSig, setLoadedBookmarksSig] = useState<string | null>(null);
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
-  const items = feed.shown;
+  const [mutes, setMutes] = useState(latestMutes);
+  // Muted posts stay in `feed`, so that unmuting brings them back without asking the relay again.
+  const items = useMemo(() => feed.shown.filter((p) => !mutes.hides(p)), [feed.shown, mutes]);
   const list = useRef<HTMLElement>(null);
   const bookmarksList = useRef<HTMLElement>(null);
   // Posts you're writing a reply to. They stay on the page if they expire, or the text would go too.
-  const [restored] = useState(restore);
-  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(() => new Set(restored.keys()));
+  const [replyingTo, setReplyingTo] = useState<ReadonlySet<string>>(
+    () => new Set(restore().keys()),
+  );
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   // The profile events themselves, so a member can report someone's profile.
@@ -516,7 +526,7 @@ function PostList({
   const now = useExpiryClock(all, keepPlace);
   const waiting = newPostCount({
     ...feed,
-    waiting: feed.waiting.filter((p) => !isExpired(p, now)),
+    waiting: feed.waiting.filter((p) => !isExpired(p, now) && !mutes.hides(p)),
   });
 
   // Set when you ask to see the new posts, to scroll up to them once they're on the page.
@@ -597,6 +607,19 @@ function PostList({
     window.scrollBy(0, change);
     if (scrolledTo.current !== null) scrolledTo.current += window.scrollY - before;
   });
+
+  // Muting someone can take away posts above what you're reading, and unmuting brings them back.
+  // So note your place first, then change the page, before the browser draws either.
+  useLayoutEffect(() => {
+    if (latestMutes === mutes) return;
+    if (scrolledDown(list.current)) {
+      const leaving = new Set(feed.shown.filter(latestMutes.hides).map((p) => p.id));
+      anchor.current = firstVisiblePost(list.current!, leaving);
+    }
+    // The place has to be measured on the old page, so this can't be worked out while rendering.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setMutes(latestMutes);
+  }, [latestMutes, mutes, feed.shown]);
 
   // Scrolling back up to the top by hand shows what was waiting.
   useEffect(() => {
@@ -1076,6 +1099,9 @@ function PostList({
     await updateBookmarks(bookmarkRefForCalendarEvent(calendarEvent));
   }
 
+  const muteFor = (event: Event) =>
+    secretKey && event.pubkey !== viewerPubkey ? onMute : undefined;
+
   if (view === "bookmarks") {
     const publicNote = <p className="muted">Bookmarks are saved as public relay events.</p>;
     if (!viewerPubkey) {
@@ -1089,7 +1115,8 @@ function PostList({
     const candidateMap = new Map<string, Event>();
     for (const item of items) candidateMap.set(item.id, item);
     for (const extra of bookmarkedExtraItems) candidateMap.set(extra.id, extra);
-    const bookmarkedItems = resolveBookmarkedItems([...candidateMap.values()], activeBookmarkList);
+    const savedItems = resolveBookmarkedItems([...candidateMap.values()], activeBookmarkList);
+    const bookmarkedItems = savedItems.filter((item) => !mutes.hides(item));
     if (bookmarksLoading && bookmarkedItems.length === 0) {
       return (
         <div>
@@ -1102,7 +1129,11 @@ function PostList({
       return (
         <div>
           {publicNote}
-          <p className="muted">No bookmarked posts or events yet.</p>
+          <p className="muted">
+            {savedItems.length > 0
+              ? "You've muted everything you bookmarked."
+              : "No bookmarked posts or events yet."}
+          </p>
         </div>
       );
     }
@@ -1161,6 +1192,7 @@ function PostList({
                 canFollow={Boolean(secretKey && onToggleFollow && viewerPubkey !== event.pubkey)}
                 isFollowing={followSet.has(event.pubkey)}
                 onToggleFollow={onToggleFollow}
+                onMute={muteFor(event)}
               >
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
               </Post>
@@ -1189,14 +1221,18 @@ function PostList({
   if (groups.length === 0 && others.length === 0 && waiting === 0 && until === null)
     return (
       <p className="muted">
-        {mentionedKey
-          ? "No mentions yet."
-          : onlyAuthor
-            ? "No posts yet."
-            : "No posts yet. Say hello!"}
+        {feed.shown.some((p) => mutes.hides(p) && !isExpired(p, now))
+          ? "You've muted everything here."
+          : mentionedKey
+            ? "No mentions yet."
+            : onlyAuthor
+              ? "No posts yet."
+              : "No posts yet. Say hello!"}
       </p>
     );
 
+  const mutedIds = new Set(feed.shown.filter(mutes.hides).map((p) => p.id));
+  const drafts = restore();
   const threads = new Map(groups.map((rows) => [rows[0].event.id, rows]));
 
   return (
@@ -1244,6 +1280,7 @@ function PostList({
                       }
                     : undefined
                 }
+                onMute={muteFor(event)}
               >
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
               </Post>
@@ -1271,6 +1308,7 @@ function PostList({
                     pubkey={viewerPubkey ?? undefined}
                   />
                 }
+                onMute={muteFor(event)}
               >
                 {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
               </Post>
@@ -1365,9 +1403,12 @@ function PostList({
                     )}
                     isFollowing={followSet.has(event.pubkey)}
                     onToggleFollow={onToggleFollow}
+                    onMute={muteFor(event)}
                     context={
                       missing
-                        ? "In reply to a post outside this feed"
+                        ? mutedIds.has(parseThread(event.tags)?.parentId ?? "")
+                          ? "In reply to a post you muted"
+                          : "In reply to a post outside this feed"
                         : parent && isExpired(parent, now)
                           ? "↳ Replying to an expired post"
                           : author
@@ -1384,7 +1425,7 @@ function PostList({
                           publishPost={publishPost}
                           secretKey={secretKey}
                           event={event}
-                          initial={restored.get(event.id)}
+                          initial={drafts.get(event.id)}
                           save={save}
                           onOpen={() => {
                             if (!expanded) toggleThread(rootId);
