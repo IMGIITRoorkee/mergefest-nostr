@@ -113,7 +113,8 @@ export function EventCard({
       <a
         className="avatar author-link"
         href={profileHref}
-        aria-label={`View ${name}'s profile`}
+        tabIndex={-1}
+        aria-hidden="true"
         onClick={followLink}
       >
         {name.charAt(0).toUpperCase()}

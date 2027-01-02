@@ -9,6 +9,7 @@ import uvicorn
 from chaupal.app import create_app as create_relay
 from chaupal.config import Settings
 from chaupal.events import public_key
+from chaupal.migrations import migrate
 
 from bridge import Queue
 from noticeboard import create_app as create_noticeboard
@@ -48,7 +49,9 @@ class Server:
 @pytest.fixture
 def relay(tmp_path):
     """A stopped relay. Its database outlives a restart."""
-    server = Server(lambda: create_relay(Settings(db_path=str(tmp_path / "relay.db"))))
+    path = str(tmp_path / "relay.db")
+    migrate(path)
+    server = Server(lambda: create_relay(Settings(db_path=path)))
     server.url = f"ws://127.0.0.1:{server.port}"
     # In the order the relay stored them: posts sent in the same second share a date.
     server.posts = lambda: [

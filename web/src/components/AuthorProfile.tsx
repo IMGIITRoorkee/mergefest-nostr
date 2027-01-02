@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Event, Relay } from "nostr-tools";
 import type { CalendarEvent } from "../lib/events";
 import type { Handles } from "../lib/handles";
@@ -8,6 +8,7 @@ import { isValidHttpsUrl } from "../lib/profile";
 import { subscribeToPosts } from "../lib/relay";
 import { followLink, type Route } from "../lib/route";
 import { Feed } from "./Feed";
+import { FollowButton } from "./FollowButton";
 import { RoleBadge } from "./RoleBadge";
 
 type Props = {
@@ -24,6 +25,7 @@ type Props = {
   canCreateEvents?: boolean;
   onEditEvent?: (event: CalendarEvent) => void;
 };
+
 export function AuthorProfile(props: Props) {
   const { route, relay, handles, secretKey, currentPubkey, followingPubkeys, onToggleFollow } =
     props;
@@ -34,6 +36,10 @@ export function AuthorProfile(props: Props) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [failedPicture, setFailedPicture] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
+  const [followError, setFollowError] = useState("");
+  const [profileAttempt, setProfileAttempt] = useState(0);
+  const visibility = useRef<string | null>(null);
+  const hasProfile = useRef(false);
 
   useEffect(() => {
     if (!relay || !resolvedPubkey) return;
@@ -41,12 +47,24 @@ export function AuthorProfile(props: Props) {
       onevent(event) {
         if (event.kind !== 0 || event.pubkey !== resolvedPubkey) return;
         const parsed = parseProfile(event);
-        if (parsed) setProfile((c) => (c && c.createdAt >= parsed.createdAt ? c : parsed));
+        if (parsed) {
+          hasProfile.current = true;
+          setProfile((c) => (c && c.createdAt >= parsed.createdAt ? c : parsed));
+        }
       },
       oneose() {},
       ontimeout() {},
+      onvisibility(version) {
+        if ((visibility.current !== null || hasProfile.current) && visibility.current !== version) {
+          hasProfile.current = false;
+          setProfile(null);
+          setFailedPicture(null);
+          setProfileAttempt((n) => n + 1);
+        }
+        visibility.current = version;
+      },
     });
-  }, [relay, resolvedPubkey]);
+  }, [relay, resolvedPubkey, profileAttempt]);
 
   useEffect(() => {
     if (copyStatus !== "copied") return;
@@ -129,7 +147,9 @@ export function AuthorProfile(props: Props) {
           </div>
           <div className="author-meta">
             <div className="author-name-row">
-              <strong className="author-display-name">{displayName}</strong>
+              {(profile?.name || !handle) && (
+                <strong className="author-display-name">{displayName}</strong>
+              )}
               {handle && (
                 <span className="post-handle">
                   @{handle}
@@ -143,18 +163,16 @@ export function AuthorProfile(props: Props) {
                 </span>
               )}
               <RoleBadge pubkey={pubkey} />
-              {canFollow && (
-                <button
-                  type="button"
-                  className={`follow-button${isFollowing ? " following" : ""}`}
-                  aria-label={isFollowing ? "Unfollow" : "Follow"}
-                  aria-pressed={isFollowing}
-                  onClick={() => onToggleFollow?.(pubkey)}
-                >
-                  {isFollowing ? "Following" : "Follow"}
-                </button>
+              {canFollow && onToggleFollow && (
+                <FollowButton
+                  pubkey={pubkey}
+                  isFollowing={isFollowing}
+                  onToggleFollow={onToggleFollow}
+                  onError={setFollowError}
+                />
               )}
             </div>
+            {followError && <p className="error follow-error">{followError}</p>}
             {profile?.about && <p className="author-bio">{profile.about}</p>}
             <div className="author-npub-row">
               <code className="author-npub" title={npub}>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
 import { NOTICE_KIND } from "../lib/events";
 import { LongNotice, type NoticeEditor } from "./LongNotice";
@@ -6,13 +6,17 @@ import { publishedAt } from "../lib/notices";
 import { formatFullTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
 import { authorHref, followLink } from "../lib/route";
+import { FollowButton } from "./FollowButton";
 import { postLink } from "../lib/post-links";
 import { PrintNotice } from "./PrintNotice";
 import { RelativeTime } from "./RelativeTime";
 import { TextContent } from "./TextContent";
-import { RoleBadge } from "./RoleBadge";
+import { RoleBadge, RolesContext } from "./RoleBadge";
+
+import type { Handles } from "../lib/handles";
 
 type Props = {
+  handles?: Handles;
   event: Event;
   relayUrl?: string;
   children?: React.ReactNode;
@@ -24,6 +28,8 @@ type Props = {
   profile?: Profile;
   /** The author's handle on this relay, if they are a member. */
   handle?: string;
+  /** Handle of the member who signed on behalf of a club, if known. */
+  postedByHandle?: string;
   likeCount?: number;
   likedByMe?: boolean;
   canLike?: boolean;
@@ -50,9 +56,11 @@ function validHttpsUrl(raw?: string): string | undefined {
 
 export function Post({
   event,
+  handles,
   relayUrl,
   profile,
   handle,
+  postedByHandle,
   children,
   noticeEditor,
   pollContent,
@@ -69,7 +77,6 @@ export function Post({
   isFollowing = false,
   onToggleFollow,
 }: Props) {
-  const [followingBusy, setFollowingBusy] = useState(false);
   const [followError, setFollowError] = useState("");
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
@@ -78,6 +85,13 @@ export function Post({
   const [bookmarkError, setBookmarkError] = useState("");
   const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "manual">("idle");
   const link = event.kind === 1 && relayUrl ? postLink(event, relayUrl) : null;
+  const authorRole = useContext(RolesContext).get(event.pubkey);
+  const postedBy =
+    authorRole === "club"
+      ? event.tags.find(
+          (t) => t[0] === "posted-by" && typeof t[1] === "string" && t[1] && t[1] !== event.pubkey,
+        )?.[1]
+      : undefined;
 
   useEffect(() => {
     if (copyStatus !== "copied") return;
@@ -113,19 +127,6 @@ export function Post({
       setLikeError(err instanceof Error ? err.message : String(err));
     } finally {
       setLiking(false);
-    }
-  }
-
-  async function handleFollow() {
-    if (!onToggleFollow || followingBusy) return;
-    setFollowingBusy(true);
-    setFollowError("");
-    try {
-      await onToggleFollow(event.pubkey);
-    } catch (err) {
-      setFollowError(err instanceof Error ? err.message : "Could not update follow");
-    } finally {
-      setFollowingBusy(false);
     }
   }
 
@@ -169,7 +170,8 @@ export function Post({
         <a
           className="avatar author-link"
           href={profileHref}
-          aria-label={`View ${name}'s profile`}
+          tabIndex={-1}
+          aria-hidden="true"
           onClick={followLink}
         >
           {avatarInner}
@@ -189,6 +191,11 @@ export function Post({
             identity
           )}
           <RoleBadge pubkey={event.pubkey} />
+          {postedBy && (
+            <span className="posted-by">
+              posted by {postedByHandle ? `@${postedByHandle}` : shortKey(postedBy)}
+            </span>
+          )}
           {link ? (
             <a className="post-permalink" data-post-route href={link}>
               <RelativeTime createdAt={original} />
@@ -202,24 +209,20 @@ export function Post({
             </span>
           )}
           {expiry && <span className="post-expiry">{expiry}</span>}
-          {canFollow && (
-            <button
-              type="button"
-              className={`follow-button${isFollowing ? " following" : ""}`}
-              aria-label={isFollowing ? "Unfollow" : "Follow"}
-              aria-pressed={isFollowing}
-              disabled={followingBusy}
-              onClick={handleFollow}
-            >
-              {isFollowing ? "Following" : "Follow"}
-            </button>
+          {canFollow && onToggleFollow && (
+            <FollowButton
+              pubkey={event.pubkey}
+              isFollowing={isFollowing}
+              onToggleFollow={onToggleFollow}
+              onError={setFollowError}
+            />
           )}
         </header>
         {context && <div className="reply-context">{context}</div>}
         {notice ? (
           <LongNotice event={event} editor={noticeEditor} />
         ) : (
-          <TextContent content={event.content} />
+          <TextContent content={event.content} handles={handles} />
         )}
         {pollContent}
         <footer className="post-actions">

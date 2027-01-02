@@ -21,12 +21,16 @@ function currentRoute(): Route {
   return params.get("view") === "directory" ? { page: "directory" } : { page: "feed" };
 }
 
+/** Move the browser to [href] on this origin without a full page reload, and
+ * tell [useRoute] listeners that the location has changed. */
 export function navigate(href: string) {
   if (new URL(href, window.location.href).href === window.location.href) return;
   window.history.pushState(null, "", href);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
+/** Handle a plain left-click on an internal link with [navigate], while letting
+ * modified clicks (new tab, context menu) follow the anchor normally. */
 export function followLink(event: MouseEvent<HTMLAnchorElement>) {
   if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
     return;
