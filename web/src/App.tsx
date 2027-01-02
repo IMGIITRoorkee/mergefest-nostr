@@ -3,8 +3,10 @@ import { useFollowList } from "./lib/followList";
 import type { Event } from "nostr-tools";
 import { Admin } from "./components/Admin";
 import { ClockWarning } from "./components/ClockWarning";
+import { ClubMembersPanel } from "./components/ClubMembersPanel";
 import { Clubs } from "./components/Clubs";
 import { Composer } from "./components/Composer";
+import { fetchMyClubs, type ManagedClub } from "./lib/clubSigner";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
@@ -95,6 +97,20 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState(false);
   const [roleVersion, setRoleVersion] = useState(0);
   const [showKey, setShowKey] = useState(false);
+  const [myClubs, setMyClubs] = useState<ManagedClub[]>([]);
+  const [clubsVersion, setClubsVersion] = useState(0);
+  const [managingClubs, setManagingClubs] = useState(false);
+  const activeClubs = secretKey ? myClubs : [];
+  const adminClubs = activeClubs.filter((c) => c.role === "admin");
+
+  useEffect(() => {
+    if (!secretKey) return;
+    const controller = new AbortController();
+    void fetchMyClubs(secretKey, controller.signal).then((clubs) => {
+      if (!controller.signal.aborted) setMyClubs(clubs);
+    });
+    return () => controller.abort();
+  }, [secretKey, clubsVersion]);
   const { relay, status, error } = useRelay(RELAY_URL);
   const { handles, reload } = useHandles(relay);
   const roles = useRoles(relay, roleVersion);
@@ -279,12 +295,28 @@ export default function App() {
                 >
                   Relays
                 </button>
+                {adminClubs.length > 0 && (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => {
+                      setManagingClubs((open) => page !== null || !open);
+                      setEditingProfile(false);
+                      setShowKey(false);
+                      if (page) navigate("/");
+                    }}
+                    aria-expanded={managingClubs && !page}
+                  >
+                    {managingClubs && !page ? "Close clubs" : "Clubs"}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="link"
                   onClick={() => {
                     setShowKey((open) => !open);
                     setEditingProfile(false);
+                    setManagingClubs(false);
                   }}
                   aria-expanded={showKey}
                 >
@@ -349,6 +381,17 @@ export default function App() {
                               onClose={() => setEditingProfile(false)}
                             />
                           )}
+                          {managingClubs && adminClubs.length > 0 && (
+                            <ClubMembersPanel
+                              key={pubkey}
+                              secretKey={secretKey}
+                              myPubkey={pubkey}
+                              clubs={adminClubs}
+                              handles={handles}
+                              onClubsChanged={() => setClubsVersion((v) => v + 1)}
+                              onClose={() => setManagingClubs(false)}
+                            />
+                          )}
                           {view === "relays" ? (
                             <RelaySettings
                               relays={myRelays.relays}
@@ -370,6 +413,8 @@ export default function App() {
                                   publishPost={publishPost}
                                   canCreateEvents={allowEvents}
                                   isClub={myRole === "club"}
+                                  clubs={activeClubs}
+                                  myHandle={myHandle}
                                   editingEvent={editingEvent}
                                   onCancelEdit={() => setEditingEvent(null)}
                                 />

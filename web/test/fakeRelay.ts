@@ -6,7 +6,8 @@ export type FakeSubscription = Handlers & {
   filters: Filter[];
   closed: boolean;
   close: () => void;
-  oncustom?: (msg: [string, string, string]) => void;
+  /** Set by the app on the feed's subscription, for messages like VISIBILITY. */
+  oncustom?: (message: string[]) => void;
 };
 
 /**

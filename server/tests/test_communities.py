@@ -7,6 +7,7 @@ from collections import deque
 from chaupal.communities import APPROVAL_KIND, COMMUNITY_KIND, COMMUNITY_POST_KIND
 from chaupal.config import Settings
 from chaupal.events import public_key, sign_event
+from chaupal.migrations import migrate
 from chaupal.relay import Relay
 from chaupal.store import Store
 
@@ -27,7 +28,9 @@ def _make_env(tmp_path, new_key):
         "student": new_key(),
     }
     pubs = {name: public_key(sec) for name, sec in keys.items()}
-    store = Store(str(tmp_path / "test.db"))
+    path = str(tmp_path / "test.db")
+    migrate(path)
+    store = Store(path)
     store.add_member(pubs["club_a"], "robotics", "club")
     store.add_member(pubs["club_b"], "music", "club")
     store.add_member(pubs["mod_1"], "mod1", "student")
