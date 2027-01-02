@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from .events import MAX_INT, MIN_INT, parse_expiration
+from .events import MAX_INT, MIN_INT, expiration_of
 from .filters import is_tag_letter
 
 REPORT_KIND = 1984
@@ -23,7 +23,7 @@ def replacement_key(event: dict) -> str | None:
 def expires_at(event: dict) -> int | None:
     # Keep NIP-40's first-tag and malformed-tag rules. Valid timestamps
     # can be wider than the integers accepted by the SQLite driver.
-    expiration, _ = parse_expiration(event)
+    expiration = expiration_of(event)
     return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from . import migrations, registrations
 from .communities import APPROVAL_KIND, COMMUNITY_POST_KIND
 from .event_index import REPORT_KIND, expires_at, insert_tags, replacement_key
-from .events import HEX_64, is_int, is_text
+from .events import HEX_64, REPOST_KIND, carried_post, is_int, is_text
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
 from .signin import SIGN_IN_SECONDS
@@ -34,10 +34,26 @@ _HIDDEN_SLOT = (
     "EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
     " AND h.kind = events.kind AND h.key = events.replacement_key)"
 )
+# A repost of a hidden post is hidden too, whether it points to it or carries it.
+_HIDDEN_REPOST = (
+    "events.kind = 6 AND EXISTS (SELECT 1 FROM hidden_posts h WHERE h.id IN"
+    " (SELECT value FROM event_tags WHERE event_id = events.id AND letter = 'e')"
+    " OR h.id = CASE WHEN json_valid(json_extract(events.raw, '$.content'))"
+    " THEN json_extract(json_extract(events.raw, '$.content'), '$.id') END)"
+)
 _HIDDEN_APPROVAL = (
     "events.kind = ? AND EXISTS (SELECT 1 FROM event_tags t"
     " JOIN hidden_posts h ON h.id = t.value WHERE t.event_id = events.id AND t.letter = 'e')"
 )
+
+
+def _repost_authors(repost: dict) -> set[str]:
+    """Who wrote the reposted post, going by the copy it carries, or else its "p" tags."""
+    post = carried_post(repost)
+    if post is not None and isinstance(post.get("pubkey"), str):
+        return {post["pubkey"]}
+    return {tag[1] for tag in repost["tags"] if len(tag) >= 2 and tag[0] == "p"}
+
 
 ROLES = ("student", "club", "bhawan", "department")
 # NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
@@ -199,6 +215,17 @@ class Store:
             (event["id"], event["pubkey"]),
         ).fetchone():
             return True
+        if event["kind"] == REPOST_KIND:
+            # A repost carries a copy of the post, so it goes when the post does.
+            authors = _repost_authors(event)
+            targets = {tag[1] for tag in event["tags"] if len(tag) >= 2 and tag[0] == "e"}
+            return any(
+                row["pubkey"] in authors
+                for target in targets
+                for row in self.db.execute(
+                    "SELECT pubkey FROM deletions WHERE event_id = ?", (target,)
+                )
+            )
         key = replacement_key(event)
         return (
             key is not None
@@ -227,25 +254,41 @@ class Store:
         )
 
     def _apply_deletion(self, request: dict) -> None:
-        for tag in request["tags"]:
-            if len(tag) < 2 or tag[0] != "e":
-                continue
+        named = [tag[1] for tag in request["tags"] if len(tag) >= 2 and tag[0] == "e"]
+        # Once each: a request can repeat a tag many times.
+        for target_id in dict.fromkeys(named):
             self.db.execute(
                 "INSERT OR IGNORE INTO deletions (event_id, pubkey) VALUES (?, ?)",
-                (tag[1], request["pubkey"]),
+                (target_id, request["pubkey"]),
             )
             row = self.db.execute(
                 "SELECT raw FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
-                (tag[1], request["pubkey"], DELETION_KIND),
+                (target_id, request["pubkey"], DELETION_KIND),
             ).fetchone()
             if row:
                 target = json.loads(row["raw"])
                 self._delete_slot(target, max(target["created_at"], request["created_at"]))
+            self._delete_reposts(target_id, request["pubkey"])
             # Deleting a deletion request has no effect (NIP-09).
             self.db.execute(
                 "DELETE FROM events WHERE id = ? AND pubkey = ? AND kind != ?",
-                (tag[1], request["pubkey"], DELETION_KIND),
+                (target_id, request["pubkey"], DELETION_KIND),
             )
+
+    def _delete_reposts(self, post_id: str, author: str) -> None:
+        post = self.db.execute("SELECT pubkey FROM events WHERE id = ?", (post_id,)).fetchone()
+        if post and post["pubkey"] != author:
+            return
+        # Start from the index on "e" tags, so only reposts of this post are read.
+        # CROSS JOIN keeps SQLite from going through every repost instead.
+        rows = self.db.execute(
+            "SELECT e.id, e.raw FROM event_tags t CROSS JOIN events e ON e.id = t.event_id"
+            " WHERE t.letter = 'e' AND t.value = ? AND e.kind = ?",
+            (post_id, REPOST_KIND),
+        ).fetchall()
+        for row in rows:
+            if author in _repost_authors(json.loads(row["raw"])):
+                self.db.execute("DELETE FROM events WHERE id = ?", (row["id"],))
 
     # -------------------------------------------------------------------- feed
 
@@ -380,6 +423,7 @@ class Store:
             # Approvals (4550) carry the post in content, so suppress them if the post is hidden.
             f"NOT ({_HIDDEN_APPROVAL})",
         ]
+        where.append(f"NOT ({_HIDDEN_REPOST})")
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
         params = [REPORT_KIND, APPROVAL_KIND, self.now()]
@@ -670,6 +714,13 @@ class Store:
         """Whether a moderator hid this post, or the slot it belongs to."""
         if event["kind"] in ID_MODERATED_KINDS:
             return self.is_hidden(event["id"])
+        if event["kind"] == REPOST_KIND:
+            ids = [t[1] for t in event["tags"] if len(t) >= 2 and t[0] == "e"]
+            try:
+                ids.append(json.loads(event["content"])["id"])
+            except (ValueError, KeyError, TypeError):
+                pass
+            return any(isinstance(i, str) and self.is_hidden(i) for i in ids)
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], replacement_key(event))
         if event["kind"] == APPROVAL_KIND:

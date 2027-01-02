@@ -16,6 +16,7 @@ import time
 
 from coincurve import PrivateKey, PublicKeyXOnly
 
+REPOST_KIND = 6
 FIELDS = {"id", "pubkey", "created_at", "kind", "tags", "content", "sig"}
 # The range SQLite can store. Bigger numbers can't be saved or compared in a query.
 MIN_INT = -(2**63)
@@ -96,6 +97,36 @@ def check_event(event: object, max_future_seconds: int = 15 * 60) -> str | None:
         return "id does not match the event's contents"
     if not verify_signature(event["pubkey"], event["id"], event["sig"]):
         return "bad signature"
+    if event["kind"] == REPOST_KIND:
+        return _check_repost(event, max_future_seconds)
+    return None
+
+
+def carried_post(repost: dict) -> dict | None:
+    """The copy of the post inside a repost, if its content is a JSON object."""
+    try:
+        post = json.loads(repost["content"])
+    except (ValueError, RecursionError):
+        return None
+    return post if isinstance(post, dict) else None
+
+
+def _check_repost(event: dict, max_future_seconds: int) -> str | None:
+    """A repost names one post (NIP-18), and can only carry a genuine copy of that post.
+
+    Deleting a post finds its reposts by that "e" tag, and trusts the copy's author.
+    """
+    targets = {tag[1] for tag in event["tags"] if len(tag) >= 2 and tag[0] == "e"}
+    if len(targets) != 1 or not HEX_64.fullmatch(next(iter(targets))):
+        return 'a repost must name one post in its "e" tag'
+    if not event["content"]:
+        return None
+    post = carried_post(event)
+    # Only kind 1 is carried, so this never checks a repost inside a repost.
+    if post is None or post.get("kind") != 1 or post.get("id") not in targets:
+        return 'a repost can only carry the post its "e" tag names'
+    if check_event(post, max_future_seconds):
+        return "the post inside the repost is not genuine"
     return None
 
 
@@ -112,8 +143,22 @@ def parse_expiration(event: dict) -> tuple[int | None, str | None]:
     return None, None
 
 
+def expiration_of(event: dict) -> int | None:
+    """When the event stops being shown. A repost can't outlast the post it carries."""
+    times = [parse_expiration(event)[0]]
+    post = carried_post(event) if event["kind"] == REPOST_KIND else None
+    if post is not None:
+        try:
+            times.append(parse_expiration(post)[0])
+        except (KeyError, TypeError):
+            # Not an event after all, so it has no expiry to take over.
+            pass
+    return min((time_ for time_ in times if time_ is not None), default=None)
+
+
 def check_expiration(event: dict, now: float) -> str | None:
-    expiration, problem = parse_expiration(event)
+    _, problem = parse_expiration(event)
+    expiration = expiration_of(event)
     if expiration is not None and expiration <= now:
         return "event has expired"
     return problem

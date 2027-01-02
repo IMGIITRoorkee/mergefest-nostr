@@ -1467,6 +1467,12 @@ label.poll-choice {
   color: var(--accent);
 }
 
+.repost-context {
+  margin: 8px 0 0;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
 .post-as {
   display: flex;
   align-items: center;
